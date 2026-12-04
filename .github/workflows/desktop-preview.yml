@@ -39,7 +39,8 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:
           key: desktop-preview-${{ matrix.platform }}
-          save-if: false
+          # fork: with save-if false no run ever saves this key, so every build started cold
+          save-if: ${{ github.event_name == 'workflow_dispatch' }}
       - name: Abbreviate the nightly revision
         if: inputs.nightly
         id: nightly
