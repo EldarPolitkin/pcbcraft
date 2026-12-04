@@ -1182,6 +1182,38 @@ fn long_category_names_do_not_wrap() {
     assert!(long.width() >= short.width() - 0.5, "{long:?} {short:?}");
 }
 
+/// The detail panel's label column fits its widest label: long labels show in full on one
+/// line and every value starts at one x.
+#[test]
+fn detail_panel_labels_show_in_full_and_values_share_a_column() {
+    let mut h = editor(1600.);
+    click(&mut h, "Cancel");
+    for (source, mut documents) in mpn_documents() {
+        let mut category: serde_json::Value = serde_json::from_str(&documents["categories/resistor.json"]).unwrap();
+        category["fields"]["politech:lcsc"]["name"] = json!("LCSC / JLCPCB part #");
+        documents.insert("categories/resistor.json".into(), category.to_string());
+        h.state_mut().session.execute(library::sources::LOAD, &json!({"source":source,"documents":documents})).unwrap();
+    }
+    h.key_press(Key::A);
+    h.run();
+    click(&mut h, "TEST-R100M-0603");
+    let label = |h: &egui_kittest::Harness<'static, PcbApp>, text: &str| {
+        // The preview pane is drawn last, after any results header with the same text.
+        h.get_all_by_label(text).rfind(|node| node.accesskit_node().role() == egui::accesskit::Role::Label).unwrap().rect()
+    };
+    let height = label(&h, "PPN").height();
+    let value_x = h.get_by_label("PPN-000123").rect().left();
+    // Full widths: about 105 and 117 points, well past the 72-point default column.
+    for (text, width) in [("Manufacturer part", 100.), ("LCSC / JLCPCB part #", 110.)] {
+        let rect = label(&h, text);
+        assert!(rect.width() > width && rect.right() < value_x, "{text} truncated: {rect:?}");
+        assert_eq!(rect.height(), height, "{text}");
+    }
+    assert_eq!(h.get_by_label("C25076").rect().left(), value_x);
+    assert_eq!(h.get_by_role_and_label(egui::Role::ComboBox, "Manufacturer part").rect().left(), value_x);
+    assert_eq!(label(&h, "PPN").left(), label(&h, "Manufacturer part").left());
+}
+
 /// An excluded MPN must not advertise a reusable parent through hidden manufacturer metadata.
 #[test]
 fn typed_filters_exclude_ineligible_mpn_search_metadata() {

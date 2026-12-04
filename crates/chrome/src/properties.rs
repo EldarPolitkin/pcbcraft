@@ -10,19 +10,60 @@ pub fn identity(ui: &mut Ui, reference: &str, value: &str) {
     ui.add_space(t.space_8);
 }
 
-/// Width of the label column every labelled row shares.
+/// Width of the label column every labelled row shares unless a [`label_column`] widens it.
 const LABEL_WIDTH: f32 = 72.0;
+
+/// The label column of the innermost [`label_column`]: its width this frame and the widest label
+/// drawn in it so far.
+#[derive(Clone, Copy, Default)]
+struct LabelColumn {
+    width: f32,
+    widest: f32,
+}
+
+fn label_column_id() -> egui::Id {
+    egui::Id::unique("properties_label_column")
+}
+
+/// Rows added in `add` share a label column as wide as their widest label (measured the frame
+/// before), at least the default 72 points and at most `max`; only a label wider than `max` is
+/// truncated. Row heights do not change.
+pub fn label_column<R>(ui: &mut Ui, max: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.scope_id().with("label_column");
+    let ctx = ui.ctx().clone();
+    let width = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(LABEL_WIDTH).min(max);
+    let outer = ctx.data_mut(|d| d.remove_temp::<LabelColumn>(label_column_id()));
+    ctx.data_mut(|d| d.insert_temp(label_column_id(), LabelColumn { width, widest: 0. }));
+    let inner = add(ui);
+    let widest = ctx.data_mut(|d| d.remove_temp::<LabelColumn>(label_column_id())).map_or(width, |column| column.widest.ceil().max(LABEL_WIDTH));
+    if let Some(outer) = outer {
+        ctx.data_mut(|d| d.insert_temp(label_column_id(), outer));
+    }
+    if ctx.data(|d| d.get_temp::<f32>(id)) != Some(widest) {
+        ctx.data_mut(|d| d.insert_temp(id, widest));
+        ctx.request_repaint();
+    }
+    inner
+}
 
 /// A row's label, left-aligned in a fixed-width column so every value starts at one x. A longer
 /// label is truncated, keeping the row height, and shows in full on hover. (`add_sized` centres
 /// a narrower label and lets a wider one push its value right.)
 fn label_cell(ui: &mut Ui, label: &str) -> egui::Response {
     let t = Tokens::get();
-    ui.allocate_ui_with_layout(vec2(LABEL_WIDTH, t.control_height), Layout::left_to_right(Align::Center), |ui| {
-        ui.set_min_size(vec2(LABEL_WIDTH, t.control_height));
-        ui.add(egui::Label::new(label).truncate())
-    })
-    .inner
+    let column = ui.ctx().data(|d| d.get_temp::<LabelColumn>(label_column_id()));
+    let width = column.map_or(LABEL_WIDTH, |column| column.width);
+    let response = ui
+        .allocate_ui_with_layout(vec2(width, t.control_height), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_size(vec2(width, t.control_height));
+            ui.add(egui::Label::new(label).truncate())
+        })
+        .inner;
+    if let (Some(column), Some(size)) = (column, response.intrinsic_size()) {
+        let widest = column.widest.max(size.x);
+        ui.ctx().data_mut(|d| d.insert_temp(label_column_id(), LabelColumn { widest, ..column }));
+    }
+    response
 }
 
 /// Align a short label with a flexible field; stacked forms use the same control height.
@@ -696,5 +737,33 @@ mod field_tests {
         output.drop_without_applying_deltas();
         assert!(label_x.iter().all(|x| (x - label_x[0]).abs() < 0.5), "label x {label_x:?}");
         assert!(values.iter().all(|x| (x - values[0]).abs() < 0.5), "value x {values:?}");
+    }
+
+    /// A label column fits its widest label up to the cap, a frame after first measuring it.
+    #[test]
+    fn label_column_fits_the_widest_label_up_to_its_cap() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let value_x = |max: f32| {
+            let mut values = Vec::new();
+            for _ in 0..2 {
+                values.clear();
+                let output =
+                    ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 400.))), ..Default::default() }, |ui| {
+                        super::label_column(ui, max, |ui| {
+                            for label in ["PPN", "Manufacturer part"] {
+                                values.push(super::field(ui, label, |ui| ui.label("value").rect.left()));
+                            }
+                        });
+                    });
+                output.drop_without_applying_deltas();
+            }
+            assert_eq!(values[0], values[1]);
+            values[0]
+        };
+        let fitted = value_x(300.);
+        assert!(fitted > 100., "{fitted}");
+        let capped = value_x(80.);
+        assert!(capped < 100. && capped > 80., "{capped}");
     }
 }

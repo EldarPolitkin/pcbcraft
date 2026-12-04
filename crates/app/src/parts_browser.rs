@@ -712,45 +712,48 @@ impl PartsBrowser {
         let Some(entry) = entries.iter().find(|e| Some(e.key()) == self.selected) else {
             return;
         };
-        chrome::title(ui, entry.label());
-        let canvas_height = ((ui.available_height() - 240.) / 2.).clamp(64., 160.);
-        crate::library_preview::workspace_symbol_sized(ui, &entry.0, &mut self.symbol_camera, Some(canvas_height));
-        if self.part.is_some() {
-            self.package_control(ui);
-        }
-        let footprint = self.part.as_ref().and_then(|p| p.package.as_ref().and_then(|id| p.resolved.footprints.get(id))).cloned();
-        let reference = footprint.as_ref().map(|f| pcbcraft_engine::library::parts::Reference {
-            library: f.library.clone(),
-            id: f.id.clone(),
-            revision: f.revision,
-        });
-        if self.preview_footprint != reference {
-            self.preview_footprint = reference;
-            self.footprint_camera = Default::default();
-        }
-        if let Some(footprint) = footprint {
-            crate::library_preview::workspace_footprint_sized(ui, &footprint, &mut self.footprint_camera, Some(canvas_height));
-        } else {
-            ui.label("Footprint");
-            let (rect, _) = properties::geometry_preview_sized(ui, "Footprint preview", true, canvas_height);
-            ui.put(
-                rect,
-                egui::Label::new(if self.part.as_ref().is_some_and(|p| !p.resolved.definition.packages.is_empty()) {
-                    "Choose a package"
-                } else {
-                    "No footprint assigned"
-                }),
-            );
-        }
-        egui::ScrollArea::vertical().id_salt("catalog_preview_metadata").auto_shrink([false, false]).show(ui, |ui| {
-            let field = properties::text(ui, "Value", &mut self.value);
-            self.focus_ids.push(field.id);
-            self.part_controls(ui, catalog);
-            properties::field(ui, "Pins", |ui| {
-                ui.label(entry.0.pins().len().to_string());
+        // Detail rows share one label column as wide as their widest label, up to half the pane.
+        properties::label_column(ui, ui.available_width() / 2., |ui| {
+            chrome::title(ui, entry.label());
+            let canvas_height = ((ui.available_height() - 240.) / 2.).clamp(64., 160.);
+            crate::library_preview::workspace_symbol_sized(ui, &entry.0, &mut self.symbol_camera, Some(canvas_height));
+            if self.part.is_some() {
+                self.package_control(ui);
+            }
+            let footprint = self.part.as_ref().and_then(|p| p.package.as_ref().and_then(|id| p.resolved.footprints.get(id))).cloned();
+            let reference = footprint.as_ref().map(|f| pcbcraft_engine::library::parts::Reference {
+                library: f.library.clone(),
+                id: f.id.clone(),
+                revision: f.revision,
             });
-            properties::section(ui, "Source");
-            ui.label(format!("{} · r{}", collection_name(&Collection::Library(entry.0.library.clone()), sources), entry.0.revision()));
+            if self.preview_footprint != reference {
+                self.preview_footprint = reference;
+                self.footprint_camera = Default::default();
+            }
+            if let Some(footprint) = footprint {
+                crate::library_preview::workspace_footprint_sized(ui, &footprint, &mut self.footprint_camera, Some(canvas_height));
+            } else {
+                ui.label("Footprint");
+                let (rect, _) = properties::geometry_preview_sized(ui, "Footprint preview", true, canvas_height);
+                ui.put(
+                    rect,
+                    egui::Label::new(if self.part.as_ref().is_some_and(|p| !p.resolved.definition.packages.is_empty()) {
+                        "Choose a package"
+                    } else {
+                        "No footprint assigned"
+                    }),
+                );
+            }
+            egui::ScrollArea::vertical().id_salt("catalog_preview_metadata").auto_shrink([false, false]).show(ui, |ui| {
+                let field = properties::text(ui, "Value", &mut self.value);
+                self.focus_ids.push(field.id);
+                self.part_controls(ui, catalog);
+                properties::field(ui, "Pins", |ui| {
+                    ui.label(entry.0.pins().len().to_string());
+                });
+                properties::section(ui, "Source");
+                ui.label(format!("{} · r{}", collection_name(&Collection::Library(entry.0.library.clone()), sources), entry.0.revision()));
+            });
         });
     }
 
