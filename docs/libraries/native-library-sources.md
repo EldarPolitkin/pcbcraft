@@ -882,9 +882,28 @@ loaded libraries, part names/IDs and manufacturer/MPN metadata. The number of na
 sources is not capped; each source keeps its bounds of 8,192 files and 32 MiB,
 with the existing 1 MiB per-file limit.
 
-Expanded Parts Catalog results use a dense table with Part, Default value and
-Library source columns, with the selected symbol and package details on the
-right. The four tile-size buttons remain confined to the compact panel. The
+Expanded Parts Catalog results use a dense table with the selected symbol and
+package details on the right. When any listed record has a manufacturer part,
+results start in **Manufacturer parts**: one row per orderable MPN with Part
+number, Manufacturer, Value, Package, Description and Library columns, plus PPN
+and LCSC columns when a record has `politech:ppn` or `politech:lcsc`
+specifications. Value is the MPN's primary-value specification, else the generic
+part's value. Description is the manufacturer record's name when it differs from
+the MPN, else the generic part's description or name. Search also matches these
+cells and every specification's text. Parts and symbols without a manufacturer
+part stay listed with blank MPN and Manufacturer cells. Choosing an MPN row
+preselects that manufacturer part and its package, and Place binds both, as the
+Package and Manufacturer part dropdowns do. **Generic parts** returns to the
+previous one-row-per-part table with Part, Default value and Library source
+columns. The compact panel shows the same choice as **MPN** and **Generic**
+beside **Filters…**.
+
+A **Categories** list above **Libraries** shows **All categories**, every loaded
+category name with its row count and, when some rows have no category,
+**Uncategorized**. Categories with the same name in different libraries merge
+into one row. The category and library choices combine. Compact and narrow
+catalogs show the categories as a **Category** dropdown. The four tile-size
+buttons remain confined to the compact panel. The
 preview divider is draggable and its width is saved independently of the dialog
 size; the initial preview is narrower so additional results fit beside it.
 

@@ -710,6 +710,7 @@ fn native_part_catalog_and_requirements_use_shared_transactions() {
     h.state_mut().session.execute(library::sources::LOAD, &json!({"source":"native-parts","documents":documents})).unwrap();
     h.key_press(Key::A);
     h.run();
+    click(&mut h, "Generic parts");
     click(&mut h, "Native Parts Demo");
     click(&mut h, "Generic resistor");
     h.get_by_role_and_label(egui::Role::ComboBox, "Manufacturer part").click();
@@ -773,6 +774,7 @@ fn a_reopened_tolerance_dropdown_takes_the_new_pick() {
     h.state_mut().session.execute(library::sources::LOAD, &json!({"source":"native-parts","documents":documents})).unwrap();
     h.key_press(Key::A);
     h.run();
+    click(&mut h, "Generic parts");
     click(&mut h, "Native Parts Demo");
     click(&mut h, "Generic resistor");
     click(&mut h, "Place");
@@ -875,6 +877,7 @@ fn native_catalog_disambiguates_parts_sharing_a_symbol() {
     h.state_mut().session.execute(library::sources::LOAD, &json!({"source":"native-parts","documents":documents})).unwrap();
     h.key_press(Key::A);
     h.run();
+    click(&mut h, "Generic parts");
     click(&mut h, "Native Parts Demo");
     h.get_by_label("Generic resistor · parts-demo/resistor r1");
     h.get_by_label("Generic resistor · parts-demo/fixed-resistor r1");
@@ -895,6 +898,7 @@ fn assignment_component_browser_routes_native_parts() {
     h.state_mut().session.execute(library::sources::LOAD, &json!({"source":"native-parts","documents":native_documents()})).unwrap();
     h.key_press(Key::A);
     h.run();
+    click(&mut h, "Generic parts");
     click(&mut h, "Native Parts Demo");
     click(&mut h, "Generic resistor");
     click(&mut h, "Place");
@@ -919,6 +923,7 @@ fn refused_manufacturer_part_names_unmet_requirements_in_words() {
     h.state_mut().session.execute(library::sources::LOAD, &json!({"source":"native-parts","documents":native_documents()})).unwrap();
     h.key_press(Key::A);
     h.run();
+    click(&mut h, "Generic parts");
     click(&mut h, "Native Parts Demo");
     click(&mut h, "Generic resistor");
     click(&mut h, "Place");
@@ -989,7 +994,7 @@ fn catalog_scale_probe() {
     for _ in 0..10 {
         let start = std::time::Instant::now();
         let rows = browser.catalog_results(&catalog);
-        assert!(rows.all.len() >= 3200);
+        assert!(rows.generic.all.len() >= 3200);
         assert_eq!(rows.sources.as_array().unwrap().len(), 18);
         samples.push(start.elapsed().as_nanos());
     }
@@ -1003,7 +1008,7 @@ fn many_libraries_share_cached_rows_and_search_by_library() {
     let mut catalog = scale_catalog(20, 1000);
     let mut browser = PartsBrowser::default();
     let rows = browser.catalog_results(&catalog);
-    assert!(rows.all.len() >= 20_000);
+    assert!(rows.generic.all.len() >= 20_000);
     assert!(Arc::ptr_eq(&rows, &browser.catalog_results(&catalog)));
     let query = browser.query_results(&rows, "catalog-scale-19");
     assert_eq!(query.len(), 1000);
@@ -1011,7 +1016,7 @@ fn many_libraries_share_cached_rows_and_search_by_library() {
     catalog.set_builtin_enabled("basic-components", false).unwrap();
     assert!(!Arc::ptr_eq(&rows, &browser.catalog_results(&catalog)));
     let other = scale_catalog(1, 1);
-    assert!(browser.catalog_results(&other).all.len() < 100);
+    assert!(browser.catalog_results(&other).generic.all.len() < 100);
 }
 
 /// Expanded presentation uses wide-screen space and retains an on-screen footer on compact hosts.
@@ -1093,6 +1098,7 @@ fn required_mpn_filters_search_and_every_placement_capture() {
     let mut h = editor(1400.);
     h.state_mut().session.execute(library::sources::LOAD, &json!({"source":"native-parts","documents":native_documents()})).unwrap();
     h.state_mut().library_preferences.filter = library::filter::Filter { enabled: true, manufacturer: true, footprint: true, ..Default::default() };
+    h.state_mut().parts.rows = Some(RowsMode::Generic);
     h.run();
     h.get_by_label("Search parts").type_text("TEST-R100M-0603");
     h.run();
@@ -1107,7 +1113,7 @@ fn required_mpn_filters_search_and_every_placement_capture() {
     assert!(!h.get_by_label("Place").accesskit_node().is_disabled());
     let browser = &h.state().parts;
     let rows = browser.results.as_ref().unwrap().1.clone();
-    let entry = rows.all.iter().find(|e| Some(e.key()) == browser.selected).unwrap();
+    let entry = rows.generic.all.iter().find(|e| Some(e.key()) == browser.selected).unwrap();
     assert!(browser.capture_placement(entry, &browser.value).is_some());
     click(&mut h, "Place");
     assert!(matches!(h.state().views.active.schematic.tool, Some(crate::Tool::PlaceSymbol { .. })));
@@ -1172,6 +1178,7 @@ fn catalog_symbol_and_package_previews_zoom_pan_and_fit_independently() {
     let mut h = editor(1400.);
     h.state_mut().session.execute(library::sources::LOAD, &json!({"source":"native-parts","documents":native_documents()})).unwrap();
     h.run();
+    click(&mut h, "Generic parts");
     click(&mut h, "Generic resistor");
     let before = h.state().session.snapshot().unwrap();
     let revision = h.state().session.revision();
@@ -1266,4 +1273,246 @@ fn catalog_search_uses_engine_part_search_text() {
     for query in ["datasheet", "example.com"] {
         assert!(browser.query_results(&rows, query).is_empty(), "query={query:?}");
     }
+}
+
+/// Two libraries share a "Resistor" category name. Demo MPNs carry Politech PPN and LCSC text
+/// specifications; the second library adds one MPN and one part without a category or MPN.
+fn mpn_documents() -> [(&'static str, library::sources::Documents); 2] {
+    let mut demo = native_documents();
+    let mut category: serde_json::Value = serde_json::from_str(&demo["categories/resistor.json"]).unwrap();
+    category["fields"]["politech:ppn"] = json!({"name":"PPN","value_type":{"type":"text"}});
+    category["fields"]["politech:lcsc"] = json!({"name":"LCSC","value_type":{"type":"text"}});
+    demo.insert("categories/resistor.json".into(), category.to_string());
+    let mut mpn: serde_json::Value = serde_json::from_str(&demo["manufacturer-parts/test.json"]).unwrap();
+    let mut second = mpn.clone();
+    mpn["specifications"]["politech:ppn"] = json!({"type":"text","value":"PPN-000123"});
+    mpn["specifications"]["politech:lcsc"] = json!({"type":"text","value":"C25076"});
+    demo.insert("manufacturer-parts/test.json".into(), mpn.to_string());
+    second["id"] = json!("test-resistor-1k");
+    second["mpn"] = json!("TEST-R1K-0603");
+    second["name"] = json!("Illustrative 1 kohm resistor");
+    second["specifications"] = json!({"pcbcraft:resistance":{"type":"quantity","value":"1000","unit":"Ohm"}});
+    demo.insert("manufacturer-parts/second.json".into(), second.to_string());
+
+    let library = "other-parts";
+    let mut other = library::sources::Documents::new();
+    other.insert(
+        "library.json".into(),
+        json!({"format":"pcbcraft-library/1","id":library,"name":"Other Parts","license":"MIT OR Apache-2.0"}).to_string(),
+    );
+    category["library"] = json!(library);
+    other.insert("categories/resistor.json".into(), category.to_string());
+    let mut part: serde_json::Value = serde_json::from_str(&demo["parts/resistor.json"]).unwrap();
+    part["library"] = json!(library);
+    part["category"]["definition"]["library"] = json!(library);
+    other.insert("parts/resistor.json".into(), part.to_string());
+    let mut plain = part.clone();
+    plain["id"] = json!("plain");
+    plain["name"] = json!("Plain resistor");
+    plain.as_object_mut().unwrap().remove("category");
+    other.insert("parts/plain.json".into(), plain.to_string());
+    let mut mpn: serde_json::Value = serde_json::from_str(&demo["manufacturer-parts/second.json"]).unwrap();
+    mpn["library"] = json!(library);
+    mpn["id"] = json!("other-resistor");
+    mpn["mpn"] = json!("OTHER-R10K");
+    mpn["manufacturer"] = json!("Other Manufacturer");
+    mpn["name"] = json!("Other 10 kohm resistor");
+    mpn["part"]["library"] = json!(library);
+    mpn["specifications"] = json!({"pcbcraft:resistance":{"type":"quantity","value":"10000","unit":"Ohm"}});
+    other.insert("manufacturer-parts/other.json".into(), mpn.to_string());
+    [("native-parts", demo), ("other-parts", other)]
+}
+
+/// Load the two MPN fixture libraries without bundled sources, so row counts are exact.
+fn mpn_catalog() -> library::sources::Catalog {
+    let mut catalog = library::sources::Catalog::default();
+    for (source, documents) in mpn_documents() {
+        catalog.install(source, Arc::new(library::sources::NativeSource::load(&documents).unwrap())).unwrap();
+    }
+    catalog
+}
+
+/// Sorted visible row labels: MPN for an orderable row, part name otherwise.
+fn labels(entries: &[Entry]) -> Vec<String> {
+    let mut labels: Vec<_> = entries.iter().map(|e| e.label().to_owned()).collect();
+    labels.sort();
+    labels
+}
+
+/// Same-named categories merge across libraries, parts without one count as Uncategorized, and
+/// a category choice combines with the library choice.
+#[test]
+fn category_tree_merges_names_counts_uncategorized_and_combines_with_library() {
+    let catalog = mpn_catalog();
+    let mut browser = PartsBrowser::default();
+    let rows = browser.catalog_results(&catalog);
+    let tree = |browser: &PartsBrowser| -> Vec<(CategoryFilter, String, usize)> { browser.category_rows(&rows) };
+    assert_eq!(
+        tree(&browser),
+        [
+            (CategoryFilter::All, "All categories".to_owned(), 4),
+            (CategoryFilter::Named("Resistor".into()), "Resistor".to_owned(), 3),
+            (CategoryFilter::Uncategorized, "Uncategorized".to_owned(), 1),
+        ]
+    );
+    browser.category = CategoryFilter::Named("Resistor".into());
+    assert_eq!(labels(&browser.query_results(&rows, "")), ["OTHER-R10K", "TEST-R100M-0603", "TEST-R1K-0603"]);
+    browser.collection = Collection::Library("other-parts".into());
+    assert_eq!(labels(&browser.query_results(&rows, "")), ["OTHER-R10K"]);
+    browser.category = CategoryFilter::Uncategorized;
+    assert_eq!(labels(&browser.query_results(&rows, "")), ["Plain resistor"]);
+    browser.collection = Collection::Library("parts-demo".into());
+    assert!(browser.query_results(&rows, "").is_empty());
+
+    browser.rows = Some(RowsMode::Generic);
+    browser.collection = Collection::All;
+    browser.category = CategoryFilter::Named("Resistor".into());
+    assert_eq!(tree(&browser)[1], (CategoryFilter::Named("Resistor".into()), "Resistor".to_owned(), 2));
+    assert_eq!(labels(&browser.query_results(&rows, "")), ["Generic resistor", "Generic resistor"]);
+
+    let mut demo = library::sources::Catalog::default();
+    let [(source, documents), _] = mpn_documents();
+    demo.install(source, Arc::new(library::sources::NativeSource::load(&documents).unwrap())).unwrap();
+    let mut browser = PartsBrowser::default();
+    let rows = browser.catalog_results(&demo);
+    assert!(!browser.category_rows(&rows).iter().any(|(filter, _, _)| *filter == CategoryFilter::Uncategorized));
+}
+
+/// Manufacturer mode is the default when an MPN exists: one row per MPN with its own value,
+/// package, description and Politech PPN/LCSC specifications. Parts without an MPN stay listed.
+#[test]
+fn manufacturer_rows_are_one_per_mpn_with_value_package_and_politech_specs() {
+    let catalog = mpn_catalog();
+    let mut browser = PartsBrowser::default();
+    let rows = browser.catalog_results(&catalog);
+    assert_eq!(browser.rows_mode(&rows), RowsMode::Manufacturer);
+    let list = browser.query_results(&rows, "");
+    assert_eq!(labels(&list), ["OTHER-R10K", "Plain resistor", "TEST-R100M-0603", "TEST-R1K-0603"]);
+    let row = |label: &str| list.iter().find(|e| e.label() == label).unwrap().clone();
+    let cells = |e: &Entry| {
+        [e.mpn(), e.manufacturer(), e.default_value(), e.package(), e.description()]
+            .map(str::to_owned)
+            .into_iter()
+            .chain(["politech:ppn", "politech:lcsc"].map(|id| e.specification(id)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        cells(&row("TEST-R100M-0603")),
+        ["TEST-R100M-0603", "Illustrative Manufacturer", "100 mΩ", "0603", "Illustrative 0.1 ohm resistor", "PPN-000123", "C25076"]
+    );
+    assert_eq!(cells(&row("TEST-R1K-0603")), ["TEST-R1K-0603", "Illustrative Manufacturer", "1 kΩ", "0603", "Illustrative 1 kohm resistor", "", ""]);
+    assert_eq!(cells(&row("Plain resistor")), ["", "", "R", "0603", "Plain resistor", "", ""]);
+    assert!(matches!(row("TEST-R1K-0603").key(), super::Key::Manufacturer(..)));
+    assert_eq!(rows.list(RowsMode::Manufacturer).spec_columns, [("politech:ppn", "PPN"), ("politech:lcsc", "LCSC")]);
+    assert!(rows.list(RowsMode::Generic).spec_columns.is_empty());
+}
+
+/// MPN-mode search matches the MPN, manufacturer, value, description and PPN/LCSC text.
+#[test]
+fn manufacturer_search_matches_mpn_manufacturer_value_description_ppn_and_lcsc() {
+    let catalog = mpn_catalog();
+    let mut browser = PartsBrowser::default();
+    let rows = browser.catalog_results(&catalog);
+    for (query, expected) in [
+        ("ppn-000123", &["TEST-R100M-0603"][..]),
+        ("c25076", &["TEST-R100M-0603"]),
+        ("test-r1k", &["TEST-R1K-0603"]),
+        ("other manufacturer", &["OTHER-R10K"]),
+        ("10 kω", &["OTHER-R10K"]),
+        ("1 kohm", &["TEST-R1K-0603"]),
+    ] {
+        assert_eq!(labels(&browser.query_results(&rows, query)), expected, "query={query:?}");
+    }
+}
+
+/// The Generic parts choice keeps the previous one-row-per-part list.
+#[test]
+fn generic_rows_toggle_keeps_one_row_per_part() {
+    let catalog = mpn_catalog();
+    let mut browser = PartsBrowser { rows: Some(RowsMode::Generic), ..Default::default() };
+    let rows = browser.catalog_results(&catalog);
+    let list = browser.query_results(&rows, "");
+    let keys: Vec<_> = list.iter().map(Entry::key).collect();
+    let old: Vec<_> = entries("", &catalog).iter().map(Entry::key).collect();
+    assert_eq!(keys, old);
+    assert!(list.iter().all(|e| e.3.is_none() && e.mpn().is_empty()));
+    assert_eq!(labels(&list), ["Generic resistor", "Generic resistor", "Plain resistor"]);
+}
+
+/// Choosing an MPN row preselects its manufacturer part and package in the preview; placement
+/// binds both, exactly as the Package and Manufacturer part dropdowns do.
+#[test]
+fn placing_a_manufacturer_row_binds_its_mpn_and_package() {
+    let mut h = editor(1400.);
+    click(&mut h, "Cancel");
+    for (source, documents) in mpn_documents() {
+        h.state_mut().session.execute(library::sources::LOAD, &json!({"source":source,"documents":documents})).unwrap();
+    }
+    h.key_press(Key::A);
+    h.run();
+    click(&mut h, "Manufacturer parts");
+    click(&mut h, "Category Resistor");
+    click(&mut h, "TEST-R1K-0603");
+    assert_eq!(
+        h.get_by_role_and_label(egui::Role::ComboBox, "Manufacturer part").value().as_deref(),
+        Some("Illustrative Manufacturer · TEST-R1K-0603")
+    );
+    assert_eq!(h.get_by_role_and_label(egui::Role::ComboBox, "Package").value().as_deref(), Some("0603"));
+    assert_eq!(h.state().parts.value, "1 kΩ");
+    click(&mut h, "Place");
+    click(&mut h, "Schematic canvas");
+    let project = h.state().session.project().unwrap();
+    let part = project.components().next().unwrap();
+    let selection = part.part.as_ref().unwrap();
+    assert_eq!(selection.manufacturer.as_ref().unwrap().mpn, "TEST-R1K-0603");
+    assert_eq!(selection.package.as_deref(), Some("0603"));
+    assert_eq!(part.value(), "1000 Ohm");
+    assert_eq!(project.footprint_assignments().len(), 1);
+
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press(Key::A);
+    h.run();
+    click(&mut h, "Generic parts");
+    h.get_by_label("Generic resistor · parts-demo/resistor r1");
+    h.get_by_label("Generic resistor · other-parts/resistor r1");
+    assert!(h.query_by_label("TEST-R1K-0603").is_none());
+}
+
+/// The compact dock offers the same category and row choices; its toggle does not share
+/// widget IDs with the density picker beside it.
+#[test]
+fn compact_catalog_switches_manufacturer_and_generic_rows() {
+    let mut h = editor(1600.);
+    click(&mut h, "Cancel");
+    for (source, documents) in mpn_documents() {
+        h.state_mut().session.execute(library::sources::LOAD, &json!({"source":source,"documents":documents})).unwrap();
+    }
+    h.key_press(Key::A);
+    h.run();
+    click(&mut h, "Dock Parts Catalog");
+    h.get_by_label("TEST-R1K-0603");
+    click(&mut h, "Generic");
+    assert_eq!(h.state().parts.rows, Some(RowsMode::Generic));
+    assert!(h.query_by_label("TEST-R1K-0603").is_none());
+    click(&mut h, "MPN");
+    h.get_by_label("TEST-R1K-0603");
+}
+
+/// P opens the Power library with all categories, so a chosen part category cannot hide supplies.
+#[test]
+fn power_shortcut_clears_the_category_choice() {
+    let mut h = editor(1400.);
+    click(&mut h, "Cancel");
+    for (source, documents) in mpn_documents() {
+        h.state_mut().session.execute(library::sources::LOAD, &json!({"source":source,"documents":documents})).unwrap();
+    }
+    h.key_press(Key::A);
+    h.run();
+    click(&mut h, "Category Resistor");
+    click(&mut h, "Cancel");
+    h.key_press(Key::P);
+    h.run();
+    assert_eq!(h.state().parts.category, CategoryFilter::All);
+    h.get_by_label("GND");
 }

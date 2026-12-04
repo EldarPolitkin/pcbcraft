@@ -14,8 +14,14 @@ pub fn heading(ui: &mut Ui, title: &str, count: usize) {
 
 /// Full-height scroll areas use independent IDs so one pane never displaces the other.
 pub fn list(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    let height = ui.available_height();
+    bounded_list(ui, id, height, add);
+}
+
+/// A list that scrolls within `max_height` and shrinks to its rows, so another list can follow it.
+pub fn bounded_list(ui: &mut Ui, id: &str, max_height: f32, add: impl FnOnce(&mut Ui)) {
     scrollbar(ui);
-    egui::ScrollArea::vertical().id_salt(id).max_height(ui.available_height()).auto_shrink([false, false]).show(ui, add);
+    egui::ScrollArea::vertical().id_salt(id).max_height(max_height).auto_shrink([false, max_height < ui.available_height()]).show(ui, add);
 }
 
 /// Reserve a narrow, visible scrollbar so clipped rows have a discoverable scroll affordance.
