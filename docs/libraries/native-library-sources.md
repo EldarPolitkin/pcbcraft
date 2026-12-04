@@ -899,13 +899,17 @@ columns. The compact panel shows the same choice as **MPN** and **Generic**
 beside **Filters…**.
 
 A **Categories** list above **Libraries** shows **All categories**, every loaded
-category name with its row count and, when some rows have no category,
-**Uncategorized**. Categories with the same name in different libraries merge
-into one row. The category and library choices combine. Compact and narrow
+category name that has rows, with its row count, and, when some rows have no
+category, **Uncategorized**. A category with no rows is hidden unless it is the
+current choice, and the header counts the categories shown. Categories with the
+same name in different libraries merge into one row. Each category and library
+row stays on one line: a long name ends in an ellipsis and the count stays
+beside it. The category and library choices combine. Compact and narrow
 catalogs show the categories as a **Category** dropdown. The four tile-size
-buttons remain confined to the compact panel. The
-preview divider is draggable and its width is saved independently of the dialog
-size; the initial preview is narrower so additional results fit beside it.
+buttons remain confined to the compact panel. The side panel's right edge and
+the preview divider are draggable, and both widths are saved independently of
+the dialog size; the side panel is 180 to 640 points wide, and the initial
+preview is narrower so additional results fit beside it.
 
 Live MCP uses `app.set_preferences` for the same discovery settings:
 `builtin_basic_components`, `builtin_power` and an optional complete

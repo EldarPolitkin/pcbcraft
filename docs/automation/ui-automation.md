@@ -272,7 +272,9 @@ Choose the library filter with `catalog:library:all` or
 `catalog:library:library:LIBRARY_ID`. If the library list is shown as a dropdown,
 open `catalog:library` first. Choose a category with `catalog:category:all`,
 `catalog:category:named:NAME` or `catalog:category:uncategorized`; open
-`catalog:category` first when categories are shown as a dropdown. The docked panel exposes `catalog:collapse`,
+`catalog:category` first when categories are shown as a dropdown. A category
+with no rows in the current presentation has no handle unless it is the current
+choice. The docked panel exposes `catalog:collapse`,
 `catalog:expand`, `catalog:close`, and `catalog:position`. After opening
 Position, choose `catalog:position:float`, `left`, or `right` under that
 prefix. When density choices are visible, use `catalog:density:small`,

@@ -12,6 +12,13 @@ pub fn heading(ui: &mut Ui, title: &str, count: usize) {
     });
 }
 
+/// One selectable navigation row on a single line: the name is truncated with an ellipsis when
+/// the pane is narrow and the count stays right-aligned beside it. Callers own accessibility.
+pub fn row(ui: &mut Ui, selected: bool, name: &str, count: usize) -> egui::Response {
+    let button = egui::Button::selectable(selected, name).right_text(count.to_string()).truncate();
+    ui.add(button.min_size(egui::vec2(ui.available_width(), 0.)))
+}
+
 /// Full-height scroll areas use independent IDs so one pane never displaces the other.
 pub fn list(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
     let height = ui.available_height();

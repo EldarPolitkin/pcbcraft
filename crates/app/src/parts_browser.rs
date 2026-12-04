@@ -148,6 +148,7 @@ pub(crate) struct PartsBrowser {
     filter: library::filter::Filter,
     results: Option<(Arc<()>, Arc<results::Results>)>,
     query_results: Option<(QueryScope, Arc<Vec<Entry>>)>,
+    side_width: pcbcraft_chrome::library_workspace::ColumnWidth,
     preview_width: pcbcraft_chrome::library_workspace::ColumnWidth,
     symbol_camera: crate::library_preview::Camera,
     footprint_camera: crate::library_preview::Camera,
@@ -177,6 +178,7 @@ impl Default for PartsBrowser {
             filter: Default::default(),
             results: None,
             query_results: None,
+            side_width: Default::default(),
             preview_width: Default::default(),
             symbol_camera: Default::default(),
             footprint_camera: Default::default(),
@@ -197,6 +199,8 @@ pub(super) struct PartsState {
     repeat: bool,
     #[serde(default)]
     preview_width: Option<f32>,
+    #[serde(default)]
+    side_width: Option<f32>,
 }
 /// New and pre-repeat catalog settings keep placement armed; an explicit false stays one-shot.
 fn repeat_default() -> bool {
@@ -211,11 +215,13 @@ impl Default for PartsState {
 impl PartsState {
     /// Previously saved dock coordinates remain validated compatibility data.
     pub(super) fn valid(&self) -> bool {
-        self.panel.valid() && self.preview_width.is_none_or(|w| w.is_finite() && (240.0..=65535.).contains(&w))
+        self.panel.valid()
+            && self.preview_width.is_none_or(|w| w.is_finite() && (240.0..=65535.).contains(&w))
+            && self.side_width.is_none_or(|w| w.is_finite() && (180.0..=640.).contains(&w))
     }
 }
 impl PartsBrowser {
-    /// Persist dock placement, density and preview width, never an open modal or live input.
+    /// Persist dock placement, density, side and preview widths, never an open modal or live input.
     pub(super) fn saved_state(&self) -> PartsState {
         PartsState {
             open: self.open && self.mode == Mode::Compact,
@@ -224,6 +230,7 @@ impl PartsBrowser {
             mode: self.mode,
             repeat: self.repeat,
             preview_width: self.preview_width.preferred(),
+            side_width: self.side_width.preferred(),
         }
     }
     /// Restore a compact dock and density; older states have no mode and keep the chooser closed.
@@ -232,7 +239,12 @@ impl PartsBrowser {
         if let Some(width) = state.preview_width {
             let _ = preview_width.set_preview_width(width);
         }
+        let mut side_width = pcbcraft_chrome::library_workspace::ColumnWidth::default();
+        if let Some(width) = state.side_width {
+            let _ = side_width.set_width(width);
+        }
         Self {
+            side_width,
             preview_width,
             open: state.open && state.mode == Mode::Compact,
             mode: state.mode,
@@ -454,11 +466,13 @@ impl PartsBrowser {
                         picked_unit = existing_units(ui, project);
                     }
                 });
+                let mut side_width = std::mem::take(&mut self.side_width);
                 let mut preview_width = std::mem::take(&mut self.preview_width);
-                chrome::panes(ui, &mut preview_width, |ui, region| match region {
+                chrome::panes(ui, &mut side_width, &mut preview_width, |ui, region| match region {
                     chrome::Region::Libraries => {
                         if !catalog_results.categories.is_empty() {
-                            pcbcraft_chrome::library_sources::heading(ui, "Categories", catalog_results.categories.len());
+                            // The All categories row is not itself a category.
+                            pcbcraft_chrome::library_sources::heading(ui, "Categories", categories.len() - 1);
                             let height = ui.available_height() * 0.45;
                             pcbcraft_chrome::library_sources::bounded_list(ui, "catalog_categories", height, |ui| {
                                 self.category_list(ui, &categories);
@@ -477,6 +491,7 @@ impl PartsBrowser {
                     }
                     chrome::Region::Preview => self.preview(ui, entries, sources, libraries),
                 });
+                self.side_width = side_width;
                 self.preview_width = preview_width;
                 choices.confirm |= ui.is_enabled() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !egui::Popup::is_any_open(ui.ctx());
             })
@@ -746,7 +761,7 @@ impl PartsBrowser {
                 Collection::All => list.all.len(),
                 Collection::Library(id) => list.library_counts.get(id).copied().unwrap_or(0),
             };
-            let response = ui.selectable_label(self.collection == collection, format!("{name}  {count}"));
+            let response = pcbcraft_chrome::library_sources::row(ui, self.collection == collection, &name, count);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, self.collection == collection, name.as_str()));
             pcbcraft_chrome::automation::publish(ui, &response, format!("catalog:library:{}", collection.key()));
             if response.clicked() {
@@ -762,7 +777,7 @@ impl PartsBrowser {
         for (category, name, count) in categories {
             let selected = self.category == *category;
             let label = if *category == CategoryFilter::All { name.clone() } else { format!("Category {name}") };
-            let response = ui.selectable_label(selected, format!("{name}  {count}"));
+            let response = pcbcraft_chrome::library_sources::row(ui, selected, name, *count);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label.as_str()));
             pcbcraft_chrome::automation::publish(ui, &response, format!("catalog:category:{}", category.key()));
             if response.clicked() {

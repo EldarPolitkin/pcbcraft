@@ -349,10 +349,33 @@ pub enum Region {
 
 /// Keep desktop catalogs in three panes. Compact hosts move library selection into the caller's
 /// toolbar, retaining results beside preview or in two tabs when neither pane would remain useful.
-pub fn panes(ui: &mut Ui, preview: &mut crate::library_workspace::ColumnWidth, mut add: impl FnMut(&mut Ui, Region)) {
+/// The side (Libraries) pane and the preview each have a draggable edge.
+pub fn panes(
+    ui: &mut Ui,
+    side: &mut crate::library_workspace::ColumnWidth,
+    preview: &mut crate::library_workspace::ColumnWidth,
+    mut add: impl FnMut(&mut Ui, Region),
+) {
     let t = Tokens::get();
     let area = ui.available_rect_before_wrap();
-    let library = if area.width() >= 900. { 176. } else { 0. };
+    let library = if area.width() >= 900. {
+        // The same 180-640 bound `ColumnWidth::set_width` restores; results keep at least 560.
+        let edge = area.left() + side.width(180.).clamp(180., (area.width() - 560.).min(640.));
+        side.resize(
+            ui,
+            ui.scope_id().with("catalog_side_width"),
+            180.,
+            crate::library_workspace::Sash {
+                bounds: Rect::from_min_max(pos2(edge - t.space_4, area.top()), pos2(edge + t.space_4, area.bottom())),
+                name: "Resize catalog side panel",
+                min: 180.,
+                max: (area.width() - 560.).min(640.),
+                leading: false,
+            },
+        )
+    } else {
+        0.
+    };
     let content = Rect::from_min_max(pos2(area.left() + library, area.top()), area.max);
     if library > 0. {
         let rect = Rect::from_min_max(area.min, pos2(content.left(), area.bottom()));

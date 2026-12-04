@@ -133,15 +133,20 @@ impl PartsBrowser {
     pub(super) fn rows_mode(&self, rows: &Results) -> RowsMode {
         self.rows.unwrap_or(if rows.has_manufacturer_parts() { RowsMode::Manufacturer } else { RowsMode::Generic })
     }
-    /// All categories, then every loaded category name sorted by name, then Uncategorized when
-    /// it has rows. Counts cover the current presentation across all libraries.
+    /// All categories, then every loaded category name with rows sorted by name, then
+    /// Uncategorized when it has rows. Counts cover the current presentation across all
+    /// libraries; an empty category stays listed only while it is the current choice.
     pub(super) fn category_rows(&self, rows: &Results) -> Vec<(CategoryFilter, String, usize)> {
         let list = rows.list(self.rows_mode(rows));
         let mut tree = vec![(CategoryFilter::All, "All categories".to_owned(), list.all.len())];
         let mut names: BTreeSet<&String> = rows.categories.iter().collect();
         names.extend(list.category_counts.keys().flatten());
         for name in names {
-            tree.push((CategoryFilter::Named(name.clone()), name.clone(), list.category_counts.get(&Some(name.clone())).copied().unwrap_or(0)));
+            let count = list.category_counts.get(&Some(name.clone())).copied().unwrap_or(0);
+            let category = CategoryFilter::Named(name.clone());
+            if count > 0 || self.category == category {
+                tree.push((category, name.clone(), count));
+            }
         }
         if let Some(&count) = list.category_counts.get(&None) {
             tree.push((CategoryFilter::Uncategorized, "Uncategorized".to_owned(), count));

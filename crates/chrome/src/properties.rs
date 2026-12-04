@@ -10,11 +10,25 @@ pub fn identity(ui: &mut Ui, reference: &str, value: &str) {
     ui.add_space(t.space_8);
 }
 
+/// Width of the label column every labelled row shares.
+const LABEL_WIDTH: f32 = 72.0;
+
+/// A row's label, left-aligned in a fixed-width column so every value starts at one x. A longer
+/// label is truncated, keeping the row height, and shows in full on hover. (`add_sized` centres
+/// a narrower label and lets a wider one push its value right.)
+fn label_cell(ui: &mut Ui, label: &str) -> egui::Response {
+    let t = Tokens::get();
+    ui.allocate_ui_with_layout(vec2(LABEL_WIDTH, t.control_height), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(vec2(LABEL_WIDTH, t.control_height));
+        ui.add(egui::Label::new(label).truncate())
+    })
+    .inner
+}
+
 /// Align a short label with a flexible field; stacked forms use the same control height.
 pub fn field<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let t = Tokens::get();
     ui.horizontal(|ui| {
-        ui.add_sized(vec2(72.0, t.control_height), egui::Label::new(label).halign(Align::Min));
+        label_cell(ui, label);
         ui.with_layout(Layout::left_to_right(Align::Center), add).inner
     })
     .inner
@@ -31,9 +45,8 @@ pub fn input(value: &mut String) -> egui::TextEdit<'_> {
 
 /// A single-line editable field with a stable accessible name, independent of label placement.
 pub fn text(ui: &mut Ui, label: &str, value: &mut String) -> egui::Response {
-    let t = Tokens::get();
     ui.horizontal(|ui| {
-        let label_response = ui.add_sized(vec2(72.0, t.control_height), egui::Label::new(label).halign(Align::Min));
+        let label_response = label_cell(ui, label);
         let response = crate::controls::text(ui, value).labelled_by(label_response.id);
         crate::automation::publish(ui, &response, format!("field:{label}"));
         response
@@ -51,9 +64,8 @@ pub fn named_text(ui: &mut Ui, label: &str, value: &mut String, handle: impl Int
 /// A labelled single-line field whose empty state shows `hint` dimmed, such as an inherited
 /// value. Its accessible and automation names come from `label`, like [`text`].
 pub fn text_hint(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> egui::Response {
-    let t = Tokens::get();
     ui.horizontal(|ui| {
-        let label_response = ui.add_sized(vec2(72.0, t.control_height), egui::Label::new(label).halign(Align::Min));
+        let label_response = label_cell(ui, label);
         let response = solidcraft_ui_kit::text_field_reserving(ui, value, hint, 0.0).1.labelled_by(label_response.id);
         crate::automation::publish(ui, &response, format!("field:{label}"));
         response
@@ -66,7 +78,7 @@ pub fn text_hint(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> eg
 pub fn text_action(ui: &mut Ui, label: &str, value: &mut String, action: &str, handle: Option<&str>) -> bool {
     let t = Tokens::get();
     ui.horizontal(|ui| {
-        let label_response = ui.add_sized(vec2(72.0, t.control_height), egui::Label::new(label).halign(Align::Min));
+        let label_response = label_cell(ui, label);
         let action_width =
             egui::WidgetText::from(action).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x
                 + ui.spacing().button_padding.x * 2.0
@@ -116,9 +128,8 @@ fn choice_control(
     options: &[(&str, String)],
     handle: Option<&str>,
 ) -> egui::Response {
-    let t = Tokens::get();
     ui.horizontal(|ui| {
-        let label = ui.add_sized(vec2(72.0, t.control_height), egui::Label::new(label).halign(Align::Min));
+        let label = label_cell(ui, label);
         let selected = options.iter().find(|(key, _)| *key == value.as_str()).map(|(_, text)| text.as_str()).unwrap_or(value.as_str()).to_owned();
         let response = solidcraft_ui_kit::dropdown_menu(ui, id, &selected, |ui| {
             for (key, text) in options {
@@ -280,9 +291,8 @@ pub fn named_rotation(ui: &mut Ui, degrees: &mut u16, handle: &str) {
 
 /// Ordinary and named rotation fields use the same shared choice and accessible label.
 fn rotation_control(ui: &mut Ui, degrees: &mut u16, handle: Option<&str>) {
-    let t = Tokens::get();
     ui.horizontal(|ui| {
-        let label = ui.add_sized(vec2(72.0, t.control_height), egui::Label::new("Rotation").halign(Align::Min));
+        let label = label_cell(ui, "Rotation");
         let response = crate::controls::Choice::from_id_salt("property_rotation")
             .selected_text(format!("{degrees}°"))
             .show_ui(ui, |ui| {
@@ -650,5 +660,41 @@ mod link_tests {
         ] {
             assert!(super::web_link(value).is_none(), "{value:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod field_tests {
+    use egui::{Pos2, Rect, vec2};
+
+    /// Short and long labels start at one left edge and every value starts at one column.
+    #[test]
+    fn field_labels_and_values_share_columns() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let labels = ["PPN", "Power", "Description", "Manufacturer part", "LCSC / JLCPCB part #"];
+        let mut values = Vec::new();
+        let output =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 400.))), ..Default::default() }, |ui| {
+                for label in labels {
+                    values.push(super::field(ui, label, |ui| ui.label("value").rect.left()));
+                }
+            });
+        let label_x: Vec<f32> = labels
+            .iter()
+            .map(|label| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == *label => Some(text.pos.x + text.galley.rect.left()),
+                        _ => None,
+                    })
+                    .unwrap_or(f32::NAN)
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        assert!(label_x.iter().all(|x| (x - label_x[0]).abs() < 0.5), "label x {label_x:?}");
+        assert!(values.iter().all(|x| (x - values[0]).abs() < 0.5), "value x {values:?}");
     }
 }

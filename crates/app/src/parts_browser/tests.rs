@@ -1140,6 +1140,48 @@ fn expanded_preview_width_is_resizable_and_saved() {
     assert_eq!(h.state().parts.preview_width.preferred(), Some(width));
 }
 
+/// The side panel sash widens the Categories and Libraries pane; the width is clamped like
+/// the preview's and saved independently of window size.
+#[test]
+fn expanded_side_panel_width_is_resizable_and_saved() {
+    let mut h = editor(1800.);
+    let before = h.get_by_label("Resize catalog side panel").rect().center();
+    h.drag_at(before);
+    h.hover_at(before + egui::vec2(80., 0.));
+    h.run();
+    h.drop_at(before + egui::vec2(80., 0.));
+    h.run();
+    let width = h.state().parts.side_width.preferred().unwrap();
+    assert!(width >= 250., "{width}");
+    let saved = h.state().parts.saved_state();
+    assert_eq!(PartsBrowser::from_state(&saved).side_width.preferred(), Some(width));
+    assert!(saved.valid());
+    assert!(!PartsState { side_width: Some(10.), ..saved }.valid());
+    click(&mut h, "Cancel");
+    h.key_press(Key::A);
+    h.run();
+    assert_eq!(h.state().parts.side_width.preferred(), Some(width));
+}
+
+/// A long category name stays on one line with its count in the default-width side panel.
+#[test]
+fn long_category_names_do_not_wrap() {
+    let mut h = editor(1400.);
+    click(&mut h, "Cancel");
+    for (source, mut documents) in mpn_documents() {
+        let mut category: serde_json::Value = serde_json::from_str(&documents["categories/resistor.json"]).unwrap();
+        category["name"] = json!("Passives / Ferrites & chokes");
+        documents.insert("categories/resistor.json".into(), category.to_string());
+        h.state_mut().session.execute(library::sources::LOAD, &json!({"source":source,"documents":documents})).unwrap();
+    }
+    h.key_press(Key::A);
+    h.run();
+    let long = h.get_by_label("Category Passives / Ferrites & chokes").rect();
+    let short = h.get_by_label("Category Uncategorized").rect();
+    assert_eq!(long.height(), short.height());
+    assert!(long.width() >= short.width() - 0.5, "{long:?} {short:?}");
+}
+
 /// An excluded MPN must not advertise a reusable parent through hidden manufacturer metadata.
 #[test]
 fn typed_filters_exclude_ineligible_mpn_search_metadata() {
@@ -1376,6 +1418,52 @@ fn category_tree_merges_names_counts_uncategorized_and_combines_with_library() {
     let mut browser = PartsBrowser::default();
     let rows = browser.catalog_results(&demo);
     assert!(!browser.category_rows(&rows).iter().any(|(filter, _, _)| *filter == CategoryFilter::Uncategorized));
+}
+
+/// The MPN fixture libraries plus four loaded categories that no part uses.
+fn documents_with_empty_category() -> [(&'static str, library::sources::Documents); 2] {
+    let mut documents = mpn_documents();
+    let mut category: serde_json::Value = serde_json::from_str(&documents[0].1["categories/resistor.json"]).unwrap();
+    for name in ["Capacitor", "Diode", "Fuse", "Inductor"] {
+        category["id"] = json!(name.to_lowercase());
+        category["name"] = json!(name);
+        documents[0].1.insert(format!("categories/{}.json", name.to_lowercase()), category.to_string());
+    }
+    documents
+}
+
+/// A category with no row in the current scope is hidden, unless it is the current choice.
+#[test]
+fn empty_categories_are_hidden_unless_selected() {
+    let mut catalog = library::sources::Catalog::default();
+    for (source, documents) in documents_with_empty_category() {
+        catalog.install(source, Arc::new(library::sources::NativeSource::load(&documents).unwrap())).unwrap();
+    }
+    let mut browser = PartsBrowser::default();
+    let rows = browser.catalog_results(&catalog);
+    assert!(rows.categories.contains("Capacitor"));
+    let names = |browser: &PartsBrowser| browser.category_rows(&rows).into_iter().map(|(_, name, _)| name).collect::<Vec<_>>();
+    assert_eq!(names(&browser), ["All categories", "Resistor", "Uncategorized"]);
+    browser.category = CategoryFilter::Named("Capacitor".into());
+    assert_eq!(names(&browser), ["All categories", "Capacitor", "Resistor", "Uncategorized"]);
+}
+
+/// The side list shows no row for an empty category and its header counts the visible ones.
+#[test]
+fn categories_list_hides_empty_rows_and_counts_visible_ones() {
+    let mut h = editor(1400.);
+    click(&mut h, "Cancel");
+    for (source, documents) in documents_with_empty_category() {
+        h.state_mut().session.execute(library::sources::LOAD, &json!({"source":source,"documents":documents})).unwrap();
+    }
+    h.key_press(Key::A);
+    h.run();
+    h.get_by_label("Category Resistor");
+    assert!(h.query_by_label("Category Capacitor").is_none());
+    // Resistor and Uncategorized are visible; five category records are loaded.
+    let heading = h.get_by_label("Categories").parent().unwrap();
+    assert!(heading.query_by_label("5").is_none());
+    heading.get_by_label("2");
 }
 
 /// Manufacturer mode is the default when an MPN exists: one row per MPN with its own value,
