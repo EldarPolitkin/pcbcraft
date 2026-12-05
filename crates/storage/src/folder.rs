@@ -358,7 +358,7 @@ fn recover(root: &Path, checkpoint: &mut impl FnMut(&str) -> Result<(), String>)
             return Err(format!("{relative} changed during recovery; publication stopped."));
         }
         let removed_owned_leaf =
-            after.is_none() && (relative.ends_with("/board.json") || relative.ends_with("/instances.json") || relative.contains("/variants/"));
+            after.is_none() && (relative.ends_with("/board.json") || relative.ends_with("/instances.json") || relative.starts_with("variants/"));
         if current != after {
             if let Some(bytes) = after {
                 let temporary = format!("publication-{index}.tmp");
