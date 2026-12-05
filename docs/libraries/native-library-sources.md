@@ -137,8 +137,8 @@ native relative paths to UTF-8 file contents, validated with the same engine
 rules on both platforms. Press **A** in Schematic to use the existing Parts
 Catalog placement picker; Library browsing itself never places an item.
 
-The source loader accepts at most 32 registrations including the bundled libraries, 8,192 files per
-source, 1 MiB per file and 32 MiB of decoded UTF-8 content per source. Bundles are
+The source loader accepts any number of registrations. Each source is bounded to 8,192
+files, 1 MiB per file and 32 MiB of decoded UTF-8 content. Bundles are
 also bounded to 16 MiB before decoding. Folder reads reject symlinks, special
 files and nested item directories. Other root files, such as a library's license
 text, are not treated as native item documents; retain those notices with the
@@ -888,15 +888,38 @@ edits unchanged; they are not a project validation policy.
 The expanded catalog starts at about 70% of the window and remembers resizing
 through its lower-right corner. Its result cache tracks source and filter changes,
 while the existing list renderer draws only visible rows. Search covers all
-loaded libraries, part names/IDs and manufacturer/MPN metadata. Native source
-bounds allow 32 registrations including built-ins, 8,192 files per source and
-32 MiB per source, with the existing 1 MiB per-file limit.
+loaded libraries, part names/IDs and manufacturer/MPN metadata. The number of native
+sources is not capped; each source keeps its bounds of 8,192 files and 32 MiB,
+with the existing 1 MiB per-file limit.
 
-Expanded Parts Catalog results use a dense table with Part, Default value and
-Library source columns, with the selected symbol and package details on the
-right. The four tile-size buttons remain confined to the compact panel. The
-preview divider is draggable and its width is saved independently of the dialog
-size; the initial preview is narrower so additional results fit beside it.
+Expanded Parts Catalog results use a dense table with the selected symbol and
+package details on the right. When any listed record has a manufacturer part,
+results start in **Manufacturer parts**: one row per orderable MPN with Part
+number, Manufacturer, Value, Package, Description and Library columns, plus PPN
+and LCSC columns when a record has `politech:ppn` or `politech:lcsc`
+specifications. Value is the MPN's primary-value specification, else the generic
+part's value. Description is the manufacturer record's name when it differs from
+the MPN, else the generic part's description or name. Search also matches these
+cells and every specification's text. Parts and symbols without a manufacturer
+part stay listed with blank MPN and Manufacturer cells. Choosing an MPN row
+preselects that manufacturer part and its package, and Place binds both, as the
+Package and Manufacturer part dropdowns do. **Generic parts** returns to the
+previous one-row-per-part table with Part, Default value and Library source
+columns. The compact panel shows the same choice as **MPN** and **Generic**
+beside **Filters…**.
+
+A **Categories** list above **Libraries** shows **All categories**, every loaded
+category name that has rows, with its row count, and, when some rows have no
+category, **Uncategorized**. A category with no rows is hidden unless it is the
+current choice, and the header counts the categories shown. Categories with the
+same name in different libraries merge into one row. Each category and library
+row stays on one line: a long name ends in an ellipsis and the count stays
+beside it. The category and library choices combine. Compact and narrow
+catalogs show the categories as a **Category** dropdown. The four tile-size
+buttons remain confined to the compact panel. The side panel's right edge and
+the preview divider are draggable, and both widths are saved independently of
+the dialog size; the side panel is 180 to 640 points wide, and the initial
+preview is narrower so additional results fit beside it.
 
 Live MCP uses `app.set_preferences` for the same discovery settings:
 `builtin_basic_components`, `builtin_power` and an optional complete

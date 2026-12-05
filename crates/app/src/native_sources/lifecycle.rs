@@ -71,7 +71,7 @@ impl PcbApp {
     }
     /// Folder and bundle choices share availability validation before launching a picker.
     pub(crate) fn acquire_library(&mut self, ctx: &egui::Context, source: Option<String>, folder: bool) -> Result<(), String> {
-        if self.library_sources.busy() || self.library_mutation_busy() || (source.is_none() && !self.library_sources.can_add(&self.session)) {
+        if self.library_sources.busy() || self.library_mutation_busy() || (source.is_none() && !self.library_sources.can_add()) {
             return Err("Finish the current library operation before adding another library".into());
         }
         let source = source.unwrap_or_else(|| self.library_sources.next_source(&self.session));
