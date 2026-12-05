@@ -1636,3 +1636,50 @@ fn power_shortcut_clears_the_category_choice() {
     assert_eq!(h.state().parts.category, CategoryFilter::All);
     h.get_by_label("GND");
 }
+
+/// Open the MPN fixture libraries in a 1600-point catalog with TEST-R100M-0603 selected;
+/// `long_ppn` replaces its PPN with a value too long for one line of the detail panel.
+fn mpn_editor(long_ppn: Option<&str>) -> egui_kittest::Harness<'static, PcbApp> {
+    let mut h = editor(1600.);
+    click(&mut h, "Cancel");
+    for (source, mut documents) in mpn_documents() {
+        if let Some(ppn) = long_ppn.filter(|_| source == "native-parts") {
+            let mut mpn: serde_json::Value = serde_json::from_str(&documents["manufacturer-parts/test.json"]).unwrap();
+            mpn["specifications"]["politech:ppn"] = json!({"type":"text","value":ppn});
+            documents.insert("manufacturer-parts/test.json".into(), mpn.to_string());
+        }
+        h.state_mut().session.execute(library::sources::LOAD, &json!({"source":source,"documents":documents})).unwrap();
+    }
+    h.key_press(Key::A);
+    h.run();
+    click(&mut h, "TEST-R100M-0603");
+    h
+}
+
+/// A wider side panel never squeezes the results headings: each keeps its full width and the
+/// table scrolls sideways instead.
+#[test]
+fn results_headings_keep_their_width_beside_a_wide_side_panel() {
+    let mut h = mpn_editor(None);
+    let headings = ["Part number", "Manufacturer", "Package", "Description", "Library", "PPN", "LCSC"];
+    // The results table is drawn before the preview, whose labels may repeat a heading.
+    let widths = |h: &egui_kittest::Harness<'static, PcbApp>| headings.map(|text| h.get_all_by_label(text).next().unwrap().rect().width());
+    let full = widths(&h);
+    h.state_mut().parts.side_width.set_width(400.).unwrap();
+    h.run();
+    assert_eq!(widths(&h), full, "headings {headings:?} narrowed beside a 400-point side panel");
+}
+
+/// A specification value longer than the detail panel wraps inside it, below its label
+/// column, instead of running past the panel's right edge.
+#[test]
+fn long_detail_values_wrap_inside_the_panel() {
+    const LONG: &str = "Thick film resistor 10 kohm 1% 0603 100 mW 75 V AEC-Q200 anti-sulfur";
+    let h = mpn_editor(Some(LONG));
+    let edge = h.get_by_role_and_label(egui::Role::ComboBox, "Manufacturer part").rect();
+    let value = h.get_by_label(LONG).rect();
+    let line = h.get_by_label("C25076").rect().height();
+    assert!(value.right() <= edge.right() + 0.5, "the value ends at {} past the panel edge {}", value.right(), edge.right());
+    assert!(value.height() > line * 1.5, "the value wraps onto more lines: {value:?}");
+    assert_eq!(value.left(), h.get_by_label("C25076").rect().left(), "wrapped values keep the value column");
+}

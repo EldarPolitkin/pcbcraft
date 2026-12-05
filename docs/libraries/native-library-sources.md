@@ -895,8 +895,11 @@ part stay listed with blank MPN and Manufacturer cells. Choosing an MPN row
 preselects that manufacturer part and its package, and Place binds both, as the
 Package and Manufacturer part dropdowns do. **Generic parts** returns to the
 previous one-row-per-part table with Part, Default value and Library source
-columns. The compact panel shows the same choice as **MPN** and **Generic**
-beside **Filters…**.
+columns. No column gets narrower than its heading: when the side panel or the
+preview takes the room, the results table scrolls sideways. In the details on
+the right, a specification value too long for one line wraps inside the panel,
+and the labels keep one column. The compact panel shows the same choice as
+**MPN** and **Generic** beside **Filters…**.
 
 A **Categories** list above **Libraries** shows **All categories**, every loaded
 category name that has rows, with its row count, and, when some rows have no
