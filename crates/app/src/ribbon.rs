@@ -422,7 +422,7 @@ impl PcbApp {
             Action::NoConnect => self.begin_no_connect(),
             Action::NoConnectCheck => self.inspect_no_connects(),
             Action::Components => self.open_component_table(),
-            Action::Bom => self.export_bom(ctx),
+            Action::Bom => self.open_bom(),
             Action::Variants => self.open_variants(),
             Action::Move | Action::Rotate => {
                 if action == Action::Move
