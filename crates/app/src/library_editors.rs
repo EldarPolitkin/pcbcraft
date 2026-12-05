@@ -1400,6 +1400,7 @@ impl PcbApp {
                 )?;
             }
             "app.library_copy" => self.copy_library_document(ctx, document()?)?,
+            "app.library_import_model" => self.import_library_model(ctx, params)?,
             _ => return Err("Unknown library command.".into()),
         }
         self.sync_library_bindings();
