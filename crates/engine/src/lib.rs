@@ -332,6 +332,10 @@ enum ParamKind {
     PinTableDelimiter,
     /// Optional column-index mapping for pin-table preview.
     PinTableMapping,
+    /// Model record metadata for an import.
+    ModelMetadata,
+    /// A STEP file as base64, bounded by the MCP frame.
+    StepBase64,
 }
 
 impl ParamKind {
@@ -416,6 +420,8 @@ impl ParamKind {
             Self::PinTableText => json!({"type":"string","maxLength":authoring::pin_table::MAX_BYTES}),
             Self::PinTableDelimiter => authoring::pin_table::delimiter_schema(),
             Self::PinTableMapping => authoring::pin_table::mapping_schema(),
+            Self::ModelMetadata => library::model_import::metadata_schema(),
+            Self::StepBase64 => json!({"type":"string","minLength":1,"maxLength":library::model_import::MAX_TRANSPORT_BASE64}),
             Self::LibraryQuery => json!({"type":"string","maxLength":128}),
             Self::LibraryKind => json!({"type":"string","enum":["symbol","footprint","category","part","manufacturer_part","model"]}),
             Self::CheckStage => json!({"type":"string","enum":["edit","publish","place"]}),
@@ -786,6 +792,14 @@ impl ParamKind {
             Self::PinTableDelimiter if value.as_str().and_then(authoring::pin_table::Delimiter::parse).is_some() => Ok(()),
             Self::PinTableDelimiter => Err("must be auto, comma, tab or semicolon"),
             Self::PinTableMapping => authoring::pin_table::validate_mapping_value(value).map(|_| ()),
+            Self::ModelMetadata if library::model_import::Metadata::parse(value).is_ok() => Ok(()),
+            Self::ModelMetadata => Err("must contain name, license, redistribution and source, and optional id, up_axis and origin_offset"),
+            Self::StepBase64 if value.as_str().is_some_and(|text| !text.is_empty() && text.len() <= library::model_import::MAX_TRANSPORT_BASE64) => {
+                Ok(())
+            }
+            Self::StepBase64 => Err(
+                "must be base64 of a STEP file of at most 8 MiB; import a larger file from a path with app.library_import_model in the desktop app",
+            ),
             Self::AuthoringItem => Err("must contain a valid bounded native authoring item"),
             Self::LibraryQuery => Err("must contain at most 128 UTF-8 bytes"),
             Self::LibraryKind => Err("must be symbol, footprint, category, part, manufacturer_part or model"),
@@ -2542,6 +2556,7 @@ const CATALOG: &[Command] = &[
     library::sources::COMMANDS[14],
     library::sources::COMMANDS[15],
     library::sources::COMMANDS[16],
+    library::sources::COMMANDS[17],
     library::sources::lifecycle::COMMANDS[0],
     library::sources::lifecycle::COMMANDS[1],
     library::sources::lifecycle::COMMANDS[2],
@@ -3625,9 +3640,10 @@ pub fn replaces_project(id: &str) -> bool {
 
 /// Whether the synchronous command must stay out of live editor automation. Live hosts leave
 /// these commands out of discovery and refuse them before work. A dedicated desktop worker can
-/// still run a library check on an immutable capture.
+/// still run a library check on an immutable capture; a model import reads STEP, so the desktop
+/// runs it on a worker through `app.library_import_model`.
 pub fn headless_only(id: &str) -> bool {
-    matches!(id, kicad_import::IMPORT | library::check::CHECK)
+    matches!(id, kicad_import::IMPORT | library::check::CHECK | library::sources::PREPARE_MODEL_IMPORT)
 }
 
 /// Every command there is.
@@ -4349,6 +4365,7 @@ impl Session {
             | library::sources::PARSE_QUANTITY
             | library::sources::PREPARE_PART_PUBLICATION
             | library::sources::PREPARE_PUBLICATION
+            | library::sources::PREPARE_MODEL_IMPORT
             | library::sources::PREVIEW_PIN_REMAP
             | library::sources::PREVIEW_PIN_TABLE
             | library::check::CHECK
