@@ -76,6 +76,10 @@ impl Entry {
         }
         self.1.as_ref().and_then(|part| part.definition.description.as_deref()).unwrap_or(self.name())
     }
+    /// Display text of one manufacturer specification by field ID, empty when absent.
+    pub(super) fn specification(&self, id: &str) -> String {
+        self.3.as_ref().and_then(|m| m.specifications.get(id)).map(|value| value.display()).unwrap_or_default()
+    }
     /// The part's category name; symbol-only and uncategorized parts have none.
     pub(super) fn category(&self) -> Option<&str> {
         self.1.as_ref().and_then(|part| part.category.as_ref()).map(|category| category.name.as_str())

@@ -2,6 +2,9 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Manufacturer specification fields shown as their own columns when any row has them.
+const SPEC_COLUMNS: [(&str, &str); 2] = [("politech:ppn", "PPN"), ("politech:lcsc", "LCSC")];
+
 /// One results presentation: its rows, searchable text and navigation counts.
 #[derive(Debug)]
 pub(super) struct List {
@@ -10,6 +13,8 @@ pub(super) struct List {
     pub duplicates: BTreeSet<String>,
     pub library_counts: BTreeMap<String, usize>,
     category_counts: BTreeMap<Option<String>, usize>,
+    /// Specification `(field ID, header)` pairs present on at least one row.
+    pub spec_columns: Vec<(&'static str, &'static str)>,
 }
 /// All native rows and searchable metadata are captured once per source/filter generation.
 #[derive(Debug)]
@@ -46,7 +51,9 @@ impl List {
             *category_counts.entry(entry.category().map(str::to_owned)).or_default() += 1;
         }
         let duplicates = names.into_iter().filter(|(_, count)| *count > 1).map(|(name, _)| name.to_owned()).collect();
-        Self { all, search, duplicates, library_counts, category_counts }
+        let spec_columns =
+            SPEC_COLUMNS.into_iter().filter(|(id, _)| all.iter().any(|e| e.3.as_ref().is_some_and(|m| m.specifications.contains_key(*id)))).collect();
+        Self { all, search, duplicates, library_counts, category_counts, spec_columns }
     }
 }
 impl PartsBrowser {

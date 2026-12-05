@@ -629,8 +629,8 @@ impl PartsBrowser {
     /// Render identical selected identities and drag payloads in either presentation. Compact
     /// rows keep selection separate from placement; double-click and focused Enter can confirm.
     /// Automation handles retain the row's typed library identity even when labels collide.
-    /// Manufacturer rows show MPN, manufacturer, value, package, description and library; generic
-    /// rows keep the Part, Default value and Library columns.
+    /// Manufacturer rows show MPN, manufacturer, value, package, description, library and any
+    /// PPN/LCSC specification columns; generic rows keep the Part, Default value and Library columns.
     fn results(&mut self, ui: &mut Ui, entries: &[Entry], (list, mode): (&results::List, RowsMode), owner: ViewInput, short: bool) -> Choices {
         let mut choices = Choices::default();
         let reveal = self.reveal_selection.then(|| entries.iter().position(|entry| Some(entry.key()) == self.selected)).flatten();
@@ -642,9 +642,13 @@ impl PartsBrowser {
             list.duplicates.contains(entry.label()).then(|| format!("{library}/{id} r{revision}"))
         };
         if self.mode == Mode::Expanded && mode == RowsMode::Manufacturer {
-            let headers = [("Part number", 2.), ("Manufacturer", 1.6), ("Value", 1.), ("Package", 1.), ("Description", 2.6), ("Library", 1.4)];
+            let mut headers =
+                vec![("Part number", 2.), ("Manufacturer", 1.6), ("Value", 1.), ("Package", 1.), ("Description", 2.6), ("Library", 1.4)];
+            headers.extend(list.spec_columns.iter().map(|(_, header)| (*header, 1.)));
             chrome::part_table(ui, "catalog_manufacturer_parts", &headers, entries, reveal, |ui, table, entry| {
-                let cells = [entry.mpn(), entry.manufacturer(), entry.default_value(), entry.package(), entry.description(), entry.library()];
+                let specifications: Vec<_> = list.spec_columns.iter().map(|(id, _)| entry.specification(id)).collect();
+                let mut cells = vec![entry.mpn(), entry.manufacturer(), entry.default_value(), entry.package(), entry.description(), entry.library()];
+                cells.extend(specifications.iter().map(String::as_str));
                 let accessible = identity(entry).map_or_else(|| entry.label().to_owned(), |identity| format!("{} · {identity}", entry.label()));
                 let hover = cells.iter().filter(|cell| !cell.is_empty()).copied().collect::<Vec<_>>().join(" · ");
                 let response = chrome::table_row(ui, table, &cells, &accessible, self.selected == Some(entry.key())).on_hover_text(hover);

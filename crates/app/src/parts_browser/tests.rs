@@ -1691,3 +1691,35 @@ fn long_detail_values_wrap_inside_the_panel() {
     assert!(value.height() > line * 1.5, "the value wraps onto more lines: {value:?}");
     assert_eq!(value.left(), h.get_by_label("SUP-25076").rect().left(), "wrapped values keep the value column");
 }
+
+/// Combined build only: PPN and LCSC specifications get their own manufacturer-table columns,
+/// shown only when a row carries them.
+#[test]
+fn politech_ppn_and_lcsc_specifications_become_columns() {
+    let mut catalog = library::sources::Catalog::default();
+    for (source, mut documents) in mpn_documents() {
+        if source == "native-parts" {
+            let mut category: serde_json::Value = serde_json::from_str(&documents["categories/resistor.json"]).unwrap();
+            category["fields"]["politech:ppn"] = json!({"name":"PPN","value_type":{"type":"text"}});
+            category["fields"]["politech:lcsc"] = json!({"name":"LCSC","value_type":{"type":"text"}});
+            documents.insert("categories/resistor.json".into(), category.to_string());
+            let mut mpn: serde_json::Value = serde_json::from_str(&documents["manufacturer-parts/test.json"]).unwrap();
+            mpn["specifications"]["politech:ppn"] = json!({"type":"text","value":"PPN-000123"});
+            mpn["specifications"]["politech:lcsc"] = json!({"type":"text","value":"C25076"});
+            documents.insert("manufacturer-parts/test.json".into(), mpn.to_string());
+        }
+        catalog.install(source, Arc::new(library::sources::NativeSource::load(&documents).unwrap())).unwrap();
+    }
+    let mut browser = PartsBrowser::default();
+    let rows = browser.catalog_results(&catalog);
+    assert_eq!(rows.list(RowsMode::Manufacturer).spec_columns, [("politech:ppn", "PPN"), ("politech:lcsc", "LCSC")]);
+    assert!(rows.list(RowsMode::Generic).spec_columns.is_empty());
+    let list = browser.query_results(&rows, "");
+    let row = |label: &str| list.iter().find(|e| e.label() == label).unwrap().clone();
+    assert_eq!(
+        [row("TEST-R100M-0603").specification("politech:ppn"), row("TEST-R100M-0603").specification("politech:lcsc")],
+        ["PPN-000123", "C25076"]
+    );
+    assert_eq!(row("TEST-R1K-0603").specification("politech:ppn"), "");
+    assert!(PartsBrowser::default().catalog_results(&mpn_catalog()).list(RowsMode::Manufacturer).spec_columns.is_empty());
+}
