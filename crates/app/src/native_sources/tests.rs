@@ -471,3 +471,22 @@ fn failed_pick_keeps_the_folder_name_until_removed() {
     assert!(manager.failed_names.is_empty());
     assert_eq!(manager.display_name("native-1", None), "native-1");
 }
+
+/// With no count cap, the saved registration list is bounded by the bytes `restore` accepts:
+/// a registration that would push it past that bound is refused and the saved list stays loadable.
+#[test]
+fn registrations_stop_at_the_saved_list_byte_bound() {
+    let mut manager = Sources::default();
+    let path = format!("/libraries/{}", "x".repeat(240));
+    let entry =
+        |index: usize| Registration { source: format!("folder-{index}"), path: path.clone(), name: format!("Library {index}"), writable: true };
+    let mut index = 0;
+    while manager.fits(&entry(index)) {
+        manager.registered.push(entry(index));
+        index += 1;
+    }
+    assert!(index > 32, "{index}");
+    assert!(manager.fits(&entry(0)), "replacing a registration keeps the list size");
+    let restored = Sources::restore(Some(manager.storage_text()));
+    assert_eq!(restored.registered.len(), index);
+}
