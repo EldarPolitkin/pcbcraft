@@ -264,8 +264,9 @@ impl PartsBrowser {
                             .as_ref()
                             .and_then(|category| category.fields.get(id))
                             .map_or(id.as_str(), |field| field.name.as_str());
+                        // A long value wraps inside the panel; the label column stays aligned.
                         properties::field(ui, name, |ui| {
-                            ui.label(value.display());
+                            ui.add(egui::Label::new(value.display()).wrap());
                         });
                     }
                 }

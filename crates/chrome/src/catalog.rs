@@ -517,7 +517,8 @@ pub fn part_list<T>(ui: &mut Ui, items: &[T], reveal: Option<usize>, add: impl F
 }
 
 /// A virtualized catalog table with caller-named flexible `(header, weight)` columns; `id`
-/// keeps each column layout's remembered widths apart.
+/// keeps each column layout's remembered widths apart. No column gets narrower than its
+/// heading: a narrow pane scrolls the table sideways instead of eliding every heading.
 pub fn part_table<T>(
     ui: &mut Ui,
     id: &str,
@@ -526,7 +527,15 @@ pub fn part_table<T>(
     reveal: Option<usize>,
     mut add: impl FnMut(&mut Ui, &mut kit::Table<'_>, &T),
 ) {
-    let columns: Vec<_> = headers.iter().map(|(header, weight)| kit::Column::new(header, *weight).flex()).collect();
+    let t = solidcraft_theme::Tokens::get();
+    let font = fonts::semibold(t.font_small);
+    let columns: Vec<_> = headers
+        .iter()
+        .map(|(header, weight)| {
+            let heading = ui.painter().layout_no_wrap((*header).to_owned(), font.clone(), t.form_dim).size().x.ceil();
+            kit::Column::new(header, *weight).flex().min_content_width(heading)
+        })
+        .collect();
     kit::table_custom(ui, id, &columns, "No matching parts", |ui, table| {
         table.headers(ui, |_, _| false);
         let mut scroll = egui::ScrollArea::vertical().id_salt("catalog_part_rows").auto_shrink([false, false]);
