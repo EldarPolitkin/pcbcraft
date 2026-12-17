@@ -1,8 +1,8 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
     commands::{
-        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT, GROUP, IMPORT_FROMTO,
-        IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, PLUG_FROM_BOARD, RENAME, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
+        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT, GROUP,
+        IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, PLUG_FROM_BOARD, RENAME, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
     },
     model::{
         Accessory, Cavity, Clip, Covering, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource, MAX_CAVITIES,
@@ -835,14 +835,7 @@ fn set_cavity(harness: &Harness, params: &Value) -> Result<Harness, CommandError
     match &params["contact"] {
         Value::Null => {}
         Value::Object(fields) if fields.is_empty() => changed.contact = None,
-        contact => {
-            changed.contact = Some(ItemPart {
-                part: None,
-                description: text(contact, "description"),
-                manufacturer: text(contact, "manufacturer"),
-                mpn: text(contact, "mpn"),
-            })
-        }
+        contact => changed.contact = Some(item_part(contact)?),
     }
     let mut next = harness.clone();
     if let Some(slot) = next.plugs.iter_mut().find(|item| item.id == plug.id).and_then(|item| item.cavities.iter_mut().find(|item| item.name == name))
@@ -1078,10 +1071,16 @@ impl Session {
     }
 
     /// Answer `harness.list` (ID, name, revision and item counts per harness), `harness.inspect`
-    /// (one harness in full), `harness.bom` (its BOM rows) or `harness.export` (one output file),
-    /// with the session revision.
+    /// (one harness in full), `harness.bom` (its BOM rows), `harness.export` (one output file) or
+    /// `harness.check` (the check report), with the session revision.
     pub(crate) fn harness_query(&self, command: &str, params: &Value) -> Result<Value, CommandError> {
         let project = self.open_project()?;
+        if command == CHECK {
+            let harness = project.harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
+            let mut reply = super::check::reply(&super::check::run(project, harness, &self.libraries));
+            reply["revision"] = json!(self.revision());
+            return Ok(reply);
+        }
         if matches!(command, BOM | EXPORT) {
             let harness = project.harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
             let grid = super::bom::grid(harness, &self.libraries);

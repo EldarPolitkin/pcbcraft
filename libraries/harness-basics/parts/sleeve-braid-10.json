@@ -32,6 +32,11 @@
       "type": "quantity",
       "value": "0.0005",
       "unit": "m"
+    },
+    "harness-basics:bend-radius-min": {
+      "type": "quantity",
+      "value": "0.03",
+      "unit": "m"
     }
   },
   "packages": {},

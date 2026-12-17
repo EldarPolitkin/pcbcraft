@@ -4233,6 +4233,7 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[20],
     harness::commands::COMMANDS[21],
     harness::commands::COMMANDS[22],
+    harness::commands::COMMANDS[23],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7844,6 +7845,7 @@ impl Session {
             | harness::commands::DRESS
             | harness::commands::BOM
             | harness::commands::EXPORT
+            | harness::commands::CHECK
             | nets::PROMOTE
             | nets::RESOLVE_AMBIGUITY
             | PLACE_RESISTOR
@@ -9433,6 +9435,7 @@ impl Session {
                 | harness::commands::DRESS
                 | harness::commands::BOM
                 | harness::commands::EXPORT
+                | harness::commands::CHECK
                 | board::matching_groups::CREATE
                 | board::matching_groups::UPDATE
                 | board::matching_groups::REMOVE
@@ -9636,7 +9639,7 @@ impl Session {
             | harness::commands::ADD_SEGMENT
             | harness::commands::ROUTE_WIRE
             | harness::commands::DRESS => self.edit_harness(id, params)?,
-            harness::commands::LIST | harness::commands::INSPECT | harness::commands::BOM | harness::commands::EXPORT => {
+            harness::commands::LIST | harness::commands::INSPECT | harness::commands::BOM | harness::commands::EXPORT | harness::commands::CHECK => {
                 self.harness_query(id, params)?;
             }
             part_groups::SET_GROUPS => self.set_part_instance_groups(params)?,

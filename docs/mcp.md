@@ -767,6 +767,10 @@ in `segments`, and the BOM lists coverings in metres, clips and labels in pieces
 (`kind: "bom"`, `format`: csv, tsv, xlsx or html) returns it as a file. Both
 only read.
 
+`harness.check` runs the 12 harness rules (errors, warnings, info) and returns
+`findings` with `code`, `severity`, `message`, `items`, `designators` and
+`location`, sorted the same way each run. It only reads.
+
 ## Desktop diagnostic logs
 
 Open **Report a bug → Local diagnostics** and set **Log file** to **INFO**

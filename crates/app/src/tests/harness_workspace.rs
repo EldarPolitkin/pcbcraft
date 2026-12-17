@@ -521,3 +521,38 @@ fn fit_table_shows_bundle_for_each_segment() {
     assert_eq!(clip["designator"], "K1", "{clip}");
     assert!((clip["at_um"].as_i64().unwrap() - 250_000).abs() <= 5_000, "{clip}");
 }
+
+/// `Cable A` with W1 from X1:6 to an open end, checked from Analyze > Check > Run check.
+fn checked_open_end() -> Harness<'static, PcbApp> {
+    let mut h = x1_t1();
+    let revision = h.state().session.revision();
+    command(&mut h, "harness.add_wire", json!({"harness":"Cable A","from":"X1:6","to":"open","gauge":20,"expected_revision":revision})).unwrap();
+    h.run();
+    live_click(&mut h, "tab:Analyze");
+    live_click(&mut h, "toolbar:Check:Run check");
+    h
+}
+
+#[test]
+fn check_pane_lists_open_end_error() {
+    let mut h = checked_open_end();
+    assert_eq!(handles(&mut h, "harness.check.row."), ["harness.check.row.1"]);
+    assert!(h.query_by_label_contains("1 error, 0 warnings, 0 info").is_some());
+    assert!(h.query_by_label("Open end").is_some());
+    assert!(h.query_by_label("W1 starts at X1:6 and ends nowhere.").is_some());
+    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(shown.contains(r#""check":{"error":1,"info":0,"warning":0}"#), "{shown}");
+}
+
+#[test]
+fn check_row_click_selects_wire() {
+    let mut h = checked_open_end();
+    let id = wires(&mut h)[0]["id"].as_str().unwrap().to_owned();
+    live_click(&mut h, "harness.check.row.1");
+    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(shown.contains(&format!(r#""selection":"{id}""#)), "{shown}");
+    assert!(shown.contains(r#""finding":0"#), "{shown}");
+    // The zoom shows only the finding's plug: X1 stays on the canvas, T1 leaves it.
+    assert!(!handles(&mut h, "harness.canvas.cavity.X1.").is_empty());
+    assert!(handles(&mut h, "harness.canvas.cavity.T1.").is_empty());
+}

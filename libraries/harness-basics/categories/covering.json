@@ -8,6 +8,7 @@
   "fields": {
     "harness-basics:inner-diameter-min": {"name": "Inner diameter min", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}},
     "harness-basics:inner-diameter-max": {"name": "Inner diameter max", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}},
-    "harness-basics:wall": {"name": "Wall thickness", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}}
+    "harness-basics:wall": {"name": "Wall thickness", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}},
+    "harness-basics:bend-radius-min": {"name": "Minimum bend radius", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}}
   }
 }

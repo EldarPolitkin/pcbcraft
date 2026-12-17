@@ -56,6 +56,8 @@ pub const ADD_SEGMENT: &str = "harness.add_segment";
 pub const ROUTE_WIRE: &str = "harness.route_wire";
 /// Dress a segment with a covering or a clip, or put a label on a wire, plug or segment.
 pub const DRESS: &str = "harness.dress";
+/// Run the harness check rules and list the findings.
+pub const CHECK: &str = "harness.check";
 
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 1] = ["bom"];
@@ -111,7 +113,7 @@ pub(crate) enum Parameter {
     Micrometres,
     /// Twists per metre of a pair, 0-10000.
     Twist,
-    /// A cavity contact `{description?, manufacturer?, mpn?}`; `{}` clears it.
+    /// A cavity contact `{part?, description?, manufacturer?, mpn?}`; `{}` clears it.
     Contact,
     /// A drawing position `[x, y]` in micrometres.
     Point,
@@ -172,11 +174,13 @@ pub(crate) const MAX_UM: i64 = 1_000_000_000;
 /// The most twists per metre a pair states.
 const MAX_TWIST: u64 = 10_000;
 
-/// Whether `value` is a cavity contact object with only bounded text fields.
+/// Whether `value` is a cavity contact object with a part reference and bounded text fields only.
 fn contact(value: &Value) -> bool {
     value.as_object().is_some_and(|fields| {
-        fields.iter().all(|(name, text)| {
-            matches!(name.as_str(), "description" | "manufacturer" | "mpn") && text.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT)
+        fields.iter().all(|(name, field)| match name.as_str() {
+            "part" => part_reference(field),
+            "description" | "manufacturer" | "mpn" => field.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT),
+            _ => false,
         })
     })
 }
@@ -231,7 +235,7 @@ impl Parameter {
             Self::Twist => json!({"type":"integer","minimum":0,"maximum":MAX_TWIST}),
             Self::Contact => {
                 let text = json!({"type":"string","maxLength":MAX_TEXT});
-                json!({"type":"object","additionalProperties":false,"properties":{"description":text,"manufacturer":text,"mpn":text}})
+                json!({"type":"object","additionalProperties":false,"properties":{"part":part,"description":text,"manufacturer":text,"mpn":text}})
             }
             Self::Point => json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":-MAX_UM,"maximum":MAX_UM}}),
             Self::Segments => json!({"type":"array","maxItems":MAX_ITEMS,"items":reference}),
@@ -307,7 +311,9 @@ impl Parameter {
             Self::GroupKind => "must be cable, pair or shield",
             Self::Micrometres => "must be a length in micrometres, 0 to 1000000000",
             Self::Twist => "must be a twist count per metre, 0 to 10000",
-            Self::Contact => "must be an object with description, manufacturer or mpn texts of up to 200 characters; {} clears the contact",
+            Self::Contact => {
+                "must be an object with a part reference and description, manufacturer or mpn texts of up to 200 characters; {} clears the contact"
+            }
             Self::Point => "must be [x, y] in micrometres, each within 1000000000",
             Self::Segments => "must list up to 4096 segment UUIDs or node-name pairs such as N1-N2; [] unroutes",
             Self::Permille => "must be thousandths, 0 to 1000",
@@ -337,7 +343,7 @@ const MPN: Param = param("mpn", false, "Manufacturer part number, up to 200 char
 
 /// Whether `id` is a harness command that only reads.
 pub(crate) fn is_read(id: &str) -> bool {
-    matches!(id, LIST | INSPECT | BOM | EXPORT)
+    matches!(id, LIST | INSPECT | BOM | EXPORT | CHECK)
 }
 
 /// The optional harness variant of a read.
@@ -349,7 +355,7 @@ const VARIANT: Param = param(
 );
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 23] = [
+pub(crate) const COMMANDS: [Command; 24] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -563,7 +569,12 @@ pub(crate) const COMMANDS: [Command; 23] = [
                 summary: "Seal the cavity with a cavity plug (true) or unseal it (false)",
                 kind: ParamKind::Flag,
             },
-            param("contact", false, "Contact {description, manufacturer, mpn}; {} clears it", Parameter::Contact),
+            param(
+                "contact",
+                false,
+                "Contact {part, description, manufacturer, mpn}; a harness-basics contact part gives harness.check its wire and seal ranges; {} clears it",
+                Parameter::Contact,
+            ),
         ],
     },
     Command {
@@ -630,5 +641,11 @@ pub(crate) const COMMANDS: [Command; 23] = [
                 Parameter::Label,
             ),
         ],
+    },
+    Command {
+        id: CHECK,
+        title: "Check Harness",
+        summary: "Run the harness check rules without editing and list the findings. Errors: open_end (a wire that is not a spare ends on nothing), missing_mate (a mated plug's footprint left the board), pin_map (a mated cavity maps to a pad the footprint lacks), duplicate_id (items or nodes share a designator), net_mismatch (a wire joins mated cavities on different board nets). Warnings: contact_range (wire cross-section outside the cavity contact's range), seal_range (wire outer diameter outside the seal's range), covering_fill (fill over 1 or under 0.3), clip_size (bundle outside the clip's range), empty_cavity (an unwired, unplugged cavity on a sealed housing). Info: pair_split (a twisted pair's wires run on different segments), bend_radius (a covering's minimum bend radius is larger than a node turn leaves room for). Each finding has code, severity, message, items (UUIDs), designators and location (X1:6, W1, K1, N2-N4 or N2); findings sort by severity, location, code and message. Returns rules, counts per severity and findings.",
+        params: &[HARNESS, VARIANT],
     },
 ];

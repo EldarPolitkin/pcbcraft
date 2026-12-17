@@ -29,6 +29,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.dress` | yes | `harness`, `segment?`, one of `covering`, `clip`, `label` | `covering` (`id`, segment name), `clip` or `label` (`id`, `designator`) |
 | `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
 | `harness.export` | no | `harness`, `kind` (`bom`), `format` (`csv`, `tsv`, `xlsx`, `html`), `variant?` | `file` (`name`, `encoding`, `contents`) |
+| `harness.check` | no | `harness`, `variant?` | `rules`, `counts` (`error`, `warning`, `info`), `findings` |
 
 ## References
 
@@ -233,6 +234,22 @@ WireViz, so a WireViz project's `.bom.tsv` compares line for line:
 
 The TSV has CRLF line ends. In the Harness workspace, **Outputs > Data > BOM** shows the table with
 a format choice and **Export...**.
+
+## Check
+
+`harness.check` runs 12 rules and only reads. Each finding has `code`, `severity`, `message`,
+`items` (UUIDs), `designators` and `location` (such as `X1:6`, `N1-N2` or a node). Findings are
+sorted by severity, then location, so the report is the same each run.
+
+| Severity | Rules |
+| --- | --- |
+| error | `open_end` (a non-spare wire end is open), `missing_mate` (the mated footprint is gone), `pin_map` (a cavity maps to a pad the footprint lacks), `duplicate_id` (two items share a designator), `net_mismatch` (a wire joins two different board nets) |
+| warning | `contact_range` (wire cross-section outside its contact's range), `seal_range` (wire OD outside its contact's seal range), `covering_fill` (fill above 1.0 or below 0.3), `clip_size` (bundle outside the clip range), `empty_cavity` (an empty, unplugged cavity on a sealed housing) |
+| info | `pair_split` (a pair's wires take different segments), `bend_radius` (a node turn is tighter than the covering's minimum bend radius) |
+
+A contact set with `harness.set_cavity` `contact.part` (such as `contact-sealed-20`) gives the
+wire and seal ranges. In the Harness workspace, **Analyze > Check > Run check** lists the
+findings under the canvas; a row click selects the item and zooms the canvas to it.
 
 ## The harness-basics library
 

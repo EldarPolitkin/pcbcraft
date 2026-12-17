@@ -65,7 +65,7 @@ fn millimetres(wire: &Wire) -> i64 {
 }
 
 /// The cavity plug the housing part of `plug` names, if it resolves and names one.
-fn cavity_plug(libraries: &Catalog, plug: &Plug) -> Option<String> {
+pub(crate) fn cavity_plug(libraries: &Catalog, plug: &Plug) -> Option<String> {
     let part = plug.item.part.as_ref()?;
     let key = crate::library::parts::Reference { library: part.library.clone(), id: part.id.clone(), revision: part.revision };
     match libraries.resolve_part(&key).ok()?.definition.fixed_parameters.get(CAVITY_PLUG)? {

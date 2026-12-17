@@ -3,6 +3,7 @@
 mod board_pick;
 mod bom;
 mod canvas;
+mod check_pane;
 pub(crate) mod dialogs;
 mod layout;
 mod tables;
@@ -10,9 +11,10 @@ mod tables;
 use crate::{Dialog, PcbApp, ViewId, editor_windows};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
-    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY,
-    SET_ITEM,
+    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CHECK, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, PLUG_FROM_BOARD, ROUTE_WIRE,
+    SET_CAVITY, SET_ITEM,
 };
+use pcbcraft_engine::harness::{Harness, model::End};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -45,6 +47,8 @@ pub(super) enum Action {
     Segment(String, f32, [i64; 2]),
     /// A drag ran along a segment, by its name, between these fractions of it.
     Range(String, f32, f32),
+    /// A check finding was clicked, by its index in the report: select and zoom to its items.
+    Finding(usize),
 }
 
 /// The pointer tool of the canvas.
@@ -101,6 +105,11 @@ pub(super) struct State {
     label_text: String,
     /// Whether the Analyze tab shows the Fit table beside the layout.
     fit: bool,
+    /// The last `harness.check` report, shown under the canvas on the Analyze tab.
+    check: Option<serde_json::Value>,
+    /// The check finding clicked, and the items the canvas zooms to for it.
+    finding: Option<usize>,
+    focus: Vec<Uuid>,
 }
 
 impl State {
@@ -120,7 +129,7 @@ impl State {
             Tool::Clip => "clip",
             Tool::Label => "label",
         };
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick, "fit": self.fit})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus})
     }
 
     /// Every selected item: the selection, then the marked wires.
@@ -304,6 +313,7 @@ impl PcbApp {
         for (index, mode) in [Tool::Covering, Tool::Clip, Tool::Label].into_iter().enumerate() {
             dress[index].active = state.tool == mode;
         }
+        let check = [tool(ToolIcon::Shared("table"), "Run check", "Run the harness check rules and list the findings under the canvas", can_edit)];
         let mut fit = [tool(ToolIcon::Shared("table"), "Fit", "Show the bundle diameter of each segment and the fill of each covering", can_edit)];
         fit[0].active = state.fit;
         let layout = [
@@ -312,7 +322,7 @@ impl PcbApp {
             tool(ToolIcon::EditorWindow, "New window", "Open Harness in a new window", !crate::IN_BROWSER),
         ];
         let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
-        let (mut modify_action, mut topology_action, mut dress_action, mut fit_action) = (None, None, None, None);
+        let (mut modify_action, mut topology_action, mut dress_action, mut fit_action, mut check_action) = (None, None, None, None, None);
         let response = workspace::ribbon(
             ui,
             "Harness",
@@ -332,6 +342,7 @@ impl PcbApp {
                     dress_action = workspace::ribbon_group(ui, "Dress", &dress);
                 }
                 if shown == ANALYZE_TAB {
+                    check_action = workspace::ribbon_group(ui, "Check", &check);
                     fit_action = workspace::ribbon_group(ui, "Fit", &fit);
                 }
                 if shown == OUTPUTS_TAB {
@@ -397,6 +408,9 @@ impl PcbApp {
         if connect_action == Some(2) {
             self.delete_harness_selection(id);
         }
+        if check_action == Some(0) {
+            self.run_harness_check(id);
+        }
         if let Some(action) = layout_action {
             match action {
                 0 => self.split_editors(ui.ctx(), !self.views.is_split()),
@@ -420,6 +434,20 @@ impl PcbApp {
         params["expected_revision"] = json!(self.session.revision());
         if let Some(error) = self.run_project_command(command, &params, None) {
             self.message = Some(error.to_string());
+        }
+    }
+
+    /// Run `harness.check` on pane `id`'s harness and keep the report for the check pane. It only
+    /// reads; a refusal shows in the status bar.
+    fn run_harness_check(&mut self, id: ViewId) {
+        let Some(harness) = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness) else { return };
+        match self.session.execute(CHECK, &json!({"harness": harness})) {
+            Ok(report) => {
+                if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+                    (state.check, state.finding, state.focus) = (Some(report), None, Vec::new());
+                }
+            }
+            Err(error) => self.message = Some(error.to_string()),
         }
     }
 
@@ -460,8 +488,32 @@ impl PcbApp {
 
     /// Act on a canvas or table click in pane `id`: select, pick a wire end, or set a colour.
     fn harness_action(&mut self, id: ViewId, action: Action) {
+        let shown = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness);
+        let shown = shown.and_then(|harness| self.session.project()?.harness(harness).cloned());
         let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
+        if matches!(action, Action::Select(None) | Action::Layout(_)) {
+            (state.finding, state.focus) = (None, Vec::new());
+        }
         match action {
+            Action::Finding(index) => {
+                let items: Vec<Uuid> = state
+                    .check
+                    .as_ref()
+                    .and_then(|report| report["findings"].get(index))
+                    .and_then(|finding| finding["items"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item.as_str().and_then(|text| Uuid::parse_str(text).ok()))
+                    .collect();
+                // Select the first wire or plug of the finding; the canvas zooms to all of its items.
+                let selectable = |item: &Uuid| {
+                    shown
+                        .as_ref()
+                        .is_some_and(|harness| harness.wires.iter().any(|wire| wire.id == *item) || harness.plugs.iter().any(|plug| plug.id == *item))
+                };
+                (state.selection, state.marked) = (items.iter().copied().find(selectable), Vec::new());
+                (state.finding, state.focus) = (Some(index), items);
+            }
             Action::Select(item) => (state.selection, state.marked) = (item, Vec::new()),
             Action::Toggle(item) if state.selection.is_none() => state.selection = Some(item),
             Action::Toggle(item) if state.selection == Some(item) => state.selection = (!state.marked.is_empty()).then(|| state.marked.remove(0)),
@@ -556,7 +608,10 @@ impl PcbApp {
         let chosen = state.chosen();
         let (show_bom, format, board_pick) = (state.bom, state.format(), state.board_pick);
         let fitting = state.tab == ANALYZE_TAB && state.fit;
-        let laying_out = state.tab == LAYOUT_TAB || fitting;
+        let mut laying_out = state.tab == LAYOUT_TAB || fitting;
+        let check = if state.tab == ANALYZE_TAB { state.check.clone() } else { None };
+        let (finding, focus) = (state.finding, state.focus.clone());
+        let mut finding_clicked = None;
         let mut segment_mm = state.segment_mm.clone();
         let mut label_text = state.label_text.clone();
         let shown = selected.and_then(|harness| self.session.project()?.inspected_harness(harness));
@@ -600,7 +655,26 @@ impl PcbApp {
             if laying_out && !fitting {
                 layout_bar(ui, harness, &chosen, &mut segment_mm, &mut label_text);
             }
-            let rest = ui.available_rect_before_wrap();
+            let mut rest = ui.available_rect_before_wrap();
+            if let Some(report) = &check {
+                // The check results take the lower part of the pane, under the canvas and the table.
+                let split = rest.top() + rest.height() * 0.6;
+                let results = egui::Rect::from_min_max(egui::pos2(rest.left(), split + 8.0), rest.max);
+                rest.max.y = split;
+                let title = rows.iter().find(|(id, _)| Some(*id) == selected).map(|(_, name)| name.as_str()).unwrap_or_default();
+                finding_clicked = ui
+                    .scope_builder(egui::UiBuilder::new().id_salt("harness_check").max_rect(results), |ui| {
+                        check_pane::show(ui, title, report, finding)
+                    })
+                    .inner;
+            }
+            // A clicked finding zooms the canvas to its items: the layout for segments and nodes,
+            // the wiring diagram for plugs and wires.
+            let zoom = check.as_ref().and_then(|_| zoomed(harness, &focus));
+            if let Some((_, layout)) = &zoom {
+                laying_out = *layout;
+            }
+            let harness = zoom.as_ref().map(|(zoomed, _)| zoomed).unwrap_or(harness);
             let table_width = (rest.width() * 0.42).clamp(260.0, 520.0).min(rest.width() * 0.6);
             let canvas_rect = egui::Rect::from_min_max(rest.min, egui::pos2(rest.right() - table_width - 12.0, rest.bottom()));
             let table_rect = egui::Rect::from_min_max(egui::pos2(rest.right() - table_width, rest.top()), rest.max);
@@ -640,9 +714,11 @@ impl PcbApp {
             && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
         {
             (state.harness, state.selection, state.pending) = (Some(harness), None, None);
+            (state.check, state.finding) = (None, None);
             state.marked.clear();
+            state.focus.clear();
         }
-        if let Some(item) = item_action {
+        if let Some(item) = item_action.or(finding_clicked.map(Action::Finding)) {
             self.harness_action(id, item);
         }
         if let Some(reference) = picked {
@@ -661,6 +737,35 @@ impl PcbApp {
             None => {}
         }
     }
+}
+
+/// The part of `harness` a check finding's `focus` items zoom to, and whether it is the layout
+/// (segments and nodes) rather than the wiring diagram (plugs and wires). `None` when nothing in
+/// the focus can be shown.
+fn zoomed(harness: &Harness, focus: &[Uuid]) -> Option<(Harness, bool)> {
+    let mut zoomed = harness.clone();
+    let segments: Vec<_> = harness.segments.iter().filter(|segment| focus.contains(&segment.id)).collect();
+    let mut nodes: Vec<Uuid> = harness.nodes.iter().map(|node| node.id).filter(|node| focus.contains(node)).collect();
+    nodes.extend(segments.iter().flat_map(|segment| [segment.from, segment.to]));
+    if !nodes.is_empty() {
+        zoomed.nodes.retain(|node| nodes.contains(&node.id));
+        zoomed.segments.retain(|segment| nodes.contains(&segment.from) && nodes.contains(&segment.to));
+        return Some((zoomed, true));
+    }
+    let plug = |end: &End| match end {
+        End::Cavity { plug, .. } => Some(*plug),
+        _ => None,
+    };
+    let mut plugs: Vec<Uuid> = harness.plugs.iter().map(|plug| plug.id).filter(|plug| focus.contains(plug)).collect();
+    plugs.extend(harness.wires.iter().filter(|wire| focus.contains(&wire.id)).flat_map(|wire| [plug(&wire.from), plug(&wire.to)]).flatten());
+    if plugs.is_empty() {
+        return None;
+    }
+    zoomed.plugs.retain(|item| plugs.contains(&item.id));
+    zoomed
+        .wires
+        .retain(|wire| focus.contains(&wire.id) || [&wire.from, &wire.to].into_iter().all(|end| plug(end).is_some_and(|id| plugs.contains(&id))));
+    Some((zoomed, false))
 }
 
 /// The part reference of the Covering (0), Clip (1) or Label (2) tool's harness-basics part.

@@ -5,8 +5,8 @@ use crate::{live::call_editor, net_registry_tests::OpenEditor};
 use pcbcraft_engine::{
     Session,
     harness::commands::{
-        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT, GROUP, IMPORT_FROMTO,
-        IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RENAME, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
+        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT, GROUP,
+        IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RENAME, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
     },
 };
 use serde_json::{Value, json};
@@ -208,6 +208,36 @@ fn harness_bom_share_live_and_headless_behavior() {
         }
     }
     assert_eq!(editor.session.revision(), revision, "reads publish no history entry");
+}
+
+/// Both hosts list `harness.check`, give equal reports for the look-alike with one open wire,
+/// and the check publishes no history entry.
+#[test]
+fn harness_check_share_live_and_headless_behavior() {
+    let yaml = include_str!("../../engine/tests/fixtures/harness/ant-lookalike.yml");
+    let mut setup = Session::default();
+    setup.apply("project.new", &json!({})).unwrap();
+    setup.apply(IMPORT_WIREVIZ, &json!({"name":"Lead","yaml":yaml,"expected_revision":setup.revision()})).unwrap();
+    edit(&mut setup, ADD_WIRE, json!({"harness":"Lead","from":"X1:1","to":"open","gauge":20}));
+    let snapshot = setup.snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    for catalog in
+        [backend.call("engine.commands", json!({})).unwrap(), call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == CHECK), "{CHECK} missing");
+    }
+    let revision = editor.session.revision();
+    let report = live(&mut editor, CHECK, json!({"harness":"Lead"}));
+    let other = headless(&mut backend, CHECK, json!({"harness":"Lead"}));
+    assert_eq!((&report["findings"], &report["counts"]), (&other["findings"], &other["counts"]));
+    assert_eq!(report["rules"], 12);
+    assert_eq!(report["counts"]["error"], 1, "{report}");
+    assert_eq!(report["findings"][0]["code"], "open_end");
+    assert_eq!(report["findings"][0]["location"], "X1:1");
+    assert_eq!(editor.session.revision(), revision, "a check publishes no history entry");
 }
 
 /// Apply one edit to `setup` at its current revision.

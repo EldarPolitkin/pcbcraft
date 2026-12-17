@@ -959,6 +959,7 @@ fn harness_cases(coverage: &mut Coverage) {
             ("harness.list", Payload("harnesses"), json!({})),
             ("harness.inspect", Payload("harness"), json!({"harness":harness})),
             ("harness.bom", Payload("rows"), json!({"harness":harness})),
+            ("harness.check", Payload("findings"), json!({"harness":harness})),
             ("harness.export", Payload("file"), json!({"harness":harness,"kind":"bom","format":"tsv"})),
         ],
     );

@@ -865,6 +865,29 @@
         "type": "object"
       }
     },
+    "harness.check": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 200,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
     "harness.create": {
       "params": {
         "additionalProperties": false,
@@ -1530,6 +1553,27 @@
               "mpn": {
                 "maxLength": 200,
                 "type": "string"
+              },
+              "part": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "library": {
+                    "type": "string"
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "library",
+                  "id",
+                  "revision"
+                ],
+                "type": "object"
               }
             },
             "type": "object"

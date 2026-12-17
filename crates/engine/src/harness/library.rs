@@ -55,6 +55,8 @@ pub fn wire_spec(libraries: &Catalog, reference: &DefinitionRef) -> Result<WireS
 pub const INNER_DIAMETER_MAX: &str = "harness-basics:inner-diameter-max";
 /// A covering part's wall thickness, a length in metres.
 pub const WALL: &str = "harness-basics:wall";
+/// The tightest bend radius a covering part takes, a length in metres.
+pub const BEND_RADIUS_MIN: &str = "harness-basics:bend-radius-min";
 /// The smallest bundle a clip holds, a length in metres.
 pub const BUNDLE_MIN: &str = "harness-basics:bundle-min";
 /// The largest bundle a clip or label fits, a length in metres.
