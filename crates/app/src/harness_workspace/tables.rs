@@ -1,6 +1,7 @@
 //! The from-to table: one row per wire (designator, from, to, gauge, colour, length, net, and the cable,
 //! pair or shield it is in). A row click selects the wire on the canvas too, and a Ctrl or Shift
-//! click adds it to the selection; the colour cell edits the wire through `harness.set_item`.
+//! click adds it to the selection; the colour cell edits the wire through `harness.set_item`. The
+//! Fit table lists each segment's bundle diameter and each covering's fill.
 use super::Action;
 use egui::{RichText, Ui};
 use pcbcraft_engine::harness::Harness;
@@ -61,4 +62,40 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, chosen: &[Uuid], draft: &mut 
         });
     });
     action
+}
+
+/// Paint the Fit table of `harness`: one row per segment with its wire count, bare and dressed
+/// bundle diameter in mm, and each covering's fill. Rows publish `harness.fit.row.<N1-N2>`.
+pub(super) fn fit(ui: &mut Ui, harness: &Harness) {
+    let rows = pcbcraft_engine::harness::geometry::fit(harness);
+    let rows = rows.as_array().map(Vec::as_slice).unwrap_or_default();
+    let mm = |um: &serde_json::Value| format!("{:.2} mm", um.as_i64().unwrap_or(0) as f64 / 1000.0);
+    ui.label(pcbcraft_chrome::shell::dim(format!("Fit ({} segments)", rows.len())));
+    egui::ScrollArea::vertical().id_salt("harness_fit").show(ui, |ui| {
+        egui::Grid::new("harness_fit_grid").striped(true).num_columns(5).spacing([12.0, 4.0]).show(ui, |ui| {
+            for heading in ["Segment", "Wires", "Bundle", "Dressed", "Covering fill"] {
+                ui.label(RichText::new(heading).strong());
+            }
+            ui.end_row();
+            for row in rows {
+                let name = row["segment"].as_str().unwrap_or_default();
+                let response = ui.label(name);
+                pcbcraft_chrome::automation::publish(ui, &response, format!("harness.fit.row.{name}"));
+                ui.label(row["wires"].to_string());
+                ui.label(mm(&row["bundle_um"]));
+                ui.label(mm(&row["dressed_um"]));
+                let fills: Vec<String> = row["coverings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|covering| match covering["fill"].as_f64() {
+                        Some(fill) => format!("{} {fill:.3}", covering["description"].as_str().unwrap_or("covering")),
+                        None => format!("{} (no inner diameter)", covering["description"].as_str().unwrap_or("covering")),
+                    })
+                    .collect();
+                ui.label(fills.join("; "));
+                ui.end_row();
+            }
+        });
+    });
 }

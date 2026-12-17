@@ -51,6 +51,40 @@ pub fn wire_spec(libraries: &Catalog, reference: &DefinitionRef) -> Result<WireS
     Ok(WireSpec { item: ItemPart { part: Some(reference.clone()), description, ..ItemPart::default() }, gauge, od_um })
 }
 
+/// The inner diameter a covering part covers up to, a length in metres.
+pub const INNER_DIAMETER_MAX: &str = "harness-basics:inner-diameter-max";
+/// A covering part's wall thickness, a length in metres.
+pub const WALL: &str = "harness-basics:wall";
+/// The smallest bundle a clip holds, a length in metres.
+pub const BUNDLE_MIN: &str = "harness-basics:bundle-min";
+/// The largest bundle a clip or label fits, a length in metres.
+pub const BUNDLE_MAX: &str = "harness-basics:bundle-max";
+
+/// What a covering, clip or label part gives its harness item: the sourcing record and its
+/// stated lengths by field, in micrometres.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DressSpec {
+    pub item: ItemPart,
+    pub lengths: std::collections::BTreeMap<&'static str, Um>,
+}
+
+/// Read the covering, clip or label part `reference` from the catalog: its description and the
+/// lengths it states of [`INNER_DIAMETER_MAX`], [`WALL`], [`BUNDLE_MIN`] and [`BUNDLE_MAX`].
+pub fn dress_spec(libraries: &Catalog, reference: &DefinitionRef) -> Result<DressSpec, String> {
+    let key = Reference { library: reference.library.clone(), id: reference.id.clone(), revision: reference.revision };
+    let part = &libraries.resolve_part(&key)?.definition;
+    let mut lengths = std::collections::BTreeMap::new();
+    for field in [INNER_DIAMETER_MAX, WALL, BUNDLE_MIN, BUNDLE_MAX] {
+        if let Some(Value::Quantity { value, unit }) = part.fixed_parameters.get(field)
+            && unit == "m"
+        {
+            lengths.insert(field, metres_to_um(value).ok_or_else(|| format!("Part {} has an invalid {field} {value}.", part.name))?);
+        }
+    }
+    let description = part.description.clone().unwrap_or_else(|| part.name.clone());
+    Ok(DressSpec { item: ItemPart { part: Some(reference.clone()), description, ..ItemPart::default() }, lengths })
+}
+
 /// A plain decimal length in metres (`"0.00133"`) as whole micrometres, rounded half away from
 /// zero. `None` for a value that is not a plain decimal or does not fit.
 pub(crate) fn metres_to_um(value: &str) -> Option<Um> {

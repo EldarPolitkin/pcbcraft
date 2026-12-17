@@ -297,8 +297,16 @@ pub struct Segment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Covering {
+    pub id: Uuid,
+    #[serde(default)]
     pub item: ItemPart,
+    /// The inner diameter the bundle fills, zero when unknown.
+    #[serde(default)]
     pub inner_d_um: Um,
+    /// The wall thickness, which adds twice to the dressed bundle diameter.
+    #[serde(default)]
+    pub wall_um: Um,
+    /// Where the covering starts and ends, measured from the segment's `from` node.
     pub start_um: Um,
     pub end_um: Um,
 }
@@ -324,6 +332,8 @@ pub struct Label {
     pub designator: String,
     pub text: String,
     pub on: LabelOn,
+    #[serde(default)]
+    pub item: ItemPart,
 }
 
 /// What a label is fixed to.
@@ -385,15 +395,18 @@ pub(crate) fn split_endpoint(text: &str) -> (&str, Option<&str>) {
 }
 
 impl Harness {
-    /// The ID and designator of every plug, wire, group and splice, which share one designator space.
+    /// The ID and designator of every plug, wire, group, splice, clip and label, which share one
+    /// designator space.
     pub(crate) fn designated(&self) -> impl Iterator<Item = (Uuid, &str)> + '_ {
         let plugs = self.plugs.iter().map(|plug| (plug.id, plug.designator.as_str()));
         let wires = self.wires.iter().map(|wire| (wire.id, wire.designator.as_str()));
         let groups = self.groups.iter().map(|group| (group.id, group.designator.as_str()));
-        plugs.chain(wires).chain(groups).chain(self.splices.iter().map(|splice| (splice.id, splice.designator.as_str())))
+        let splices = self.splices.iter().map(|splice| (splice.id, splice.designator.as_str()));
+        let clips = self.clips.iter().map(|clip| (clip.id, clip.designator.as_str()));
+        plugs.chain(wires).chain(groups).chain(splices).chain(clips).chain(self.labels.iter().map(|label| (label.id, label.designator.as_str())))
     }
 
-    /// The designators of every plug, wire, group and splice, for designator allocation.
+    /// The designators of every plug, wire, group, splice, clip and label, for designator allocation.
     pub(crate) fn designators(&self) -> impl Iterator<Item = &str> + '_ {
         self.designated().map(|(_, designator)| designator)
     }
@@ -466,13 +479,15 @@ impl Harness {
         }
     }
 
-    /// Sort plugs, wires, groups, splices and nodes by designator then UUID, and segments by their
+    /// Sort plugs, wires, groups, splices, clips, labels and nodes by designator then UUID, and segments by their
     /// node order, so the stored document is stable.
     pub(crate) fn sort(&mut self) {
         self.plugs.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.wires.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.groups.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.splices.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
+        self.clips.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
+        self.labels.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.nodes.sort_by(|a, b| natural(&a.name, &b.name).then(a.id.cmp(&b.id)));
         let order: BTreeMap<Uuid, usize> = self.nodes.iter().enumerate().map(|(index, node)| (node.id, index)).collect();
         let key = |segment: &Segment| (order.get(&segment.from).copied(), order.get(&segment.to).copied(), segment.id);

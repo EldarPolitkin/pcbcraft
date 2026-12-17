@@ -1,0 +1,45 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "harness-basics",
+  "id": "heat-shrink-12",
+  "revision": 1,
+  "name": "Heat shrink tube 12 mm",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft harness basics",
+    "locator": "libraries/harness-basics"
+  },
+  "category": {
+    "definition": {
+      "library": "harness-basics",
+      "id": "covering",
+      "revision": 1
+    }
+  },
+  "fixed_parameters": {
+    "harness-basics:inner-diameter-min": {
+      "type": "quantity",
+      "value": "0.004",
+      "unit": "m"
+    },
+    "harness-basics:inner-diameter-max": {
+      "type": "quantity",
+      "value": "0.012",
+      "unit": "m"
+    },
+    "harness-basics:wall": {
+      "type": "quantity",
+      "value": "0.0006",
+      "unit": "m"
+    }
+  },
+  "packages": {},
+  "description": "Heat shrink tube, 12 mm, 3:1",
+  "keywords": [
+    "heat shrink",
+    "tube",
+    "covering",
+    "harness"
+  ]
+}

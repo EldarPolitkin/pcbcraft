@@ -1,0 +1,45 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "harness-basics",
+  "id": "sleeve-braid-10",
+  "revision": 1,
+  "name": "Braided sleeve 10 mm",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft harness basics",
+    "locator": "libraries/harness-basics"
+  },
+  "category": {
+    "definition": {
+      "library": "harness-basics",
+      "id": "covering",
+      "revision": 1
+    }
+  },
+  "fixed_parameters": {
+    "harness-basics:inner-diameter-min": {
+      "type": "quantity",
+      "value": "0.006",
+      "unit": "m"
+    },
+    "harness-basics:inner-diameter-max": {
+      "type": "quantity",
+      "value": "0.01",
+      "unit": "m"
+    },
+    "harness-basics:wall": {
+      "type": "quantity",
+      "value": "0.0005",
+      "unit": "m"
+    }
+  },
+  "packages": {},
+  "description": "Braided sleeve, 10 mm",
+  "keywords": [
+    "sleeve",
+    "braid",
+    "covering",
+    "harness"
+  ]
+}

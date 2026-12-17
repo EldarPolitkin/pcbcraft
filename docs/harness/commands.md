@@ -26,6 +26,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.add_node` | yes | `harness`, `position` (`[x, y]` µm), `at?` (plug or splice), `name?` | `node` (`id`, `designator`) |
 | `harness.add_segment` | yes | `harness`, `from`, `to` (nodes), `length_um`, `plus_um?`, `minus_um?` | `segment` (`id`, `designator` such as `N1-N2`) |
 | `harness.route_wire` | yes | `harness`, `wire`, `segments?` (absent: tree path; `[]`: unroute) | `revision` |
+| `harness.dress` | yes | `harness`, `segment?`, one of `covering`, `clip`, `label` | `covering` (`id`, segment name), `clip` or `label` (`id`, `designator`) |
 | `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
 | `harness.export` | no | `harness`, `kind` (`bom`), `format` (`csv`, `tsv`, `xlsx`, `html`), `variant?` | `file` (`name`, `encoding`, `contents`) |
 
@@ -61,7 +62,7 @@ every colour.
 | Item | Fields |
 |---|---|
 | Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels` |
-| Wire | `designator`, `color`, `net` (null clears), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn` |
+| Wire | `designator`, `color`, `net` (null clears), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn`, `od_um` (outer diameter, null clears), `length_um`, `plus_um`, `minus_um`, `strip_um`, `slack_um` |
 
 Any other field is refused with `harness.unknown_field`.
 
@@ -125,6 +126,42 @@ In the Harness workspace, **Layout > Topology** has **Node** (click the layout t
 **Segment** (click two nodes; the length and tolerances come from the fields above the layout,
 in mm) and **Route** (routes the selected wire on its tree path). **Layout > Measure** shows the
 selected wire's length, tolerance and cut length.
+
+## Dressing: coverings, clips, labels and bundle diameter
+
+`harness.dress` adds one item per call, one undo step each:
+
+- `covering`: `{start_um, end_um, part?, description?, manufacturer?, mpn?, inner_d_um?, wall_um?}`
+  on `segment`, measured from the segment's first node. A range past the segment's nominal length,
+  or one that does not end after it starts, is refused with `harness.range_outside_segment`.
+- `clip`: `{at_um, part?, description?, manufacturer?, mpn?, designator?, bundle_min_um?,
+  bundle_max_um?}` on `segment`; clips are `K1`, `K2`, ...
+- `label`: `{text, on?, at_um?, part?, description?, manufacturer?, mpn?, designator?}`: on a wire
+  or a plug (`on`), else at `at_um` on `segment`; labels are `L1`, `L2`, ... A label goes with the
+  wire or plug it is on.
+
+A `harness-basics` covering, clip or label part (`sleeve-braid-10`, `heat-shrink-12`,
+`clip-fir-tree-8-12`, `label-sleeve-6`) gives the description, a covering's inner diameter
+(`inner-diameter-max`) and `wall`, and a clip's bundle range; fields given in the call win.
+`harness.delete_items` deletes clips and labels by designator and coverings by UUID.
+
+Bundle diameter of a segment: the routed wires on it, each by its outer diameter `od_um` (from its
+wire spec, or `harness.set_item` `od_um`); the members of a multicore cable with a jacket count once,
+as the jacket. One item is its own diameter; two or more give
+
+    D = 1.155 * sqrt(sum(d_i^2))
+
+in whole micrometres. Two 1.5 mm wires give 1.155 * sqrt(2 * 1.5^2) mm = 2.450 mm. The dressed
+diameter adds `2 * wall` for every covering on the segment. A covering's fill is the bundle area
+over its inner area, `(D / inner_d)^2`, to three decimals. `harness.inspect` lists them in
+`segments` (`segment`, `id`, `wires`, `bundle_um`, `dressed_um`, `coverings[]` with `fill`).
+
+The BOM lists coverings in metres (designators: the segment names), clips and labels one piece
+each.
+
+In the Harness workspace, **Layout > Dress** has **Covering** (drag along a segment), **Clip**
+and **Label** (click a segment; the label text comes from the field above the layout). The segment
+stroke follows its bundle diameter. **Analyze > Fit** shows the Fit table beside the layout.
 
 ## Accessories
 

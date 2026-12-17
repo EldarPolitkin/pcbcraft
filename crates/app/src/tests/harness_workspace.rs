@@ -451,3 +451,73 @@ fn measure_shows_path_length_for_w1() {
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert!(inspected(&mut h)["wires"][0].get("path").is_none(), "one route is one undo step");
 }
+
+/// The centre of the handle `name` in window points.
+fn center(h: &mut Harness<'_, PcbApp>, name: &str) -> (f64, f64) {
+    let found = command(h, "ui.handles", json!({"window":0,"prefix":name})).unwrap();
+    let target = found["handles"].as_array().unwrap().iter().find(|item| item["name"] == name).cloned().unwrap_or_else(|| panic!("{found}"));
+    (target["x"].as_f64().unwrap(), target["y"].as_f64().unwrap())
+}
+
+/// `two_nodes` with segment N1-N2 1000 mm, W1 1.5 mm over the insulation routed on it.
+fn routed_segment() -> Harness<'static, PcbApp> {
+    let mut h = two_nodes();
+    harness_edit(&mut h, "harness.add_segment", json!({"from":"N1","to":"N2","length_um":1_000_000}));
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"od_um":1_500}}));
+    harness_edit(&mut h, "harness.route_wire", json!({"wire":"W1"}));
+    h.run();
+    h
+}
+
+#[test]
+fn covering_tool_drag_sets_range() {
+    let mut h = routed_segment();
+    live_click(&mut h, "toolbar:Dress:Covering");
+    let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
+    let at = |fraction: f64| json!({"x":x1 + (x2 - x1) * fraction,"y":y1 + (y2 - y1) * fraction});
+    command(&mut h, "ui.drag", json!({"window":0,"from":at(0.2),"to":at(0.8),"steps":8})).unwrap();
+    let ctx = h.ctx.clone();
+    for _ in 0..32 {
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().automation_input(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+        if command(&mut h, "ui.inspect", Value::Null).unwrap()["operation"]["state"] != "pending" {
+            break;
+        }
+    }
+    h.run();
+    let covering = inspected(&mut h)["segments"][0]["coverings"][0].clone();
+    let (start, end) = (covering["start_um"].as_i64().unwrap(), covering["end_um"].as_i64().unwrap());
+    // The drag ran from 20 % to 80 % of the 1000 mm segment; screen rounding moves it a few mm.
+    assert!((start - 200_000).abs() <= 5_000 && (end - 800_000).abs() <= 5_000, "{covering}");
+    assert_eq!(covering["item"]["description"], "Braided sleeve, 10 mm");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(inspected(&mut h)["segments"][0].get("coverings").is_none(), "one covering is one undo step");
+}
+
+#[test]
+fn fit_table_shows_bundle_for_each_segment() {
+    let mut h = routed_segment();
+    live_click(&mut h, "tab:Analyze");
+    live_click(&mut h, "toolbar:Fit:Fit");
+    assert_eq!(handles(&mut h, "harness.fit.row."), ["harness.fit.row.N1-N2"]);
+    // W1 alone: the bundle is its own 1.5 mm, and with no covering the dressed size is the same.
+    assert_eq!(h.query_all_by_label("1.50 mm").count(), 2);
+    // The Clip tool puts a clip where the segment is clicked.
+    live_click(&mut h, "tab:Layout");
+    live_click(&mut h, "toolbar:Dress:Clip");
+    let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
+    command(&mut h, "ui.click", json!({"window":0,"target":{"x":x1 + (x2 - x1) * 0.25,"y":y1 + (y2 - y1) * 0.25}})).unwrap();
+    for _ in 0..16 {
+        let ctx = h.ctx.clone();
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().automation_input(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+    }
+    h.run();
+    let clip = inspected(&mut h)["clips"][0].clone();
+    assert_eq!(clip["designator"], "K1", "{clip}");
+    assert!((clip["at_um"].as_i64().unwrap() - 250_000).abs() <= 5_000, "{clip}");
+}

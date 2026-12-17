@@ -173,3 +173,89 @@ pub(crate) fn lengths(harness: &Harness) -> Value {
         .collect();
     Value::Array(rows)
 }
+
+/// The diameter of a round bundle of items with outer diameters `diameters`, in whole
+/// micrometres: `1.155 * sqrt(sum(d_i^2))` for two or more, the item itself for one, zero for none.
+pub fn bundle_diameter(diameters: &[Um]) -> Um {
+    match diameters {
+        [] => 0,
+        [one] => *one,
+        many => {
+            let squares: f64 = many.iter().map(|d| (*d as f64).powi(2)).sum();
+            (1.155 * squares.sqrt()).round() as Um
+        }
+    }
+}
+
+/// The round items on `segment`: each routed wire's outer diameter, except that the members of a
+/// multicore cable with a jacket count once, as the jacket. A wire with no outer diameter adds
+/// nothing. Also returns how many wires run on it.
+fn segment_items(harness: &Harness, segment: Uuid) -> (Vec<Um>, usize) {
+    let wires: Vec<&Wire> = harness.wires.iter().filter(|wire| wire.path.contains(&segment)).collect();
+    let mut cables = std::collections::BTreeSet::new();
+    let mut items = Vec::new();
+    for wire in &wires {
+        let jacket = harness.groups.iter().find_map(|group| match group.kind {
+            GroupKind::Cable { jacket_od_um } if jacket_od_um > 0 && group.members.contains(&wire.id) => Some((group.id, jacket_od_um)),
+            _ => None,
+        });
+        match jacket {
+            Some((cable, od)) => {
+                if cables.insert(cable) {
+                    items.push(od);
+                }
+            }
+            None => items.extend(wire.od_um),
+        }
+    }
+    (items, wires.len())
+}
+
+/// The bare bundle diameter of segment `segment`: the routed wires on it, without coverings.
+pub fn segment_bundle_um(harness: &Harness, segment: Uuid) -> Um {
+    bundle_diameter(&segment_items(harness, segment).0)
+}
+
+/// How full a covering of inner diameter `inner_d_um` is around a bundle of diameter `bundle_um`:
+/// the bundle area over the inner area, to three decimals. `None` when the inner diameter is unknown.
+pub fn fill(bundle_um: Um, inner_d_um: Um) -> Option<f64> {
+    (inner_d_um > 0).then(|| ((bundle_um as f64 / inner_d_um as f64).powi(2) * 1000.0).round() / 1000.0)
+}
+
+/// The `segments` rows of `harness.inspect`: each segment's name, wire count, bare bundle
+/// diameter, dressed diameter (plus twice each covering's wall, as if they all stack) and each
+/// covering's fill.
+pub fn fit(harness: &Harness) -> Value {
+    let rows: Vec<Value> = harness
+        .segments
+        .iter()
+        .map(|segment| {
+            let (items, wires) = segment_items(harness, segment.id);
+            let bundle = bundle_diameter(&items);
+            let walls: Um = segment.coverings.iter().map(|covering| covering.wall_um.saturating_mul(2)).sum();
+            let coverings: Vec<Value> = segment
+                .coverings
+                .iter()
+                .map(|covering| {
+                    json!({
+                        "id": covering.id,
+                        "description": covering.item.description,
+                        "start_um": covering.start_um,
+                        "end_um": covering.end_um,
+                        "inner_d_um": covering.inner_d_um,
+                        "fill": fill(bundle, covering.inner_d_um),
+                    })
+                })
+                .collect();
+            json!({
+                "segment": harness.segment_name(segment),
+                "id": segment.id,
+                "wires": wires,
+                "bundle_um": bundle,
+                "dressed_um": bundle.saturating_add(walls),
+                "coverings": coverings,
+            })
+        })
+        .collect();
+    Value::Array(rows)
+}

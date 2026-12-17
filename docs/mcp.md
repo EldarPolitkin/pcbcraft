@@ -757,6 +757,12 @@ the tree path between its end nodes), and its length then follows the path.
 `harness.inspect` lists each wire's nominal and cut length in `lengths`. Each
 edit is one undo step.
 
+`harness.dress` adds one covering (over a range of a segment), clip (at a point)
+or label (on a wire, a plug or a point of a segment) per call, one undo step
+each; a range off the segment is refused with `harness.range_outside_segment`.
+`harness.inspect` lists each segment's bundle diameter and each covering's fill
+in `segments`, and the BOM lists coverings in metres, clips and labels in pieces.
+
 `harness.bom` lists a harness BOM in WireViz columns and `harness.export`
 (`kind: "bom"`, `format`: csv, tsv, xlsx or html) returns it as a file. Both
 only read.

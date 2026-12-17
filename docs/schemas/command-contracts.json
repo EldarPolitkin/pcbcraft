@@ -937,6 +937,216 @@
         "type": "object"
       }
     },
+    "harness.dress": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "clip": {
+            "additionalProperties": false,
+            "properties": {
+              "at_um": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "bundle_max_um": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "bundle_min_um": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "description": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "designator": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "manufacturer": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "mpn": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "part": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "library": {
+                    "type": "string"
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "library",
+                  "id",
+                  "revision"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "at_um"
+            ],
+            "type": "object"
+          },
+          "covering": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "end_um": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "inner_d_um": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "manufacturer": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "mpn": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "part": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "library": {
+                    "type": "string"
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "library",
+                  "id",
+                  "revision"
+                ],
+                "type": "object"
+              },
+              "start_um": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "wall_um": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start_um",
+              "end_um"
+            ],
+            "type": "object"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "label": {
+            "additionalProperties": false,
+            "properties": {
+              "at_um": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "description": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "designator": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "manufacturer": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "mpn": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "on": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "part": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "library": {
+                    "type": "string"
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "library",
+                  "id",
+                  "revision"
+                ],
+                "type": "object"
+              },
+              "text": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          },
+          "segment": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
     "harness.export": {
       "params": {
         "additionalProperties": false,

@@ -1,0 +1,39 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "harness-basics",
+  "id": "label-sleeve-6",
+  "revision": 1,
+  "name": "Label sleeve 6 mm",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft harness basics",
+    "locator": "libraries/harness-basics"
+  },
+  "category": {
+    "definition": {
+      "library": "harness-basics",
+      "id": "label",
+      "revision": 1
+    }
+  },
+  "fixed_parameters": {
+    "harness-basics:max-characters": {
+      "type": "integer",
+      "value": 20
+    },
+    "harness-basics:bundle-max": {
+      "type": "quantity",
+      "value": "0.006",
+      "unit": "m"
+    }
+  },
+  "packages": {},
+  "description": "Label sleeve, 6 mm",
+  "keywords": [
+    "label",
+    "marker",
+    "sleeve",
+    "harness"
+  ]
+}

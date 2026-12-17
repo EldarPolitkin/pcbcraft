@@ -10,7 +10,7 @@ mod tables;
 use crate::{Dialog, PcbApp, ViewId, editor_windows};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
-    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE_ITEMS, EXPORT, GROUP, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY,
+    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY,
     SET_ITEM,
 };
 use serde_json::json;
@@ -20,6 +20,8 @@ use uuid::Uuid;
 const NEW_WIRE: (u8, &str) = (20, "BK");
 /// The cavity count of a connector placed with the Plug tool.
 const NEW_PLUG_CAVITIES: u64 = 4;
+/// The harness-basics parts the Covering, Clip and Label tools add.
+const DRESS_PARTS: [&str; 3] = ["sleeve-braid-10", "clip-fir-tree-8-12", "label-sleeve-6"];
 
 /// What a click on the canvas or the table asks for.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +40,11 @@ pub(super) enum Action {
     Node(String),
     /// The layout background was clicked, at this drawing position in micrometres.
     Layout([i64; 2]),
+    /// A segment was clicked, by its `N1-N2` name, this fraction along it from its first node, at
+    /// this drawing position.
+    Segment(String, f32, [i64; 2]),
+    /// A drag ran along a segment, by its name, between these fractions of it.
+    Range(String, f32, f32),
 }
 
 /// The pointer tool of the canvas.
@@ -51,11 +58,18 @@ pub(super) enum Tool {
     Node,
     /// Click a node, then another, to join them with a segment of the typed length.
     Segment,
+    /// Drag along a segment to cover that range with a braided sleeve.
+    Covering,
+    /// Click a segment to put a clip there.
+    Clip,
+    /// Click a segment to put a label with the typed text there.
+    Label,
 }
 
 /// The Harness workspace's ribbon tabs, in order.
 pub(super) const TABS: [&str; 5] = ["Capture", "Layout", "Analyze", "Outputs", "View"];
 const LAYOUT_TAB: usize = 1;
+const ANALYZE_TAB: usize = 2;
 const OUTPUTS_TAB: usize = 3;
 const VIEW_TAB: usize = 4;
 /// The BOM export format chosen before any other.
@@ -83,6 +97,10 @@ pub(super) struct State {
     board_pick: bool,
     /// The length, plus and minus tolerance in mm the Segment tool gives a new segment, as typed.
     segment_mm: [String; 3],
+    /// The text the Label tool gives a new label, as typed.
+    label_text: String,
+    /// Whether the Analyze tab shows the Fit table beside the layout.
+    fit: bool,
 }
 
 impl State {
@@ -98,8 +116,11 @@ impl State {
             Tool::Wire => "wire",
             Tool::Node => "node",
             Tool::Segment => "segment",
+            Tool::Covering => "covering",
+            Tool::Clip => "clip",
+            Tool::Label => "label",
         };
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick, "fit": self.fit})
     }
 
     /// Every selected item: the selection, then the marked wires.
@@ -210,7 +231,8 @@ impl PcbApp {
     /// Twisted pair and Shield (on the selected wires), Place with Plug, Terminal and Plug from
     /// board (which lists the board's connectors), Connect with Splice, and Modify with Spare; Outputs
     /// holds the BOM preview; View holds the pane layout tools. Layout holds Topology with Node,
-    /// Segment and Route (the selected wire on its tree path). Analyze has no tools yet.
+    /// Segment and Route (the selected wire on its tree path), and Dress with Covering, Clip and
+    /// Label. Analyze holds Fit, the bundle diameter table.
     fn harness_ribbon(&mut self, ui: &mut egui::Ui) {
         let entries = self.workspace_entries();
         let search = self.command_search_shortcut();
@@ -274,13 +296,23 @@ impl PcbApp {
         ];
         topology[0].active = state.tool == Tool::Node;
         topology[1].active = state.tool == Tool::Segment;
+        let mut dress = [
+            tool(ToolIcon::Shared("plus"), "Covering", "Drag along a segment to cover that range with a braided sleeve", can_edit),
+            tool(ToolIcon::Pin, "Clip", "Click a segment to put a fir-tree clip there", can_edit),
+            tool(ToolIcon::Shared("table"), "Label", "Click a segment to put a label with the typed text there", can_edit),
+        ];
+        for (index, mode) in [Tool::Covering, Tool::Clip, Tool::Label].into_iter().enumerate() {
+            dress[index].active = state.tool == mode;
+        }
+        let mut fit = [tool(ToolIcon::Shared("table"), "Fit", "Show the bundle diameter of each segment and the fill of each covering", can_edit)];
+        fit[0].active = state.fit;
         let layout = [
             tool(ToolIcon::SplitView, "Split", "Split Harness workspace", true),
             tool(ToolIcon::EditorWindow, if docked { "Detach" } else { "Dock" }, "Detach or dock Harness pane", !crate::IN_BROWSER),
             tool(ToolIcon::EditorWindow, "New window", "Open Harness in a new window", !crate::IN_BROWSER),
         ];
         let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
-        let (mut modify_action, mut topology_action) = (None, None);
+        let (mut modify_action, mut topology_action, mut dress_action, mut fit_action) = (None, None, None, None);
         let response = workspace::ribbon(
             ui,
             "Harness",
@@ -297,6 +329,10 @@ impl PcbApp {
                 }
                 if shown == LAYOUT_TAB {
                     topology_action = workspace::ribbon_group(ui, "Topology", &topology);
+                    dress_action = workspace::ribbon_group(ui, "Dress", &dress);
+                }
+                if shown == ANALYZE_TAB {
+                    fit_action = workspace::ribbon_group(ui, "Fit", &fit);
                 }
                 if shown == OUTPUTS_TAB {
                     data_action = workspace::ribbon_group(ui, "Data", &data);
@@ -312,6 +348,13 @@ impl PcbApp {
         }
         if data_action == Some(0) {
             state.bom = !state.bom;
+        }
+        if fit_action == Some(0) {
+            state.fit = !state.fit;
+        }
+        if let Some(index) = dress_action {
+            let mode = [Tool::Covering, Tool::Clip, Tool::Label][index.min(2)];
+            (state.tool, state.pending) = (if state.tool == mode { Tool::Select } else { mode }, None);
         }
         match connect_action {
             Some(0) => (state.tool, state.pending) = (Tool::Select, None),
@@ -455,12 +498,46 @@ impl PcbApp {
                 },
             },
             Action::Node(_) => {}
+            Action::Segment(segment, fraction, _) if matches!(state.tool, Tool::Clip | Tool::Label) => {
+                let Some(at_um) = self.segment_point(id, &segment, fraction) else { return };
+                let Some(state) = self.views.view(id).and_then(|view| view.harness.as_ref()) else { return };
+                let params = if state.tool == Tool::Clip {
+                    json!({"segment":segment,"clip":{"part":dress_part(1),"at_um":at_um}})
+                } else if state.label_text.trim().is_empty() {
+                    self.message = Some("Type the label text first.".into());
+                    return;
+                } else {
+                    json!({"segment":segment,"label":{"part":dress_part(2),"text":state.label_text.trim(),"at_um":at_um}})
+                };
+                self.harness_command(id, DRESS, params);
+            }
+            Action::Segment(_, _, position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":position})),
+            Action::Segment(..) => (state.selection, state.marked) = (None, Vec::new()),
+            Action::Range(segment, from, to) if state.tool == Tool::Covering => {
+                let (Some(start), Some(end)) = (self.segment_point(id, &segment, from.min(to)), self.segment_point(id, &segment, from.max(to)))
+                else {
+                    return;
+                };
+                if start < end {
+                    self.harness_command(id, DRESS, json!({"segment":segment,"covering":{"part":dress_part(0),"start_um":start,"end_um":end}}));
+                }
+            }
+            Action::Range(..) => {}
         }
     }
 
+    /// The point `fraction` along segment `segment` of pane `id`'s harness, in micrometres from
+    /// its first node, rounded to the millimetre.
+    fn segment_point(&self, id: ViewId, segment: &str, fraction: f32) -> Option<i64> {
+        let harness = self.views.view(id)?.harness.as_ref()?.harness?;
+        let length = self.session.project()?.harness(harness)?.segment(segment)?.length.nominal_um;
+        Some((((length as f64 * f64::from(fraction)) / 1000.0).round() as i64 * 1000).clamp(0, length))
+    }
+
     /// Paint one Harness pane: the harness picker, then the wiring canvas (on the Layout tab the
-    /// segment fields, Measure and the layout canvas) beside the from-to table, or the empty-state
-    /// introduction when the project has no harness.
+    /// segment and label fields, Measure and the layout canvas) beside the from-to table (on the
+    /// Analyze tab with Fit on, the layout beside the Fit table), or the empty-state introduction
+    /// when the project has no harness.
     pub(crate) fn harness_pane(&mut self, ui: &mut egui::Ui, id: ViewId) {
         self.poll_harness_import();
         ui.painter().rect_filled(ui.max_rect(), 0, pcbcraft_chrome::Tokens::get().backdrop);
@@ -478,8 +555,10 @@ impl PcbApp {
         let (selected, pending, mut draft) = (state.harness, state.pending.clone(), state.draft.take());
         let chosen = state.chosen();
         let (show_bom, format, board_pick) = (state.bom, state.format(), state.board_pick);
-        let laying_out = state.tab == LAYOUT_TAB;
+        let fitting = state.tab == ANALYZE_TAB && state.fit;
+        let laying_out = state.tab == LAYOUT_TAB || fitting;
         let mut segment_mm = state.segment_mm.clone();
+        let mut label_text = state.label_text.clone();
         let shown = selected.and_then(|harness| self.session.project()?.inspected_harness(harness));
         let connectors = if board_pick { self.session.project().map(board_pick::connectors).unwrap_or_default() } else { Vec::new() };
         let mut picked = None;
@@ -518,8 +597,8 @@ impl PcbApp {
                 bom_request = bom::show(ui, bom, format);
                 return;
             }
-            if laying_out {
-                layout_bar(ui, harness, &chosen, &mut segment_mm);
+            if laying_out && !fitting {
+                layout_bar(ui, harness, &chosen, &mut segment_mm, &mut label_text);
             }
             let rest = ui.available_rect_before_wrap();
             let table_width = (rest.width() * 0.42).clamp(260.0, 520.0).min(rest.width() * 0.6);
@@ -532,7 +611,12 @@ impl PcbApp {
             };
             let table = ui
                 .scope_builder(egui::UiBuilder::new().id_salt("harness_table").max_rect(table_rect), |ui| {
-                    tables::show(ui, harness, &chosen, &mut draft)
+                    if fitting {
+                        tables::fit(ui, harness);
+                        None
+                    } else {
+                        tables::show(ui, harness, &chosen, &mut draft)
+                    }
                 })
                 .inner;
             item_action = table.or(canvas_action);
@@ -540,6 +624,7 @@ impl PcbApp {
         if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
             state.draft = draft;
             state.segment_mm = segment_mm;
+            state.label_text = label_text;
             if matches!(state.tool, Tool::Wire | Tool::Segment) && state.pending.is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                 state.pending = None;
             }
@@ -578,6 +663,11 @@ impl PcbApp {
     }
 }
 
+/// The part reference of the Covering (0), Clip (1) or Label (2) tool's harness-basics part.
+fn dress_part(index: usize) -> serde_json::Value {
+    json!({"library":"harness-basics","id":DRESS_PARTS[index.min(2)],"revision":1})
+}
+
 /// The Segment tool's typed length, plus and minus tolerance (mm text) in micrometres. The length
 /// must be a positive number; an empty tolerance is zero.
 fn segment_um(typed: &[String; 3]) -> Result<[i64; 3], String> {
@@ -596,15 +686,25 @@ fn segment_um(typed: &[String; 3]) -> Result<[i64; 3], String> {
     Ok(um)
 }
 
-/// The Layout tab's bar: the Segment tool's length and tolerance fields, then Measure, which shows
-/// the selected wire's length, tolerance, source and cut length.
-fn layout_bar(ui: &mut egui::Ui, harness: &pcbcraft_engine::harness::Harness, chosen: &[Uuid], segment_mm: &mut [String; 3]) {
+/// The Layout tab's bar: the Segment tool's length and tolerance fields, the Label tool's text,
+/// then Measure, which shows the selected wire's length, tolerance, source and cut length.
+fn layout_bar(
+    ui: &mut egui::Ui,
+    harness: &pcbcraft_engine::harness::Harness,
+    chosen: &[Uuid],
+    segment_mm: &mut [String; 3],
+    label_text: &mut String,
+) {
     ui.horizontal_wrapped(|ui| {
         for (text, (label, handle)) in segment_mm.iter_mut().zip([("Length mm", "length"), ("Plus mm", "plus"), ("Minus mm", "minus")]) {
             let label = ui.label(label);
             let response = ui.add_sized([64.0, 18.0], egui::TextEdit::singleline(text)).labelled_by(label.id);
             pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.segment_{handle}"));
         }
+        ui.separator();
+        let label = ui.label("Label text");
+        let response = ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(label_text)).labelled_by(label.id);
+        pcbcraft_chrome::automation::publish(ui, &response, "harness.layout.label_text");
         ui.separator();
         ui.label(pcbcraft_chrome::shell::dim("Measure"));
         let wire = harness.wires.iter().find(|wire| chosen.first() == Some(&wire.id));

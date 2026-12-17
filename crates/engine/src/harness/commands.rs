@@ -54,6 +54,8 @@ pub const ADD_NODE: &str = "harness.add_node";
 pub const ADD_SEGMENT: &str = "harness.add_segment";
 /// Route a wire along segments; its length becomes the path length.
 pub const ROUTE_WIRE: &str = "harness.route_wire";
+/// Dress a segment with a covering or a clip, or put a label on a wire, plug or segment.
+pub const DRESS: &str = "harness.dress";
 
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 1] = ["bom"];
@@ -117,6 +119,52 @@ pub(crate) enum Parameter {
     Segments,
     /// Thousandths, 0-1000.
     Permille,
+    /// A covering of `harness.dress`.
+    Covering,
+    /// A clip of `harness.dress`.
+    Clip,
+    /// A label of `harness.dress`.
+    Label,
+}
+
+/// The fields of a `harness.dress` covering, clip and label object, and the ones each needs.
+const COVERING_FIELDS: [&str; 8] = ["part", "description", "manufacturer", "mpn", "inner_d_um", "wall_um", "start_um", "end_um"];
+const CLIP_FIELDS: [&str; 8] = ["part", "description", "manufacturer", "mpn", "designator", "at_um", "bundle_min_um", "bundle_max_um"];
+const LABEL_FIELDS: [&str; 8] = ["part", "description", "manufacturer", "mpn", "designator", "text", "on", "at_um"];
+
+/// Whether `value` is a dress object whose fields are all in `allowed`, hold their kind of value
+/// (a part reference, a length in micrometres, a label text of 1-200 characters or a bounded
+/// text) and include every one of `needed`.
+fn dress_object(value: &Value, allowed: &[&str], needed: &[&str]) -> bool {
+    value.as_object().is_some_and(|fields| {
+        needed.iter().all(|name| fields.contains_key(*name))
+            && fields.iter().all(|(name, field)| {
+                allowed.contains(&name.as_str())
+                    && match name.as_str() {
+                        "part" => part_reference(field),
+                        "text" => field.as_str().is_some_and(|text| !text.trim().is_empty() && text.chars().count() <= MAX_TEXT),
+                        name if name.ends_with("_um") => field.as_i64().is_some_and(|um| (0..=MAX_UM).contains(&um)),
+                        _ => field.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT),
+                    }
+            })
+    })
+}
+
+/// The JSON schema of a dress object with `allowed` fields, of which `needed` are required.
+fn dress_schema(allowed: &[&str], needed: &[&str], part: &Value) -> Value {
+    let properties: serde_json::Map<String, Value> = allowed
+        .iter()
+        .map(|name| {
+            let schema = match *name {
+                "part" => part.clone(),
+                "text" => json!({"type":"string","minLength":1,"maxLength":MAX_TEXT}),
+                name if name.ends_with("_um") => json!({"type":"integer","minimum":0,"maximum":MAX_UM}),
+                _ => json!({"type":"string","maxLength":MAX_TEXT}),
+            };
+            ((*name).to_owned(), schema)
+        })
+        .collect();
+    json!({"type":"object","additionalProperties":false,"required":needed,"properties":properties})
 }
 
 /// The longest length parameter, 1 km in micrometres.
@@ -188,6 +236,9 @@ impl Parameter {
             Self::Point => json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":-MAX_UM,"maximum":MAX_UM}}),
             Self::Segments => json!({"type":"array","maxItems":MAX_ITEMS,"items":reference}),
             Self::Permille => json!({"type":"integer","minimum":0,"maximum":1000}),
+            Self::Covering => dress_schema(&COVERING_FIELDS, &["start_um", "end_um"], &part),
+            Self::Clip => dress_schema(&CLIP_FIELDS, &["at_um"], &part),
+            Self::Label => dress_schema(&LABEL_FIELDS, &["text"], &part),
         }
     }
 
@@ -227,6 +278,9 @@ impl Parameter {
             }
             Self::Segments => value.as_array().is_some_and(|items| items.len() <= MAX_ITEMS && items.iter().all(reference)),
             Self::Permille => value.as_u64().is_some_and(|permille| permille <= 1000),
+            Self::Covering => dress_object(value, &COVERING_FIELDS, &["start_um", "end_um"]),
+            Self::Clip => dress_object(value, &CLIP_FIELDS, &["at_um"]),
+            Self::Label => dress_object(value, &LABEL_FIELDS, &["text"]),
         };
         if fits {
             return Ok(());
@@ -257,6 +311,13 @@ impl Parameter {
             Self::Point => "must be [x, y] in micrometres, each within 1000000000",
             Self::Segments => "must list up to 4096 segment UUIDs or node-name pairs such as N1-N2; [] unroutes",
             Self::Permille => "must be thousandths, 0 to 1000",
+            Self::Covering => {
+                "must be {start_um, end_um} with optional part, description, manufacturer, mpn, inner_d_um and wall_um; lengths in micrometres"
+            }
+            Self::Clip => "must be {at_um} with optional part, description, manufacturer, mpn, designator, bundle_min_um and bundle_max_um",
+            Self::Label => {
+                "must be {text} with on (a wire or plug) or at_um (on the segment), and optional part, description, manufacturer, mpn and designator"
+            }
         })
     }
 }
@@ -288,7 +349,7 @@ const VARIANT: Param = param(
 );
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 22] = [
+pub(crate) const COMMANDS: [Command; 23] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -356,7 +417,7 @@ pub(crate) const COMMANDS: [Command; 22] = [
     Command {
         id: SET_ITEM,
         title: "Set Harness Item",
-        summary: "Change fields of one plug, wire, segment or node in one undo step. Plug fields: designator, description, manufacturer, mpn, part, labels. Wire fields: designator, color, net, gauge, spec, spare, description, manufacturer, mpn, strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
+        summary: "Change fields of one plug, wire, segment or node in one undo step. Plug fields: designator, description, manufacturer, mpn, part, labels. Wire fields: designator, color, net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -540,6 +601,34 @@ pub(crate) const COMMANDS: [Command; 22] = [
             HARNESS,
             param("wire", true, "Wire designator or UUID", Parameter::Item),
             param("segments", false, "Segments in path order, as N1-N2 or UUIDs; absent routes on the tree path, [] unroutes", Parameter::Segments),
+        ],
+    },
+    Command {
+        id: DRESS,
+        title: "Dress Harness",
+        summary: "Add one covering, clip or label in one undo step; give exactly one of them. A covering (sleeve, tube, tape) runs from start_um to end_um along the segment, measured from its first node; a clip (K1, ...) sits at at_um on the segment; a label (L1, ...) is on a wire or plug (`on`) or at at_um on the segment. A range or point off the segment is refused with harness.range_outside_segment. A harness-basics covering, clip or label part gives the description, the covering's inner diameter and wall, and the clip's bundle range. harness.inspect lists each segment's bundle diameter (1.155 * sqrt(sum d^2) of its routed wires) and each covering's fill in `segments`; the BOM lists coverings in metres, clips and labels in pieces. Returns the new item's `id` and `designator` in `covering`, `clip` or `label`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("segment", false, "Segment as N1-N2 or its UUID; needed for a covering, a clip and a label placed with at_um", Parameter::Item),
+            param(
+                "covering",
+                false,
+                "Covering {start_um, end_um, part?, description?, manufacturer?, mpn?, inner_d_um?, wall_um?}",
+                Parameter::Covering,
+            ),
+            param(
+                "clip",
+                false,
+                "Clip {at_um, part?, description?, manufacturer?, mpn?, designator?, bundle_min_um?, bundle_max_um?}",
+                Parameter::Clip,
+            ),
+            param(
+                "label",
+                false,
+                "Label {text, on? (wire or plug), at_um?, part?, description?, manufacturer?, mpn?, designator?}",
+                Parameter::Label,
+            ),
         ],
     },
 ];

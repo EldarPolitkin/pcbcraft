@@ -3,7 +3,8 @@
 //! one each; accessories list their count, a per-cavity multiplier counted on the plug; wires
 //! list the sum of their lengths in metres. A multicore cable lists as one `Cable, N x gauge` row
 //! of its longest member's length, and its members list no rows of their own. Cavity contacts
-//! and cavity plugs list one per cavity. Quantities print with up to three decimals and no
+//! and cavity plugs list one per cavity. Coverings list their length in metres under the segment's
+//! name; clips and labels list one each. Quantities print with up to three decimals and no
 //! trailing zeros, and designators join in natural order.
 use super::model::{Group, GroupKind, Harness, ItemPart, Plug, PlugKind, Qty, Wire, natural};
 use crate::{
@@ -51,6 +52,11 @@ fn cable_description(harness: &Harness, cable: &Group) -> String {
         size.push_str(" shielded");
     }
     joined(&["Cable", &cable.item.description, &size])
+}
+
+/// A covering, clip or label row's description: its part's or its own, else `fallback`.
+fn dress_description(item: &ItemPart, fallback: &str) -> String {
+    if item.description.is_empty() { fallback.to_owned() } else { item.description.clone() }
 }
 
 /// A wire's nominal length in whole millimetres, which are thousandths of the metre a row counts.
@@ -122,6 +128,19 @@ pub(crate) fn grid(harness: &Harness, libraries: &Catalog) -> Grid {
     }
     for wire in harness.wires.iter().filter(|wire| !in_cable.contains(&wire.id)) {
         add(wire_description(wire), "m", &wire.spec, millimetres(wire), &wire.designator);
+    }
+    for segment in &harness.segments {
+        let name = harness.segment_name(segment);
+        for covering in &segment.coverings {
+            let millimetres = (covering.end_um - covering.start_um + 500).div_euclid(1000);
+            add(dress_description(&covering.item, "Covering"), "m", &covering.item, millimetres, &name);
+        }
+    }
+    for clip in &harness.clips {
+        add(dress_description(&clip.item, "Clip"), "pcs", &clip.item, 1000, &clip.designator);
+    }
+    for label in &harness.labels {
+        add(dress_description(&label.item, "Label"), "pcs", &label.item, 1000, &label.designator);
     }
     let rows = groups
         .into_iter()

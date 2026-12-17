@@ -5,7 +5,7 @@ use crate::{live::call_editor, net_registry_tests::OpenEditor};
 use pcbcraft_engine::{
     Session,
     harness::commands::{
-        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, GROUP, IMPORT_FROMTO,
+        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT, GROUP, IMPORT_FROMTO,
         IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RENAME, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
     },
 };
@@ -387,4 +387,75 @@ fn harness_topology_share_live_and_headless_behavior() {
     assert!(refusal.contains("harness.topology_cycle"), "{refusal}");
     call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
     assert_eq!(live(&mut editor, INSPECT, json!({"harness":"Cable A"}))["lengths"][0]["nominal_um"], 1_200_000, "one segment edit is one undo step");
+}
+
+/// Live and headless MCP dress a segment with a covering, a clip and a label with the same
+/// replies, report the same bundle diameter and fill, list the same BOM rows, refuse the same
+/// range off the segment, and undo each dress in one step.
+#[test]
+fn harness_dress_share_live_and_headless_behavior() {
+    let mut setup = Session::default();
+    setup.apply("project.new", &json!({})).unwrap();
+    edit(&mut setup, CREATE, json!({"name":"Cable A"}));
+    edit(&mut setup, ADD_PLUG, json!({"harness":"Cable A","kind":"connector","cavities":8}));
+    edit(&mut setup, ADD_PLUG, json!({"harness":"Cable A","kind":"terminal"}));
+    edit(&mut setup, ADD_WIRE, json!({"harness":"Cable A","from":"X1:6","to":"T1","gauge":20}));
+    edit(&mut setup, ADD_WIRE, json!({"harness":"Cable A","from":"X1:7","to":"open","gauge":20}));
+    edit(&mut setup, ADD_NODE, json!({"harness":"Cable A","position":[0,0],"at":"X1"}));
+    edit(&mut setup, ADD_NODE, json!({"harness":"Cable A","position":[900_000,0],"at":"T1"}));
+    edit(&mut setup, ADD_SEGMENT, json!({"harness":"Cable A","from":"N1","to":"N2","length_um":900_000}));
+    for wire in ["W1", "W2"] {
+        edit(&mut setup, SET_ITEM, json!({"harness":"Cable A","item":wire,"fields":{"od_um":1_500}}));
+    }
+    edit(&mut setup, ROUTE_WIRE, json!({"harness":"Cable A","wire":"W1"}));
+    edit(&mut setup, ROUTE_WIRE, json!({"harness":"Cable A","wire":"W2","segments":["N1-N2"]}));
+    let snapshot = setup.snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    for catalog in
+        [backend.call("engine.commands", json!({})).unwrap(), call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == DRESS), "harness.dress missing");
+    }
+    let sleeve = json!({"library":"harness-basics","id":"sleeve-braid-10","revision":1});
+    let steps = [
+        (json!({"segment":"N1-N2","covering":{"part":sleeve,"start_um":0,"end_um":900_000}}), "covering", "N1-N2"),
+        (json!({"segment":"N1-N2","clip":{"at_um":450_000,"description":"Clip"}}), "clip", "K1"),
+        (json!({"label":{"text":"SIG+","on":"W1"}}), "label", "L1"),
+    ];
+    for (params, field, designator) in steps {
+        let mut params = params;
+        params["harness"] = json!("Cable A");
+        params["expected_revision"] = json!(editor.session.revision());
+        let live_reply = live(&mut editor, DRESS, params.clone());
+        let headless_reply = headless(&mut backend, DRESS, params);
+        assert_eq!(live_reply["revision"], headless_reply["revision"]);
+        assert_eq!((live_reply[field]["designator"].as_str(), headless_reply[field]["designator"].as_str()), (Some(designator), Some(designator)));
+    }
+    let inspected = live(&mut editor, INSPECT, json!({"harness":"Cable A"}));
+    let mirrored = headless(&mut backend, INSPECT, json!({"harness":"Cable A"}));
+    // Each side mints its own covering id; everything else matches.
+    let without_ids = |reply: &Value| {
+        let mut rows = reply["segments"].clone();
+        rows[0]["coverings"][0].as_object_mut().unwrap().remove("id");
+        rows
+    };
+    assert_eq!(without_ids(&inspected), without_ids(&mirrored));
+    // 1.155 * sqrt(2 * 1.5^2) mm = 2.450 mm; fill (2.45 / 10)^2 = 0.060.
+    assert_eq!(
+        (inspected["segments"][0]["bundle_um"].as_i64(), inspected["segments"][0]["coverings"][0]["fill"].as_f64()),
+        (Some(2_450), Some(0.06))
+    );
+    assert_eq!(live(&mut editor, BOM, json!({"harness":"Cable A"}))["rows"], headless(&mut backend, BOM, json!({"harness":"Cable A"}))["rows"]);
+    let off = json!({"command":DRESS,"inspect":false,"params":{"harness":"Cable A","segment":"N1-N2","clip":{"at_um":900_001},"expected_revision":editor.session.revision()}});
+    let refusal = call_editor(&mut editor, &json!({"method":"engine.execute","params":off})).unwrap_err().to_string();
+    assert!(refusal.contains("harness.range_outside_segment"), "{refusal}");
+    call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
+    let undone = live(&mut editor, INSPECT, json!({"harness":"Cable A"}));
+    assert!(
+        undone["harness"].get("labels").is_none() && undone["harness"]["clips"].as_array().map(Vec::len) == Some(1),
+        "one label is one undo step"
+    );
 }
