@@ -4234,6 +4234,9 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[21],
     harness::commands::COMMANDS[22],
     harness::commands::COMMANDS[23],
+    harness::commands::COMMANDS[24],
+    harness::commands::COMMANDS[25],
+    harness::commands::COMMANDS[26],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7846,6 +7849,9 @@ impl Session {
             | harness::commands::BOM
             | harness::commands::EXPORT
             | harness::commands::CHECK
+            | harness::commands::TRACE
+            | harness::commands::REVIEW_BOARDS
+            | harness::commands::SYNC_BOARDS
             | nets::PROMOTE
             | nets::RESOLVE_AMBIGUITY
             | PLACE_RESISTOR
@@ -9436,6 +9442,9 @@ impl Session {
                 | harness::commands::BOM
                 | harness::commands::EXPORT
                 | harness::commands::CHECK
+                | harness::commands::TRACE
+                | harness::commands::REVIEW_BOARDS
+                | harness::commands::SYNC_BOARDS
                 | board::matching_groups::CREATE
                 | board::matching_groups::UPDATE
                 | board::matching_groups::REMOVE
@@ -9638,8 +9647,15 @@ impl Session {
             | harness::commands::ADD_NODE
             | harness::commands::ADD_SEGMENT
             | harness::commands::ROUTE_WIRE
-            | harness::commands::DRESS => self.edit_harness(id, params)?,
-            harness::commands::LIST | harness::commands::INSPECT | harness::commands::BOM | harness::commands::EXPORT | harness::commands::CHECK => {
+            | harness::commands::DRESS
+            | harness::commands::SYNC_BOARDS => self.edit_harness(id, params)?,
+            harness::commands::LIST
+            | harness::commands::INSPECT
+            | harness::commands::BOM
+            | harness::commands::EXPORT
+            | harness::commands::CHECK
+            | harness::commands::TRACE
+            | harness::commands::REVIEW_BOARDS => {
                 self.harness_query(id, params)?;
             }
             part_groups::SET_GROUPS => self.set_part_instance_groups(params)?,

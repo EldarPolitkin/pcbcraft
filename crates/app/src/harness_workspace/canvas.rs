@@ -5,7 +5,8 @@
 //! twist glyph and a shield a dashed band; a plugged cavity shows a filled square. A plug mated
 //! with a board header shows a `mates J1` badge. Cavities, plugs and wires are click targets;
 //! cavities publish `harness.canvas.cavity.<plug>.<cavity>`, and a right click opens the cavity
-//! menu with `harness.canvas.plug_cavity`.
+//! menu with `harness.canvas.plug_cavity`. The Trace tool's wires draw in the selection outline
+//! and its cavities get an accent fill.
 use super::Action;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use pcbcraft_engine::harness::{
@@ -132,8 +133,9 @@ fn distance(point: Pos2, line: &[Pos2]) -> f32 {
 }
 
 /// Paint the canvas of `harness` in `area` and return the click the person made, if any.
-/// `selection` is drawn highlighted; `pending` is the first end of a wire being drawn.
-pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], pending: Option<&str>) -> Option<Action> {
+/// `selection` is drawn highlighted; `pending` is the first end of a wire being drawn; `traced`
+/// holds the wire designators and `X1:6` cavities of a trace, drawn highlighted too.
+pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], pending: Option<&str>, traced: &[String]) -> Option<Action> {
     let t = pcbcraft_chrome::Tokens::get();
     let background = ui.interact(area, ui.scope_id().with("harness_canvas"), Sense::click());
     let painter = ui.painter_at(area);
@@ -173,7 +175,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             _ => continue,
         };
         let line = curve(a, b, a_out, b_out);
-        let selected = chosen.contains(&wire.id);
+        let selected = chosen.contains(&wire.id) || traced.contains(&wire.designator);
         let width = if selected { 6.0 } else { 3.5 };
         let color = wire_color(&wire.color);
         if wire.spare {
@@ -289,7 +291,9 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             let endpoint = format!("{}:{}", plug.designator, cavity.name);
             let response = ui.interact(row, ui.scope_id().with(("harness_cavity", plug.id, index)), Sense::click());
             pcbcraft_chrome::automation::publish(ui, &response, format!("harness.canvas.cavity.{}.{}", plug.designator, cavity.name));
-            if response.hovered() || pending == Some(endpoint.as_str()) {
+            if traced.contains(&endpoint) {
+                painter.rect_filled(row.shrink(1.0), 2.0, t.accent.gamma_multiply(0.35));
+            } else if response.hovered() || pending == Some(endpoint.as_str()) {
                 painter.rect_filled(row.shrink(1.0), 2.0, t.hover);
             }
             painter.line_segment([row.left_top(), row.right_top()], Stroke::new(0.5, t.border));

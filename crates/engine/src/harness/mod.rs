@@ -9,8 +9,10 @@ pub mod geometry;
 pub mod import;
 pub mod library;
 pub mod model;
+pub(crate) mod sync;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trace;
 
 use crate::Project;
 pub use model::Harness;

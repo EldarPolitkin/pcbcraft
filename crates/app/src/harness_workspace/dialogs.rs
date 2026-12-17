@@ -1,9 +1,11 @@
 //! Harness imports from a file. The file chooser runs off the editor loop; the chosen text then
 //! runs `harness.import_wireviz` (a new harness named after the file) or `harness.import_fromto`
-//! (into the pane's harness), one undo step each, like the same commands over MCP.
-use crate::{PcbApp, ViewId};
+//! (into the pane's harness), one undo step each, like the same commands over MCP. The Board
+//! change review lists `harness.review_boards` and applies it with `harness.sync_boards`.
+use crate::{Dialog, PcbApp, ViewId};
+use pcbcraft_chrome::{controls, shell};
 use pcbcraft_engine::harness::{
-    commands::{IMPORT_FROMTO, IMPORT_WIREVIZ},
+    commands::{IMPORT_FROMTO, IMPORT_WIREVIZ, REVIEW_BOARDS, SYNC_BOARDS},
     import::wireviz,
 };
 use serde_json::json;
@@ -146,6 +148,69 @@ impl PcbApp {
         self.message = Some(message);
         if let Some(state) = self.views.view_mut(view).and_then(|view| view.harness.as_mut()) {
             (state.harness, state.selection, state.pending) = (Some(id), None, None);
+        }
+    }
+}
+
+/// The Board change review of harness pane `view`: the changes are read again each frame, so the
+/// list always matches the project.
+#[derive(Debug)]
+pub(crate) struct BoardChanges {
+    view: ViewId,
+}
+
+impl BoardChanges {
+    /// The review for harness pane `view`.
+    pub(crate) fn new(view: ViewId) -> Self {
+        Self { view }
+    }
+}
+
+impl PcbApp {
+    /// Draw the Board change review: one row per change (kind, location, detail), then Apply,
+    /// which runs `harness.sync_boards` as one undo step and closes, and Close. A refusal shows
+    /// in the status bar.
+    pub(crate) fn harness_board_changes_dialog(&mut self, ctx: &egui::Context, review: Box<BoardChanges>) {
+        let harness = self.views.view(review.view).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness);
+        let reply = harness.map(|harness| self.session.execute(REVIEW_BOARDS, &json!({"harness":harness})));
+        let (rows, error) = match reply {
+            Some(Ok(reply)) => (reply["changes"].as_array().cloned().unwrap_or_default(), None),
+            Some(Err(error)) => (Vec::new(), Some(error.to_string())),
+            None => (Vec::new(), Some("The harness pane closed.".to_owned())),
+        };
+        let (mut apply, mut close) = (false, false);
+        let closing = shell::dialog_width(ctx, "harness_board_changes", "Board change review", 560., |ui| {
+            if rows.is_empty() && error.is_none() {
+                ui.label("The mated plugs match their board headers.");
+            }
+            egui::Grid::new("harness_board_changes_rows").striped(true).show(ui, |ui| {
+                for row in &rows {
+                    let kind = match row["kind"].as_str() {
+                        Some("net_renamed") => "Net renamed",
+                        Some("pad_added") => "Pad added",
+                        Some("pad_removed") => "Pad removed",
+                        _ => "Pad removed, wired (kept)",
+                    };
+                    ui.label(kind);
+                    ui.label(row["location"].as_str().unwrap_or_default());
+                    ui.label(row["detail"].as_str().unwrap_or_default());
+                    ui.end_row();
+                }
+            });
+            if let Some(error) = &error {
+                ui.label(shell::error(error));
+            }
+            ui.horizontal(|ui| {
+                apply = controls::named_button(ui, !rows.is_empty(), "Apply", crate::dialog_target!("harness_board_changes", "apply")).clicked();
+                close = controls::named_button(ui, true, "Close", crate::dialog_target!("harness_board_changes", "close")).clicked();
+            });
+        });
+        if apply {
+            self.harness_command(review.view, SYNC_BOARDS, json!({}));
+            return;
+        }
+        if !close && !closing {
+            self.dialog = Dialog::HarnessBoardChanges(review);
         }
     }
 }

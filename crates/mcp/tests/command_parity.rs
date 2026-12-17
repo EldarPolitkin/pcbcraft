@@ -961,6 +961,8 @@ fn harness_cases(coverage: &mut Coverage) {
             ("harness.bom", Payload("rows"), json!({"harness":harness})),
             ("harness.check", Payload("findings"), json!({"harness":harness})),
             ("harness.export", Payload("file"), json!({"harness":harness,"kind":"bom","format":"tsv"})),
+            ("harness.follow_signal", Payload("hops"), json!({"harness":harness,"net":"A"})),
+            ("harness.review_boards", Payload("changes"), json!({"harness":harness})),
         ],
     );
 }
@@ -1128,6 +1130,7 @@ const EXCLUSIONS: &[(&str, &[&str])] = &[
             "harness.route_wire",
             "harness.set_cavity",
             "harness.set_item",
+            "harness.sync_boards",
         ],
     ),
     (

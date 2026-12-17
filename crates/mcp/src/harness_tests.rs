@@ -6,7 +6,8 @@ use pcbcraft_engine::{
     Session,
     harness::commands::{
         ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT, GROUP,
-        IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RENAME, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
+        IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SYNC_BOARDS,
+        TRACE,
     },
 };
 use serde_json::{Value, json};
@@ -488,4 +489,47 @@ fn harness_dress_share_live_and_headless_behavior() {
         undone["harness"].get("labels").is_none() && undone["harness"]["clips"].as_array().map(Vec::len) == Some(1),
         "one label is one undo step"
     );
+}
+
+/// Both hosts list the trace and board review commands, trace net A from J1 through W1 to J2
+/// with equal hops, review the same renamed net, sync it in one undo step and leave the
+/// revision alone on the reads.
+#[test]
+fn harness_trace_and_sync_share_live_and_headless_behavior() {
+    let mut setup = board_with_j1();
+    // X1 was made when pad 2 was net OLD; J1 calls it B now.
+    edit(&mut setup, ADD_PLUG, json!({"harness":"Cable A","kind":"connector","cavities":["1","2","3","4"],"labels":["A","OLD","GND","NC"]}));
+    edit(&mut setup, MATE, json!({"harness":"Cable A","plug":"X1","footprint":"J1","pin_map":{"1":"1","2":"2","3":"3","4":"4"}}));
+    edit(&mut setup, ADD_PLUG, json!({"harness":"Cable A","kind":"terminal"}));
+    edit(&mut setup, ADD_WIRE, json!({"harness":"Cable A","from":"X1:1","to":"T1","gauge":20}));
+    let snapshot = setup.snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    for catalog in
+        [backend.call("engine.commands", json!({})).unwrap(), call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        for command in [TRACE, REVIEW_BOARDS, SYNC_BOARDS] {
+            assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == command), "{command} missing");
+        }
+    }
+    let revision = editor.session.revision();
+    let trace = json!({"harness":"Cable A","net":"A"});
+    let hops = live(&mut editor, TRACE, trace.clone());
+    assert_eq!(hops["hops"], headless(&mut backend, TRACE, trace)["hops"]);
+    let walked: Vec<_> = hops["hops"].as_array().unwrap().iter().map(|hop| hop["designator"].clone()).collect();
+    assert_eq!(walked, [json!("A"), json!("J1:1"), json!("X1:1"), json!("W1"), json!("T1:1")]);
+    let review = json!({"harness":"Cable A"});
+    let changes = live(&mut editor, REVIEW_BOARDS, review.clone());
+    assert_eq!(changes["changes"], headless(&mut backend, REVIEW_BOARDS, review)["changes"]);
+    assert_eq!(changes["changes"][0]["detail"], "OLD->B", "{changes}");
+    assert_eq!(editor.session.revision(), revision, "trace and review publish no history entry");
+    let sync = json!({"harness":"Cable A","expected_revision":revision});
+    let live_reply = live(&mut editor, SYNC_BOARDS, sync.clone());
+    assert_eq!(live_reply["revision"], headless(&mut backend, SYNC_BOARDS, sync)["revision"]);
+    assert_eq!(live(&mut editor, REVIEW_BOARDS, json!({"harness":"Cable A"}))["changes"], json!([]));
+    call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
+    assert_eq!(editor.session.revision(), revision + 2, "undo is one more revision");
+    assert_eq!(live(&mut editor, REVIEW_BOARDS, json!({"harness":"Cable A"}))["changes"][0]["detail"], "OLD->B", "one undo restores the label");
 }

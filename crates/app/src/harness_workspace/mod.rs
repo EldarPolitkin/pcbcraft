@@ -12,7 +12,7 @@ use crate::{Dialog, PcbApp, ViewId, editor_windows};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
     ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CHECK, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, PLUG_FROM_BOARD, ROUTE_WIRE,
-    SET_CAVITY, SET_ITEM,
+    SET_CAVITY, SET_ITEM, TRACE,
 };
 use pcbcraft_engine::harness::{Harness, model::End};
 use serde_json::json;
@@ -68,6 +68,8 @@ pub(super) enum Tool {
     Clip,
     /// Click a segment to put a label with the typed text there.
     Label,
+    /// Click a cavity or a wire to trace its signal through the harness and the mated boards.
+    Trace,
 }
 
 /// The Harness workspace's ribbon tabs, in order.
@@ -110,6 +112,8 @@ pub(super) struct State {
     /// The check finding clicked, and the items the canvas zooms to for it.
     finding: Option<usize>,
     focus: Vec<Uuid>,
+    /// The hops of the last `harness.follow_signal` of the Trace tool, highlighted on the canvas.
+    trace: Vec<serde_json::Value>,
 }
 
 impl State {
@@ -128,8 +132,10 @@ impl State {
             Tool::Covering => "covering",
             Tool::Clip => "clip",
             Tool::Label => "label",
+            Tool::Trace => "trace",
         };
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus})
+        let trace: Vec<_> = self.trace.iter().map(|hop| hop["designator"].clone()).collect();
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace})
     }
 
     /// Every selected item: the selection, then the marked wires.
@@ -241,7 +247,8 @@ impl PcbApp {
     /// board (which lists the board's connectors), Connect with Splice, and Modify with Spare; Outputs
     /// holds the BOM preview; View holds the pane layout tools. Layout holds Topology with Node,
     /// Segment and Route (the selected wire on its tree path), and Dress with Covering, Clip and
-    /// Label. Analyze holds Fit, the bundle diameter table.
+    /// Label. Analyze holds Check with Run check, Trace (click a cavity or wire to highlight its
+    /// signal path) and Board changes (the review dialog), and Fit, the bundle diameter table.
     fn harness_ribbon(&mut self, ui: &mut egui::Ui) {
         let entries = self.workspace_entries();
         let search = self.command_search_shortcut();
@@ -313,7 +320,12 @@ impl PcbApp {
         for (index, mode) in [Tool::Covering, Tool::Clip, Tool::Label].into_iter().enumerate() {
             dress[index].active = state.tool == mode;
         }
-        let check = [tool(ToolIcon::Shared("table"), "Run check", "Run the harness check rules and list the findings under the canvas", can_edit)];
+        let mut check = [
+            tool(ToolIcon::Shared("table"), "Run check", "Run the harness check rules and list the findings under the canvas", can_edit),
+            tool(ToolIcon::Wire, "Trace", "Click a cavity or a wire to highlight its signal path here and on the board", can_edit),
+            tool(ToolIcon::Shared("table"), "Board changes", "Review what changed on the mated board headers and apply it", can_edit && has_board),
+        ];
+        check[1].active = state.tool == Tool::Trace;
         let mut fit = [tool(ToolIcon::Shared("table"), "Fit", "Show the bundle diameter of each segment and the fill of each covering", can_edit)];
         fit[0].active = state.fit;
         let layout = [
@@ -408,8 +420,16 @@ impl PcbApp {
         if connect_action == Some(2) {
             self.delete_harness_selection(id);
         }
-        if check_action == Some(0) {
-            self.run_harness_check(id);
+        match check_action {
+            Some(0) => self.run_harness_check(id),
+            Some(1) => {
+                if let Some(state) = self.views.active.harness.as_mut() {
+                    state.tool = if state.tool == Tool::Trace { Tool::Select } else { Tool::Trace };
+                    (state.pending, state.trace) = (None, Vec::new());
+                }
+            }
+            Some(2) => self.dialog = Dialog::HarnessBoardChanges(Box::new(dialogs::BoardChanges::new(id))),
+            _ => {}
         }
         if let Some(action) = layout_action {
             match action {
@@ -446,6 +466,26 @@ impl PcbApp {
                 if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
                     (state.check, state.finding, state.focus) = (Some(report), None, Vec::new());
                 }
+            }
+            Err(error) => self.message = Some(error.to_string()),
+        }
+    }
+
+    /// Run `harness.follow_signal` on pane `id`'s harness from `start` (`{"endpoint":..}` or
+    /// `{"wire":..}`), keep the hops for the canvas, and highlight the board footprints the trace
+    /// passes in the visible Board views. It only reads; a refusal shows in the status bar.
+    fn run_harness_trace(&mut self, id: ViewId, mut start: serde_json::Value) {
+        let Some(harness) = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness) else { return };
+        start["harness"] = json!(harness);
+        match self.session.execute(TRACE, &start) {
+            Ok(reply) => {
+                let hops = reply["hops"].as_array().cloned().unwrap_or_default();
+                let pads: Vec<String> =
+                    hops.iter().filter(|hop| hop["kind"] == "pad").filter_map(|hop| hop["id"].as_str().map(str::to_owned)).collect();
+                if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+                    state.trace = hops;
+                }
+                self.views.probe_harness_trace(&pads, &self.session);
             }
             Err(error) => self.message = Some(error.to_string()),
         }
@@ -514,6 +554,11 @@ impl PcbApp {
                 (state.selection, state.marked) = (items.iter().copied().find(selectable), Vec::new());
                 (state.finding, state.focus) = (Some(index), items);
             }
+            Action::Select(Some(item))
+                if state.tool == Tool::Trace && shown.as_ref().is_some_and(|harness| harness.wires.iter().any(|wire| wire.id == item)) =>
+            {
+                self.run_harness_trace(id, json!({"wire":item}));
+            }
             Action::Select(item) => (state.selection, state.marked) = (item, Vec::new()),
             Action::Toggle(item) if state.selection.is_none() => state.selection = Some(item),
             Action::Toggle(item) if state.selection == Some(item) => state.selection = (!state.marked.is_empty()).then(|| state.marked.remove(0)),
@@ -534,6 +579,7 @@ impl PcbApp {
                     self.harness_command(id, ADD_WIRE, json!({"from":from,"to":endpoint,"gauge":gauge,"color":color}));
                 }
             },
+            Action::Cavity(endpoint) if state.tool == Tool::Trace => self.run_harness_trace(id, json!({"endpoint":endpoint})),
             Action::Cavity(_) => {}
             Action::SetColor(wire, color) => self.harness_command(id, SET_ITEM, json!({"item":wire,"fields":{"color":color}})),
             Action::Layout(position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":position})),
@@ -611,6 +657,17 @@ impl PcbApp {
         let mut laying_out = state.tab == LAYOUT_TAB || fitting;
         let check = if state.tab == ANALYZE_TAB { state.check.clone() } else { None };
         let (finding, focus) = (state.finding, state.focus.clone());
+        // shortcut: the trace is kept until the next click, so an edit in between can leave it stale; re-run it per revision if that confuses users.
+        let traced: Vec<String> = if state.tool == Tool::Trace {
+            state
+                .trace
+                .iter()
+                .filter(|hop| matches!(hop["kind"].as_str(), Some("wire" | "cavity")))
+                .filter_map(|hop| hop["designator"].as_str().map(str::to_owned))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut finding_clicked = None;
         let mut segment_mm = state.segment_mm.clone();
         let mut label_text = state.label_text.clone();
@@ -681,7 +738,7 @@ impl PcbApp {
             let canvas_action = if laying_out {
                 layout::show(ui, harness, canvas_rect, &chosen, pending.as_deref())
             } else {
-                canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref())
+                canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref(), &traced)
             };
             let table = ui
                 .scope_builder(egui::UiBuilder::new().id_salt("harness_table").max_rect(table_rect), |ui| {
@@ -716,6 +773,7 @@ impl PcbApp {
             (state.harness, state.selection, state.pending) = (Some(harness), None, None);
             (state.check, state.finding) = (None, None);
             state.marked.clear();
+            state.trace.clear();
             state.focus.clear();
         }
         if let Some(item) = item_action.or(finding_clicked.map(Action::Finding)) {

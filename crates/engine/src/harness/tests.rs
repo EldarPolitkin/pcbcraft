@@ -6,5 +6,7 @@ mod dress;
 mod groups;
 mod import;
 mod storage;
+mod sync;
 mod topology;
+mod trace;
 mod wires;

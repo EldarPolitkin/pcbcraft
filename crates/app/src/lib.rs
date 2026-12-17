@@ -368,6 +368,8 @@ enum Dialog {
     Variants(Box<assembly_variants::Table>),
     /// The BOM table with its build, row mode and export format.
     Bom(Box<assembly_export::Table>),
+    /// The harness Board change review: what changed on the mated headers, with Apply.
+    HarnessBoardChanges(Box<harness_workspace::dialogs::BoardChanges>),
     AddLibrary(Option<String>),
     DeleteLibrary(native_sources::lifecycle::DeleteDraft),
     #[cfg(not(target_arch = "wasm32"))]
@@ -3659,6 +3661,7 @@ impl PcbApp {
             Dialog::ComponentTable(table) => self.component_table_dialog(ctx, table),
             Dialog::Variants(table) => self.variants_dialog(ctx, table),
             Dialog::Bom(table) => self.bom_dialog(ctx, table),
+            Dialog::HarnessBoardChanges(review) => self.harness_board_changes_dialog(ctx, review),
             Dialog::NativePart(edit) => self.native_part_properties_dialog(ctx, *edit),
             Dialog::AddLibrary(source) => self.add_library_dialog(ctx, source),
             Dialog::DeleteLibrary(draft) => self.delete_library_dialog(ctx, draft),

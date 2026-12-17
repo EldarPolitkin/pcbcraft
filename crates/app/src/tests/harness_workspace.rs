@@ -556,3 +556,79 @@ fn check_row_click_selects_wire() {
     assert!(!handles(&mut h, "harness.canvas.cavity.X1.").is_empty());
     assert!(handles(&mut h, "harness.canvas.cavity.T1.").is_empty());
 }
+
+/// A board with header J1 (nets A, B, GND, NC) in a Board pane, the Harness pane beside it, and
+/// harness `Cable A`; returns the Board pane.
+fn board_beside_harness() -> (Harness<'static, PcbApp>, crate::ViewId) {
+    let mut h = harness();
+    h.state_mut().run("project.new", &json!({"create_board":true}));
+    let ctx = h.ctx.clone();
+    h.state_mut().live_control = Some(crate::live_control::LiveControl::start(&ctx).unwrap());
+    h.state_mut().automation.observing = true;
+    h.run();
+    let edit = |h: &mut Harness<'_, PcbApp>, id: &str, mut params: Value| {
+        params["expected_revision"] = json!(h.state().session.revision());
+        command(h, id, params).unwrap();
+    };
+    edit(&mut h, "schematic.place_symbol", json!({"definition":"header-4","x_nm":0,"y_nm":0}));
+    let symbol = h.state().session.project().unwrap().symbols()[0].id();
+    let mapping = json!({"1":"1","2":"2","3":"3","4":"4"});
+    edit(&mut h, "pcb.place_footprint", json!({"symbol":symbol,"definition":"header-1x04-254","mapping":mapping,"x_nm":0,"y_nm":0}));
+    let pins: Vec<_> = ["A", "B", "GND", "NC"].iter().enumerate().map(|(index, name)| json!({"pin":(index + 1).to_string(),"name":name})).collect();
+    edit(&mut h, "schematic.label_pins", json!({"symbol":symbol,"pins":pins,"style":"local"}));
+    command(&mut h, "app.set_workspace", json!({"workspace":"board"})).unwrap();
+    h.run();
+    let board = h.state().views.active.id();
+    command(&mut h, "app.set_workspace", json!({"workspace":"harness","placement":"beside"})).unwrap();
+    h.run();
+    edit(&mut h, "harness.create", json!({"name":"Cable A"}));
+    h.run();
+    (h, board)
+}
+
+#[test]
+fn trace_tool_highlights_hops() {
+    let (mut h, board) = board_beside_harness();
+    harness_edit(&mut h, "harness.plug_from_board", json!({"footprint":"J1"}));
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"terminal"}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:1","to":"T1","gauge":20}));
+    h.run();
+    let revision = h.state().session.revision();
+    live_click(&mut h, "tab:Analyze");
+    live_click(&mut h, "toolbar:Check:Trace");
+    live_click(&mut h, "harness.canvas.cavity.X1.1");
+    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(shown.contains(r#""tool":"trace""#), "{shown}");
+    assert!(shown.contains(r#""trace":["X1:1","J1:1","A","W1","T1:1"]"#), "{shown}");
+    // The Board pane highlights J1 through the shared report probe.
+    let footprint = h.state().session.project().unwrap().boards().next().unwrap().footprints().next().unwrap().id.clone();
+    let highlighted = h.state().views.board_highlight_for(board, &h.state().session);
+    assert!(highlighted.contains(&footprint), "{highlighted:?}");
+    assert_eq!(h.state().session.revision(), revision, "a trace only reads");
+}
+
+#[test]
+fn board_change_dialog_lists_three_changes() {
+    let (mut h, _) = board_beside_harness();
+    // X1 was made when J1 had 3 pins and pins 2 and 3 were net OLD.
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"connector","cavities":["1","2","3"],"labels":["A","OLD","OLD"]}));
+    harness_edit(&mut h, "harness.mate", json!({"plug":"X1","footprint":"J1","pin_map":{"1":"1","2":"2","3":"3"}}));
+    h.run();
+    live_click(&mut h, "tab:Analyze");
+    live_click(&mut h, "toolbar:Check:Board changes");
+    for text in ["OLD->B", "OLD->GND", "J1:4 NC"] {
+        assert!(h.query_by_label(text).is_some(), "{text} missing");
+    }
+    assert_eq!(h.query_all_by_label("Net renamed").count(), 2);
+    assert!(h.query_by_label("Pad added").is_some());
+    let revision = h.state().session.revision();
+    live_click(&mut h, "dialog:harness_board_changes:apply");
+    assert!(handles(&mut h, "dialog:harness_board_changes:").is_empty(), "Apply closes the review");
+    let labels = |h: &mut Harness<'_, PcbApp>| -> Vec<Value> {
+        inspected(h)["plugs"][0]["cavities"].as_array().unwrap().iter().map(|cavity| cavity["label"].clone()).collect()
+    };
+    assert_eq!(labels(&mut h), [json!("A"), json!("B"), json!("GND"), json!("NC")]);
+    assert_eq!(h.state().session.revision(), revision + 1, "one sync is one revision");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(labels(&mut h), [json!("A"), json!("OLD"), json!("OLD")], "one undo restores the plug");
+}

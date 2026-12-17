@@ -2,7 +2,8 @@
 use super::{
     commands::{
         ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT, GROUP,
-        IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, PLUG_FROM_BOARD, RENAME, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
+        IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, PLUG_FROM_BOARD, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SYNC_BOARDS,
+        TRACE,
     },
     model::{
         Accessory, Cavity, Clip, Covering, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource, MAX_CAVITIES,
@@ -15,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// A refusal with its stable harness reason first, such as `harness.unknown_cavity: ...`.
-fn refuse(reason: &str, message: String) -> CommandError {
+pub(super) fn refuse(reason: &str, message: String) -> CommandError {
     CommandError::InvalidParams(format!("{reason}: {message}"))
 }
 
@@ -81,7 +82,7 @@ fn check_designator(harness: &Harness, designator: &str, except: Option<Uuid>) -
 
 /// Resolve an endpoint to a wire end of `harness`: a plug cavity such as `X1:6` (or a one-cavity
 /// plug `T1`), a splice such as `S1`, or `open` for a free end.
-fn endpoint(harness: &Harness, text: &str) -> Result<End, CommandError> {
+pub(super) fn endpoint(harness: &Harness, text: &str) -> Result<End, CommandError> {
     let (reference, cavity) = split_endpoint(text);
     if cavity.is_none() && harness.plug(reference).is_none() {
         if let Some(splice) = harness.splice(reference) {
@@ -994,7 +995,7 @@ fn new_name(project: &Project, params: &Value, renamed: Option<Uuid>) -> Result<
 impl Session {
     /// Run a harness edit (`create`, `rename`, `delete`, `add_plug`, `add_wire`, `set_item`,
     /// `delete_items`, `add_accessory`, `import_wireviz`, `import_fromto`, `plug_from_board`, `mate`,
-    /// `group`, `add_splice`, `set_cavity`, `add_node`, `add_segment`, `route_wire`, `dress`) as one undo step. An edit that changes nothing publishes nothing. The
+    /// `group`, `add_splice`, `set_cavity`, `add_node`, `add_segment`, `route_wire`, `dress`, `sync_boards`) as one undo step. An edit that changes nothing publishes nothing. The
     /// project adopts the folder layout on its first harness.
     pub(crate) fn edit_harness(&mut self, command: &str, params: &Value) -> Result<(), CommandError> {
         self.check_revision(params)?;
@@ -1026,7 +1027,7 @@ impl Session {
                 original.group_candidate()?.with_harness(harness)
             }
             ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS | ADD_ACCESSORY | IMPORT_FROMTO | PLUG_FROM_BOARD | MATE | GROUP | ADD_SPLICE
-            | SET_CAVITY | ADD_NODE | ADD_SEGMENT | ROUTE_WIRE | DRESS => {
+            | SET_CAVITY | ADD_NODE | ADD_SEGMENT | ROUTE_WIRE | DRESS | SYNC_BOARDS => {
                 let id = resolve(original, params)?;
                 let Some(harness) = original.harness(id) else { return Err(CommandError::InvalidParams("Unknown harness.".into())) };
                 let mut next = match command {
@@ -1051,6 +1052,7 @@ impl Session {
                     ADD_SEGMENT => add_segment(harness, params)?,
                     ROUTE_WIRE => route_wire(harness, params)?,
                     DRESS => dress(harness, &self.libraries, params)?,
+                    SYNC_BOARDS => super::sync::apply(original, harness),
                     IMPORT_FROMTO => {
                         let separator = if params["separator"].as_str() == Some("\t") { b'\t' } else { b',' };
                         super::import::fromto::apply(harness, params["text"].as_str().unwrap_or_default(), separator)?
@@ -1072,9 +1074,18 @@ impl Session {
 
     /// Answer `harness.list` (ID, name, revision and item counts per harness), `harness.inspect`
     /// (one harness in full), `harness.bom` (its BOM rows), `harness.export` (one output file) or
-    /// `harness.check` (the check report), with the session revision.
+    /// `harness.check` (the check report), `harness.follow_signal` (the hops of a signal) or
+    /// `harness.review_boards` (the board changes), with the session revision.
     pub(crate) fn harness_query(&self, command: &str, params: &Value) -> Result<Value, CommandError> {
         let project = self.open_project()?;
+        if matches!(command, TRACE | REVIEW_BOARDS) {
+            let harness = project.harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
+            if command == TRACE {
+                return Ok(json!({"revision":self.revision(),"hops":super::trace::run(project, harness, params)?}));
+            }
+            let changes: Vec<Value> = super::sync::diff(project, harness).iter().map(super::sync::Change::reply).collect();
+            return Ok(json!({"revision":self.revision(),"changes":changes}));
+        }
         if command == CHECK {
             let harness = project.harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
             let mut reply = super::check::reply(&super::check::run(project, harness, &self.libraries));

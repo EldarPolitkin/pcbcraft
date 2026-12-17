@@ -167,6 +167,9 @@ fn describe(dialog: &Dialog) -> Option<Description> {
         Dialog::ComponentTable(_) => ("component_table", Some("Component fields"), fixed(dialog_target!("component_table", "close"))),
         Dialog::Variants(_) => ("variants", Some("Assembly variants"), fixed(dialog_target!("variants", "close"))),
         Dialog::Bom(_) => ("bom", Some("Bill of materials"), fixed(dialog_target!("bom", "close"))),
+        Dialog::HarnessBoardChanges(_) => {
+            ("harness_board_changes", Some("Board change review"), fixed(dialog_target!("harness_board_changes", "close")))
+        }
         Dialog::AddLibrary(_) => (ADD_LIBRARY, None, None),
         Dialog::ViaZoneNet(_) => (VIA_ZONE_NET, None, None),
         Dialog::CommandSearch(_) => (COMMAND_SEARCH, Some("Search commands"), None),
@@ -421,7 +424,8 @@ mod tests {
             | Dialog::LibrarySimulationModel(_)
             | Dialog::LibraryLandPattern(_)
             | Dialog::LibraryPublish(_)
-            | Dialog::PartReference(_) => Checked::Source,
+            | Dialog::PartReference(_)
+            | Dialog::HarnessBoardChanges(_) => Checked::Source,
             #[cfg(not(target_arch = "wasm32"))]
             Dialog::DeleteLibraryItem(_) | Dialog::BrowseRenderBoard(_) | Dialog::Agent { .. } | Dialog::ModelImport(_) => Checked::Source,
         }

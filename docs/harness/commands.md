@@ -30,6 +30,9 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
 | `harness.export` | no | `harness`, `kind` (`bom`), `format` (`csv`, `tsv`, `xlsx`, `html`), `variant?` | `file` (`name`, `encoding`, `contents`) |
 | `harness.check` | no | `harness`, `variant?` | `rules`, `counts` (`error`, `warning`, `info`), `findings` |
+| `harness.follow_signal` | no | `harness`, one of `net`, `endpoint` (`X1:6`, `S1`), `wire` | `hops` (`kind`, `designator`, `id`, `parent`) |
+| `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
+| `harness.sync_boards` | yes | `harness` | `revision` |
 
 ## References
 
@@ -214,6 +217,44 @@ such as `{"5":"1"}` names the pad of each mapped cavity.
 
 In the Harness workspace, **Capture > Place > Plug from board** lists the board's connectors; a pick
 runs `harness.plug_from_board`.
+
+## Trace
+
+`harness.follow_signal` follows one signal and only reads. It starts at a board `net`, a cavity or
+splice `endpoint`, or a `wire`, and walks net -> mated pad -> cavity -> wires and splices -> far
+cavity -> its pad and net, then on to the other mated pads of that net. The walk is depth first
+and lists each stop once, so a straight path reads in order.
+
+- Each hop has `kind` (`net`, `pad`, `cavity`, `wire`, `splice`), `designator` (`A`, `J1:1`,
+  `X1:1`, `W1`, `S1`), `id` (a UUID, `footprint-N:pad` for a pad, null for a net) and `parent`
+  (the index of the hop it came from, null for the first). Both branches of a splice name the
+  splice as their parent.
+- A net that no mated pad carries gives empty `hops`, not an error.
+- Refusals: `harness.trace_start` (none or more than one start, or an open end),
+  `harness.unknown_cavity`, `harness.unknown_item`.
+
+A project has one board, so a trace crosses boards only through two headers on that board.
+In the Harness workspace, **Analyze > Check > Trace** traces the clicked cavity or wire: the canvas
+highlights its wires and cavities, and a visible Board pane highlights the footprints it passes.
+
+## Board change review
+
+`harness.review_boards` compares each mated plug with its board header as it is now, and only
+reads. Each change has a `kind`:
+
+| Kind | When | `location` | `detail` |
+| --- | --- | --- | --- |
+| `net_renamed` | a cavity label differs from its pad's net | `X1:2` | `B->B2` |
+| `pad_added` | the header has a pad the pin map lacks | `X1` | `J1:5 P5` |
+| `pad_removed` | a mapped pad is gone and no wire ends on its cavity | `X1:7` | `J1:7` |
+| `pad_removed_wired` | a mapped pad is gone and a wire ends on its cavity | `X1:7` | `J1:7` |
+
+`harness.sync_boards` applies the changes in one undo step: it relabels renamed cavities, adds a
+cavity named by the pad number for each added pad (skipped when that name is taken), and removes
+the empty cavity of each removed pad. It never deletes a wired cavity, so `harness.check` keeps
+reporting its `pin_map`. A sync with nothing to change publishes nothing. In the Harness
+workspace, **Analyze > Check > Board changes** lists the changes; **Apply** runs
+`harness.sync_boards`.
 
 ## BOM
 

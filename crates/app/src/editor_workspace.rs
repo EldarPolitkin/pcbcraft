@@ -816,6 +816,24 @@ impl EditorViews {
         self.show_report_probe(source, board, &parts, footprints, view, session, false);
     }
 
+    /// Highlight the footprints a harness trace passes in every board and schematic view, as a
+    /// DRC finding click does. `pads` are the trace's `footprint-N:pad` hop IDs. A harness pane
+    /// has no board input, so the first visible Board view is the source; with none open
+    /// nothing is highlighted.
+    pub(super) fn probe_harness_trace(&mut self, pads: &[String], session: &Session) {
+        let visible: Vec<ViewId> = self.hosts.values().flat_map(|host| host.layout.visible_views()).collect();
+        let Some((source, board)) = visible
+            .into_iter()
+            .filter(|id| self.view(*id).is_some_and(|view| view.workspace == Workspace::Board))
+            .find_map(|id| Some((id, self.view(id)?.board.target?)))
+        else {
+            return;
+        };
+        let Some(view) = session.project().and_then(|project| project.board_view(board)) else { return };
+        let (parts, footprints) = Self::resolve_drc_items(pads, view);
+        self.show_report_probe(source, board, &parts, footprints, view, session, false);
+    }
+
     /// Recognize DRC footprint and pad addresses, not track/via IDs, text or coordinates.
     fn resolve_drc_items(items: &[String], view: BoardView<'_>) -> (BTreeSet<u64>, BTreeSet<String>) {
         let owners: BTreeSet<_> = items.iter().map(|item| item.split_once(':').map_or(item.as_str(), |(owner, _)| owner)).collect();

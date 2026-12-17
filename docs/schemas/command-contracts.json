@@ -1495,6 +1495,22 @@
         "type": "object"
       }
     },
+    "harness.review_boards": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
     "harness.route_wire": {
       "params": {
         "additionalProperties": false,
@@ -1634,6 +1650,57 @@
           "harness",
           "item",
           "fields"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.sync_boards": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.follow_signal": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "endpoint": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "net": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "wire": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "harness"
         ],
         "type": "object"
       }

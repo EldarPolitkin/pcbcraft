@@ -771,6 +771,13 @@ only read.
 `findings` with `code`, `severity`, `message`, `items`, `designators` and
 `location`, sorted the same way each run. It only reads.
 
+`harness.follow_signal` follows a signal from a board `net`, a cavity or splice
+`endpoint`, or a `wire` through the harness and its mated headers, and returns
+the `hops` in walk order. `harness.review_boards` lists what changed on the
+mated headers (`net_renamed`, `pad_added`, `pad_removed`,
+`pad_removed_wired`); both only read. `harness.sync_boards` applies those
+changes in one undo step and never deletes a wired cavity.
+
 ## Desktop diagnostic logs
 
 Open **Report a bug → Local diagnostics** and set **Log file** to **INFO**

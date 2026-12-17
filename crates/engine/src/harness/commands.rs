@@ -58,6 +58,12 @@ pub const ROUTE_WIRE: &str = "harness.route_wire";
 pub const DRESS: &str = "harness.dress";
 /// Run the harness check rules and list the findings.
 pub const CHECK: &str = "harness.check";
+/// Walk a signal from a board net, a cavity or a wire through the harness to the far boards.
+pub const TRACE: &str = "harness.follow_signal";
+/// List what changed on the mated board headers since the plugs were made.
+pub const REVIEW_BOARDS: &str = "harness.review_boards";
+/// Bring the mated plugs up to date with their board headers.
+pub const SYNC_BOARDS: &str = "harness.sync_boards";
 
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 1] = ["bom"];
@@ -343,7 +349,7 @@ const MPN: Param = param("mpn", false, "Manufacturer part number, up to 200 char
 
 /// Whether `id` is a harness command that only reads.
 pub(crate) fn is_read(id: &str) -> bool {
-    matches!(id, LIST | INSPECT | BOM | EXPORT | CHECK)
+    matches!(id, LIST | INSPECT | BOM | EXPORT | CHECK | TRACE | REVIEW_BOARDS)
 }
 
 /// The optional harness variant of a read.
@@ -355,7 +361,7 @@ const VARIANT: Param = param(
 );
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 24] = [
+pub(crate) const COMMANDS: [Command; 27] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -647,5 +653,28 @@ pub(crate) const COMMANDS: [Command; 24] = [
         title: "Check Harness",
         summary: "Run the harness check rules without editing and list the findings. Errors: open_end (a wire that is not a spare ends on nothing), missing_mate (a mated plug's footprint left the board), pin_map (a mated cavity maps to a pad the footprint lacks), duplicate_id (items or nodes share a designator), net_mismatch (a wire joins mated cavities on different board nets). Warnings: contact_range (wire cross-section outside the cavity contact's range), seal_range (wire outer diameter outside the seal's range), covering_fill (fill over 1 or under 0.3), clip_size (bundle outside the clip's range), empty_cavity (an unwired, unplugged cavity on a sealed housing). Info: pair_split (a twisted pair's wires run on different segments), bend_radius (a covering's minimum bend radius is larger than a node turn leaves room for). Each finding has code, severity, message, items (UUIDs), designators and location (X1:6, W1, K1, N2-N4 or N2); findings sort by severity, location, code and message. Returns rules, counts per severity and findings.",
         params: &[HARNESS, VARIANT],
+    },
+    Command {
+        id: TRACE,
+        title: "Follow Harness Signal",
+        summary: "Walk a signal through the harness and across its mated boards without editing. Start from exactly one of net (a board net on a mated pad), endpoint (a cavity such as X2:3, or a splice) or wire. The walk goes net -> mated pad -> cavity -> wires and splices -> far cavity -> its pad and net, then on to every other mated pad of that net, depth first, each stop once. Returns hops in walk order, each {kind: net|pad|cavity|wire|splice, designator (A, J1:1, X1:1, W1, S1), id (plug, wire or splice UUID, footprint-N:pad for a pad, null for a net), parent (index of the hop it came from, null for the start)}. A net that no mated pad carries gives no hops. Refusals name harness.trace_start (no start, several, or an open end), harness.unknown_item or harness.unknown_cavity.",
+        params: &[
+            HARNESS,
+            param("net", false, "Board net name to start from, such as A", Parameter::Text),
+            param("endpoint", false, "Cavity such as X2:3, or a splice such as S1, to start from", Parameter::Endpoint),
+            param("wire", false, "Wire UUID or designator to start from", Parameter::Item),
+        ],
+    },
+    Command {
+        id: REVIEW_BOARDS,
+        title: "Review Harness Board Changes",
+        summary: "List what changed on the mated board headers since the plugs were made, without editing: pad_added (a header pad no cavity maps to; location X1, detail J1:5 <net>, net), pad_removed (a mapped pad the header lost, its cavity empty; location X1:7, detail J1:7), pad_removed_wired (the same with a wire on the cavity; sync keeps it) and net_renamed (a cavity label that differs from its pad's net; location X1:2, detail B->B2, from, to). Each change has kind, plug (UUID), location, detail, pad and cavity when mapped; changes sort by plug, kind and pad. A plug whose footprint left the board is skipped (harness.check reports missing_mate). Returns changes.",
+        params: &[HARNESS],
+    },
+    Command {
+        id: SYNC_BOARDS,
+        title: "Sync Harness With Boards",
+        summary: "Apply the harness.review_boards changes in one undo step: a renamed net relabels its cavity, an added pad gets a cavity named by its pad number (labelled by its net, mapped in the pin map; skipped when that name is taken), and a removed pad's empty cavity leaves the plug and the pin map. A wired cavity is never deleted: it stays as pad_removed_wired and harness.check keeps flagging its pin_map. A sync with nothing to change publishes nothing.",
+        params: &[EXPECTED_REVISION, HARNESS],
     },
 ];
