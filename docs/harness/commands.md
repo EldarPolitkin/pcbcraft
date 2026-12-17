@@ -93,6 +93,23 @@ bare designator (`T1`) makes a one-cavity terminal, `X1:6` a connector with the 
 names. A repeated wire designator is refused with `harness.duplicate_designator` and its line.
 Excel files are not read: save the sheet as CSV or TSV.
 
+## Board headers
+
+`harness.plug_from_board` adds a connector copied from a board footprint, named by its reference
+(`J1`) or placement ID (`footprint-3`). It gets one cavity per pad, named by the pad number and
+labelled by the pad net, and is mated with the footprint pad to pad. `harness.mate` mates an
+existing plug. Without a `pin_map`, cavity n meets pad n and the counts must match; a `pin_map`
+such as `{"5":"1"}` names the pad of each mapped cavity.
+
+- The mate keeps the placement ID, so a reference rename on the board shows in `harness.inspect`
+  with no harness edit.
+- `harness.inspect` gives a wire with no net of its own the net of the mated pad it ends on.
+- Refusals: `harness.no_board`, `harness.unknown_footprint`, `harness.pin_map_mismatch`,
+  `harness.unknown_cavity`, `harness.unknown_pad`.
+
+In the Harness workspace, **Capture > Place > Plug from board** lists the board's connectors; a pick
+runs `harness.plug_from_board`.
+
 ## BOM
 
 `harness.bom` lists the harness BOM and `harness.export` with `kind: "bom"` returns it as a `csv`,

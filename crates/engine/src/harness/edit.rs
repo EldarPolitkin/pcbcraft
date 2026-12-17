@@ -1,16 +1,17 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
     commands::{
-        ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, RENAME, SET_ITEM,
+        ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, PLUG_FROM_BOARD,
+        RENAME, SET_ITEM,
     },
     model::{
-        Accessory, Cavity, End, Gauge, Harness, ItemPart, MAX_CAVITIES, MAX_HARNESSES, MAX_ITEMS, Plug, PlugKind, Qty, Wire, next_designator,
+        Accessory, Cavity, End, Gauge, Harness, ItemPart, MAX_CAVITIES, MAX_HARNESSES, MAX_ITEMS, Mate, Plug, PlugKind, Qty, Wire, next_designator,
         split_endpoint, valid_designator,
     },
 };
 use crate::{CommandError, Project, Session, library::sources::Catalog, netlist::DefinitionRef};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// A refusal with its stable harness reason first, such as `harness.unknown_cavity: ...`.
@@ -310,6 +311,125 @@ fn delete_items(harness: &Harness, params: &Value) -> Result<Harness, CommandErr
     Ok(next)
 }
 
+/// One board footprint as a harness sees it: its board, placement ID, reference, and each pad
+/// number with its net (empty for none), in pad order.
+pub(crate) struct Header {
+    pub(crate) board: crate::board::view::BoardTarget,
+    pub(crate) id: String,
+    pub(crate) reference: String,
+    pub(crate) pads: Vec<(String, String)>,
+}
+
+impl Header {
+    /// Read a resolved footprint: each named pad once, in pad order.
+    pub(crate) fn of(view: crate::board::view::FootprintView<'_>) -> Self {
+        let mut pads: Vec<(String, String)> = Vec::new();
+        for pad in view.pads {
+            if !pad.number.is_empty() && !pads.iter().any(|(number, _)| *number == pad.number) {
+                pads.push((pad.number, pad.net.unwrap_or_default()));
+            }
+        }
+        Self { board: view.board, id: view.id, reference: view.reference.into_owned(), pads }
+    }
+}
+
+/// Find the board footprint `reference` names: its placement ID `footprint-N`, or its reference
+/// without regard to case. Refuses with `harness.no_board` or `harness.unknown_footprint`.
+pub(crate) fn header(project: &Project, reference: &str) -> Result<Header, CommandError> {
+    let board = project.boards().next().ok_or_else(|| refuse("harness.no_board", "This project has no board; create a board first.".into()))?;
+    board
+        .footprint(reference)
+        .or_else(|| board.footprints().find(|footprint| footprint.reference.eq_ignore_ascii_case(reference)))
+        .map(Header::of)
+        .filter(|header| !header.pads.is_empty())
+        .ok_or_else(|| refuse("harness.unknown_footprint", format!("The board has no footprint {reference} with pads.")))
+}
+
+/// The harness after `harness.plug_from_board`: a connector with one cavity per pad, labelled
+/// by the pad nets and mated pad to pad.
+fn plug_from_board(harness: &Harness, project: &Project, params: &Value) -> Result<Harness, CommandError> {
+    let header = header(project, params["footprint"].as_str().unwrap_or_default())?;
+    if header.pads.len() > MAX_CAVITIES || header.pads.iter().any(|(number, _)| !valid_designator(number)) {
+        return Err(refuse("harness.invalid_cavities", format!("{} has pads a plug cannot name as cavities.", header.reference)));
+    }
+    let (names, labels): (Vec<_>, Vec<_>) = header.pads.iter().cloned().unzip();
+    let mut plug = new_plug(harness, &json!({"kind":"connector","cavities":names,"labels":labels,"designator":params["designator"]}))?;
+    let pin_map = names.iter().map(|name| (name.clone(), name.clone())).collect();
+    plug.mates = Some(Mate { board: header.board, footprint: header.id, reference: header.reference, pin_map });
+    let mut next = harness.clone();
+    next.plugs.push(plug);
+    Ok(next)
+}
+
+/// The harness after `harness.mate`. Without a pin map, cavity n meets pad n and the counts must match.
+fn mate(harness: &Harness, project: &Project, params: &Value) -> Result<Harness, CommandError> {
+    let reference = params["plug"].as_str().unwrap_or_default();
+    let plug = harness.plug(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No plug {reference} in this harness.")))?;
+    let header = header(project, params["footprint"].as_str().unwrap_or_default())?;
+    let pin_map: BTreeMap<String, String> = match params["pin_map"].as_object() {
+        Some(map) => {
+            let mut pin_map = BTreeMap::new();
+            for (cavity, pad) in map {
+                let found = plug
+                    .cavity(Some(cavity))
+                    .ok_or_else(|| refuse("harness.unknown_cavity", format!("Plug {} has no cavity {cavity}.", plug.designator)))?;
+                let pad = pad.as_str().unwrap_or_default();
+                if !header.pads.iter().any(|(number, _)| number == pad) {
+                    return Err(refuse("harness.unknown_pad", format!("{} has no pad {pad}.", header.reference)));
+                }
+                pin_map.insert(found.name.clone(), pad.to_owned());
+            }
+            pin_map
+        }
+        None if plug.cavities.len() == header.pads.len() => {
+            plug.cavities.iter().zip(&header.pads).map(|(cavity, (pad, _))| (cavity.name.clone(), pad.clone())).collect()
+        }
+        None => {
+            return Err(refuse(
+                "harness.pin_map_mismatch",
+                format!(
+                    "{} has {} cavities and {} has {} pads; give a pin_map.",
+                    plug.designator,
+                    plug.cavities.len(),
+                    header.reference,
+                    header.pads.len()
+                ),
+            ));
+        }
+    };
+    let mut next = harness.clone();
+    if let Some(slot) = next.plugs.iter_mut().find(|item| item.id == plug.id) {
+        slot.mates = Some(Mate { board: header.board, footprint: header.id, reference: header.reference, pin_map });
+    }
+    Ok(next)
+}
+
+/// `harness` as reads show it: each mate's reference read from the board by placement ID, and
+/// each wire with no net of its own given the net of a mated pad it ends on. A mate whose
+/// footprint left the board keeps its stored reference.
+pub(crate) fn refreshed(project: &Project, harness: &Harness) -> Harness {
+    let mut next = harness.clone();
+    let mut nets: BTreeMap<(uuid::Uuid, String), String> = BTreeMap::new();
+    for plug in &mut next.plugs {
+        let Some(mate) = plug.mates.as_mut() else { continue };
+        let Some(view) = project.board_view(mate.board).and_then(|board| board.footprint(&mate.footprint)) else { continue };
+        let header = Header::of(view);
+        mate.reference = header.reference;
+        for (cavity, pad) in &mate.pin_map {
+            if let Some((_, net)) = header.pads.iter().find(|(number, net)| number == pad && !net.is_empty()) {
+                nets.insert((plug.id, cavity.clone()), net.clone());
+            }
+        }
+    }
+    for wire in next.wires.iter_mut().filter(|wire| wire.net.is_none()) {
+        wire.net = [&wire.from, &wire.to].into_iter().find_map(|end| match end {
+            End::Cavity { plug, cavity } => nets.get(&(*plug, cavity.clone())).cloned(),
+            _ => None,
+        });
+    }
+    next
+}
+
 /// Find the harness a `harness` parameter names: its UUID, or its name without regard to case.
 fn resolve(project: &Project, params: &Value) -> Result<Uuid, CommandError> {
     let reference = params["harness"].as_str().ok_or_else(|| CommandError::InvalidParams("`harness` must be a harness UUID or name.".into()))?;
@@ -339,7 +459,7 @@ fn new_name(project: &Project, params: &Value, renamed: Option<Uuid>) -> Result<
 
 impl Session {
     /// Run a harness edit (`create`, `rename`, `delete`, `add_plug`, `add_wire`, `set_item`,
-    /// `delete_items`, `add_accessory`, `import_wireviz`, `import_fromto`) as one undo step. An edit that changes nothing publishes nothing. The
+    /// `delete_items`, `add_accessory`, `import_wireviz`, `import_fromto`, `plug_from_board`, `mate`) as one undo step. An edit that changes nothing publishes nothing. The
     /// project adopts the folder layout on its first harness.
     pub(crate) fn edit_harness(&mut self, command: &str, params: &Value) -> Result<(), CommandError> {
         self.check_revision(params)?;
@@ -370,7 +490,7 @@ impl Session {
                 let (harness, _) = super::import::wireviz::parse(params["yaml"].as_str().unwrap_or_default(), &name)?;
                 original.group_candidate()?.with_harness(harness)
             }
-            ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS | ADD_ACCESSORY | IMPORT_FROMTO => {
+            ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS | ADD_ACCESSORY | IMPORT_FROMTO | PLUG_FROM_BOARD | MATE => {
                 let id = resolve(original, params)?;
                 let Some(harness) = original.harness(id) else { return Err(CommandError::InvalidParams("Unknown harness.".into())) };
                 let mut next = match command {
@@ -386,6 +506,8 @@ impl Session {
                     }
                     SET_ITEM => set_item(harness, &self.libraries, params)?,
                     ADD_ACCESSORY => add_accessory(harness, params)?,
+                    PLUG_FROM_BOARD => plug_from_board(harness, original, params)?,
+                    MATE => mate(harness, original, params)?,
                     IMPORT_FROMTO => {
                         let separator = if params["separator"].as_str() == Some("\t") { b'\t' } else { b',' };
                         super::import::fromto::apply(harness, params["text"].as_str().unwrap_or_default(), separator)?
@@ -420,7 +542,8 @@ impl Session {
         }
         if command == INSPECT {
             let id = resolve(project, params)?;
-            return Ok(json!({"revision":self.revision(),"harness":project.harness(id)}));
+            let harness = project.inspected_harness(id);
+            return Ok(json!({"revision":self.revision(),"harness":harness}));
         }
         let harnesses: Vec<_> = project
             .harnesses()

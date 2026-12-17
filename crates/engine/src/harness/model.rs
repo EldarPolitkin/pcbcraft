@@ -134,7 +134,9 @@ pub enum Qty {
 #[serde(deny_unknown_fields)]
 pub struct Mate {
     pub board: crate::board::view::BoardTarget,
-    pub footprint: Uuid,
+    /// The board placement ID `footprint-N`, which survives a reference rename.
+    pub footprint: String,
+    /// The footprint's reference when the mate was last written; reads report the current one.
     pub reference: String,
     #[serde(default)]
     pub pin_map: BTreeMap<String, String>,

@@ -36,6 +36,11 @@ pub const BOM: &str = "harness.bom";
 /// Export one harness output file, such as the BOM.
 pub const EXPORT: &str = "harness.export";
 
+/// Add a connector copied from a board header: one cavity per pad, labelled by the pad's net.
+pub const PLUG_FROM_BOARD: &str = "harness.plug_from_board";
+/// Mate a plug with a board header, with a cavity-to-pad map.
+pub const MATE: &str = "harness.mate";
+
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 1] = ["bom"];
 
@@ -80,6 +85,10 @@ pub(crate) enum Parameter {
     ExportKind,
     /// A harness variant name, or null for the full harness.
     Variant,
+    /// A board footprint: its reference such as `J1`, or its placement ID `footprint-N`.
+    Footprint,
+    /// A map from plug cavity to board pad, such as `{"5":"1"}`.
+    PinMap,
 }
 
 /// Whether `value` is a native part reference with a library, an ID and a revision.
@@ -125,6 +134,8 @@ impl Parameter {
             ]}),
             Self::ExportKind => json!({"type":"string","enum":EXPORT_KINDS}),
             Self::Variant => json!({"type":["string","null"],"maxLength":MAX_TEXT}),
+            Self::Footprint => reference,
+            Self::PinMap => json!({"type":"object","minProperties":1,"maxProperties":MAX_CAVITIES,"additionalProperties":reference}),
         }
     }
 
@@ -153,6 +164,8 @@ impl Parameter {
             Self::Qty => super::edit::qty(value).is_some(),
             Self::ExportKind => value.as_str().is_some_and(|kind| EXPORT_KINDS.contains(&kind)),
             Self::Variant => value.is_null() || value.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT),
+            Self::Footprint => reference(value),
+            Self::PinMap => value.as_object().is_some_and(|map| (1..=MAX_CAVITIES).contains(&map.len()) && map.values().all(reference)),
         };
         if fits {
             return Ok(());
@@ -174,6 +187,8 @@ impl Parameter {
             Self::Qty => "must be a count 1-1000000, or populated, cavities or empty",
             Self::ExportKind => "must be bom",
             Self::Variant => "must be a variant name of up to 200 characters, or null",
+            Self::Footprint => "must be a board footprint reference such as J1, or its placement ID footprint-N",
+            Self::PinMap => "must map 1-256 plug cavities to board pad numbers, such as {\"5\":\"1\"}",
         })
     }
 }
@@ -205,7 +220,7 @@ const VARIANT: Param = param(
 );
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 14] = [
+pub(crate) const COMMANDS: [Command; 16] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -230,7 +245,12 @@ pub(crate) const COMMANDS: [Command; 14] = [
         summary: "List the project's harnesses with their ID, name, revision and item counts. Edits nothing.",
         params: &[],
     },
-    Command { id: INSPECT, title: "Inspect Harness", summary: "Read one harness in full, as stored. Edits nothing.", params: &[HARNESS] },
+    Command {
+        id: INSPECT,
+        title: "Inspect Harness",
+        summary: "Read one harness in full, as stored, except that each board mate reports the footprint's current reference and a wire with no net of its own reports the net of the mated pad it ends on. Edits nothing.",
+        params: &[HARNESS],
+    },
     Command {
         id: ADD_PLUG,
         title: "Add Harness Plug",
@@ -323,6 +343,29 @@ pub(crate) const COMMANDS: [Command; 14] = [
         title: "List Harness BOM",
         summary: "List the harness BOM, WireViz compatible, without editing. Columns: Id, Description, Qty, Unit, Designators, Manufacturer, MPN. Equal items group into one row, ordered by description, unit, manufacturer and MPN: plugs (Connector, <type>, <n> pins; a terminal has no pin count) count one each, accessories count their quantity or one per populated, any or empty cavity, and wires (Wire, <gauge>, <color>) sum their lengths in m. Quantities have up to three decimals and no trailing zeros; designators join in natural order.",
         params: &[HARNESS, VARIANT],
+    },
+    Command {
+        id: PLUG_FROM_BOARD,
+        title: "Add Harness Plug From Board",
+        summary: "Add a connector copied from a board footprint, such as header J1, in one undo step: one cavity per pad, named by the pad number and labelled by the pad's net, mated with the footprint pad to pad. The mate keeps the placement ID, so a later reference rename shows in harness.inspect with no harness edit. Refusals name harness.no_board or harness.unknown_footprint. Returns the new plug's `id` and `designator` in `plug`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("footprint", true, "Board footprint reference such as J1, or its placement ID footprint-N", Parameter::Footprint),
+            param("designator", false, "Designator; default the next free X<n>", Parameter::Text),
+        ],
+    },
+    Command {
+        id: MATE,
+        title: "Mate Harness Plug",
+        summary: "Mate a plug with a board footprint in one undo step. Without a pin map the plug needs one cavity per pad, matched in order; else the refusal is harness.pin_map_mismatch. A pin map names the pad each mapped cavity meets; refusals name harness.unknown_cavity or harness.unknown_pad. harness.inspect then reports the footprint's current reference, and a wire with no net of its own takes the net of the mated pad it ends on.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("plug", true, "Plug UUID or designator", Parameter::Item),
+            param("footprint", true, "Board footprint reference such as J1, or its placement ID footprint-N", Parameter::Footprint),
+            param("pin_map", false, "Cavity to pad map such as {\"5\":\"1\"}; default cavity n meets pad n in order", Parameter::PinMap),
+        ],
     },
     Command {
         id: EXPORT,

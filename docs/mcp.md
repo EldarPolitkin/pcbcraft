@@ -739,6 +739,12 @@ its UUID in `harness` and the keys it did not keep in `warnings`.
 harness. `harness.add_accessory` adds a contact, seal or other item to a plug.
 Each is one undo step; an import error starts with its reason and line.
 
+`harness.plug_from_board` adds a connector copied from a board footprint (`J1`):
+one cavity per pad, labelled by the pad net, mated pad to pad and returned in
+`plug`. `harness.mate` mates an existing plug, with an optional `pin_map`.
+Each is one undo step. `harness.inspect` reports a mate's current footprint
+reference and derives the net of an unnamed wire from its mated pad.
+
 `harness.bom` lists a harness BOM in WireViz columns and `harness.export`
 (`kind: "bom"`, `format`: csv, tsv, xlsx or html) returns it as a file. Both
 only read.

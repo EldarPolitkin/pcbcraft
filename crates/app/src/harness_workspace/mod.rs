@@ -1,5 +1,6 @@
 //! The Harness workspace: a project-scoped service pane for wire harnesses. Every action runs an
 //! engine `harness.*` command, so the GUI and MCP share one revision check and one undo history.
+mod board_pick;
 mod bom;
 mod canvas;
 pub(crate) mod dialogs;
@@ -7,7 +8,7 @@ mod tables;
 
 use crate::{Dialog, PcbApp, ViewId, editor_windows};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
-use pcbcraft_engine::harness::commands::{ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE_ITEMS, EXPORT, SET_ITEM};
+use pcbcraft_engine::harness::commands::{ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE_ITEMS, EXPORT, PLUG_FROM_BOARD, SET_ITEM};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -59,6 +60,8 @@ pub(super) struct State {
     bom: bool,
     /// The chosen BOM export format; empty is [`DEFAULT_BOM_FORMAT`].
     bom_format: &'static str,
+    /// Whether the pane lists the board's connectors for Plug from board.
+    board_pick: bool,
 }
 
 impl State {
@@ -73,7 +76,7 @@ impl State {
             Tool::Select => "select",
             Tool::Wire => "wire",
         };
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "bom": self.bom, "bom_format": self.format()})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick})
     }
 
     /// The chosen BOM export format.
@@ -175,7 +178,8 @@ impl PcbApp {
         area
     }
 
-    /// The Harness ribbon: Capture holds New harness and the WireViz and from-to imports; Outputs
+    /// The Harness ribbon: Capture holds New harness, the WireViz and from-to imports, and Place
+    /// with Plug, Terminal and Plug from board (which lists the board's connectors); Outputs
     /// holds the BOM preview; View holds the pane layout tools. Layout and Analyze have no tools yet.
     fn harness_ribbon(&mut self, ui: &mut egui::Ui) {
         let entries = self.workspace_entries();
@@ -184,6 +188,7 @@ impl PcbApp {
         let docked = self.views.host == self.views.main;
         let can_create = self.session.project().is_some() && self.session.available(CREATE);
         let can_edit = can_create && self.views.active.harness.as_ref().is_some_and(|state| state.harness.is_some());
+        let has_board = self.session.project().is_some_and(|project| project.board_target().is_some());
         let Some(state) = self.views.active.harness.as_mut() else { return };
         let mut tab = state.tab;
         let capture = [
@@ -201,10 +206,12 @@ impl PcbApp {
                 can_edit && self.harness_import.is_none(),
             ),
         ];
-        let place = [
+        let mut place = [
             tool(ToolIcon::Symbol, "Plug", "Add a 4-cavity connector to the harness", can_edit),
             tool(ToolIcon::Pin, "Terminal", "Add a one-cavity terminal to the harness", can_edit),
+            tool(ToolIcon::Shared("import"), "Plug from board", "Add a plug copied from a board connector, mated with it", can_edit && has_board),
         ];
+        place[2].active = state.board_pick;
         let mut connect = [
             tool(ToolIcon::Select, "Select", "Select plugs and wires", can_edit),
             tool(ToolIcon::Wire, "Wire", "Click a cavity, then another, to add a wire", can_edit),
@@ -242,6 +249,9 @@ impl PcbApp {
             },
         );
         state.tab = tab;
+        if place_action == Some(2) {
+            state.board_pick = !state.board_pick;
+        }
         if data_action == Some(0) {
             state.bom = !state.bom;
         }
@@ -356,8 +366,10 @@ impl PcbApp {
             state.pending = None;
         }
         let (selected, selection, pending, mut draft) = (state.harness, state.selection, state.pending.clone(), state.draft.take());
-        let (show_bom, format) = (state.bom, state.format());
-        let shown = selected.and_then(|harness| self.session.project()?.harness(harness).cloned());
+        let (show_bom, format, board_pick) = (state.bom, state.format(), state.board_pick);
+        let shown = selected.and_then(|harness| self.session.project()?.inspected_harness(harness));
+        let connectors = if board_pick { self.session.project().map(board_pick::connectors).unwrap_or_default() } else { Vec::new() };
+        let mut picked = None;
         // shortcut: the read-only harness.bom runs on every painted frame; cache it by revision if large harnesses make it slow.
         let bom = (show_bom && shown.is_some()).then(|| self.session.execute(BOM, &json!({"harness": selected})).map_err(|error| error.to_string()));
         let mut bom_request = None;
@@ -386,6 +398,9 @@ impl PcbApp {
                 }
             });
             let Some(harness) = &shown else { return };
+            if board_pick && bom.is_none() {
+                picked = board_pick::show(ui, &connectors);
+            }
             if let Some(bom) = &bom {
                 bom_request = bom::show(ui, bom, format);
                 return;
@@ -422,6 +437,12 @@ impl PcbApp {
         }
         if let Some(item) = item_action {
             self.harness_action(id, item);
+        }
+        if let Some(reference) = picked {
+            if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+                state.board_pick = false;
+            }
+            self.harness_command(id, PLUG_FROM_BOARD, json!({"footprint":reference}));
         }
         match bom_request {
             Some(bom::Request::Format(format)) => {

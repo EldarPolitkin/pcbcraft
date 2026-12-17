@@ -26,6 +26,12 @@ impl Project {
         self.harnesses.get(&id).map(Arc::as_ref)
     }
 
+    /// The harness `id` as `harness.inspect` shows it: board mates report the footprint's current
+    /// reference and a wire with no net of its own takes the net of the mated pad it ends on.
+    pub fn inspected_harness(&self, id: Uuid) -> Option<Harness> {
+        self.harness(id).map(|harness| edit::refreshed(self, harness))
+    }
+
     /// The project with `harness` added or replaced. Other harnesses stay shared with this snapshot.
     pub(crate) fn with_harness(&self, harness: Harness) -> Project {
         let mut next = self.clone();

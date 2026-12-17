@@ -1116,6 +1116,8 @@ const EXCLUSIONS: &[(&str, &[&str])] = &[
             "harness.delete_items",
             "harness.import_fromto",
             "harness.import_wireviz",
+            "harness.mate",
+            "harness.plug_from_board",
             "harness.rename",
             "harness.set_item",
         ],

@@ -5,7 +5,8 @@ use crate::{live::call_editor, net_registry_tests::OpenEditor};
 use pcbcraft_engine::{
     Session,
     harness::commands::{
-        ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, RENAME, SET_ITEM,
+        ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE,
+        PLUG_FROM_BOARD, RENAME, SET_ITEM,
     },
 };
 use serde_json::{Value, json};
@@ -207,4 +208,66 @@ fn harness_bom_share_live_and_headless_behavior() {
         }
     }
     assert_eq!(editor.session.revision(), revision, "reads publish no history entry");
+}
+
+/// Apply one edit to `setup` at its current revision.
+fn edit(setup: &mut Session, command: &str, mut params: Value) {
+    params["expected_revision"] = json!(setup.revision());
+    setup.apply(command, &params).unwrap();
+}
+
+/// A board project with header J1 (nets A, B, GND, NC on pads 1-4) and harness `Cable A`.
+fn board_with_j1() -> Session {
+    let mut setup = Session::default();
+    setup.apply("project.new", &json!({"create_board":true})).unwrap();
+    edit(&mut setup, pcbcraft_engine::PLACE_SYMBOL, json!({"definition":"header-4","x_nm":0,"y_nm":0}));
+    let symbol = setup.project().unwrap().symbols()[0].id();
+    let mapping = json!({"1":"1","2":"2","3":"3","4":"4"});
+    edit(&mut setup, pcbcraft_engine::PLACE_FOOTPRINT, json!({"symbol":symbol,"definition":"header-1x04-254","mapping":mapping,"x_nm":0,"y_nm":0}));
+    let pins: Vec<_> = ["A", "B", "GND", "NC"].iter().enumerate().map(|(index, name)| json!({"pin":(index + 1).to_string(),"name":name})).collect();
+    edit(&mut setup, pcbcraft_engine::schematic::label_pins::LABEL_PINS, json!({"symbol":symbol,"pins":pins,"style":"local"}));
+    edit(&mut setup, CREATE, json!({"name":"Cable A"}));
+    setup
+}
+
+/// Both hosts list the board commands, make X1 from J1 with the same reply and labels, mate an
+/// 8-cavity X2 with a pin map, refuse the same mismatch, and undo each edit in one step.
+#[test]
+fn harness_plug_from_board_share_live_and_headless_behavior() {
+    let snapshot = board_with_j1().snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    for catalog in
+        [backend.call("engine.commands", json!({})).unwrap(), call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        for command in [PLUG_FROM_BOARD, MATE] {
+            assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == command), "{command} missing");
+        }
+    }
+    let steps = [
+        (PLUG_FROM_BOARD, json!({"harness":"Cable A","footprint":"J1"})),
+        (ADD_PLUG, json!({"harness":"Cable A","kind":"connector","cavities":8})),
+        (MATE, json!({"harness":"Cable A","plug":"X2","footprint":"J1","pin_map":{"5":"1","6":"2","7":"3","8":"4"}})),
+    ];
+    for (command, params) in steps {
+        let mut params = params;
+        params["expected_revision"] = json!(editor.session.revision());
+        let live_reply = live(&mut editor, command, params.clone());
+        let headless_reply = headless(&mut backend, command, params);
+        assert_eq!(live_reply["revision"], headless_reply["revision"], "{command}");
+        assert_eq!(live_reply["plug"]["designator"], headless_reply["plug"]["designator"], "{command}");
+    }
+    let inspected = live(&mut editor, INSPECT, json!({"harness":"Cable A"}));
+    assert_eq!(match_items(inspected.clone()), match_items(headless(&mut backend, INSPECT, json!({"harness":"Cable A"}))));
+    let x1 = &inspected["harness"]["plugs"][0];
+    let labels: Vec<_> = x1["cavities"].as_array().unwrap().iter().map(|cavity| cavity["label"].clone()).collect();
+    assert_eq!(labels, [json!("A"), json!("B"), json!("GND"), json!("NC")]);
+    assert_eq!(x1["mates"]["reference"], "J1");
+    let mismatch = json!({"command":MATE,"inspect":false,"params":{"harness":"Cable A","plug":"X2","footprint":"J1","expected_revision":editor.session.revision()}});
+    let refusal = call_editor(&mut editor, &json!({"method":"engine.execute","params":mismatch})).unwrap_err().to_string();
+    assert!(refusal.contains("harness.pin_map_mismatch"), "{refusal}");
+    call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
+    assert!(live(&mut editor, INSPECT, json!({"harness":"Cable A"}))["harness"]["plugs"][1].get("mates").is_none(), "one mate is one undo step");
 }

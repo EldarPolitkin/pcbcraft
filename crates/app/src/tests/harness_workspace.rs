@@ -251,3 +251,45 @@ fn bom_preview_lists_seven_rows_for_lookalike() {
     assert_eq!(name, "Lead-bom.tsv");
     assert_eq!(bytes, include_bytes!("../../../engine/tests/fixtures/harness/ant-lookalike.bom.tsv"));
 }
+
+#[test]
+fn plug_from_board_list_shows_j1() {
+    let mut h = harness();
+    h.state_mut().run("project.new", &json!({"create_board":true}));
+    let ctx = h.ctx.clone();
+    h.state_mut().live_control = Some(crate::live_control::LiveControl::start(&ctx).unwrap());
+    h.state_mut().automation.observing = true;
+    h.run();
+    let edit = |h: &mut Harness<'_, PcbApp>, id: &str, mut params: Value| {
+        params["expected_revision"] = json!(h.state().session.revision());
+        command(h, id, params).unwrap();
+    };
+    edit(&mut h, "schematic.place_symbol", json!({"definition":"header-4","x_nm":0,"y_nm":0}));
+    edit(&mut h, "schematic.place_symbol", json!({"definition":"resistor","x_nm":20_000_000,"y_nm":0}));
+    let symbols: Vec<_> = h.state().session.project().unwrap().symbols().iter().map(|symbol| symbol.id()).collect();
+    edit(
+        &mut h,
+        "pcb.place_footprint",
+        json!({"symbol":symbols[0],"definition":"header-1x04-254","mapping":{"1":"1","2":"2","3":"3","4":"4"},"x_nm":0,"y_nm":0}),
+    );
+    edit(
+        &mut h,
+        "pcb.place_footprint",
+        json!({"symbol":symbols[1],"definition":"header-1x02-254","mapping":{"1":"1","2":"2"},"x_nm":20_000_000,"y_nm":0}),
+    );
+    let pins: Vec<_> = ["A", "B", "GND", "NC"].iter().enumerate().map(|(index, name)| json!({"pin":(index + 1).to_string(),"name":name})).collect();
+    edit(&mut h, "schematic.label_pins", json!({"symbol":symbols[0],"pins":pins,"style":"local"}));
+    enter(&mut h);
+    edit(&mut h, "harness.create", json!({"name":"Cable A"}));
+    h.run();
+    live_click(&mut h, "toolbar:Place:Plug from board");
+    // J1 is a connector; R1 has a header footprint but is not one.
+    assert_eq!(handles(&mut h, "harness.board_pick."), ["harness.board_pick.J1"]);
+    live_click(&mut h, "harness.board_pick.J1");
+    let plug = command(&mut h, "harness.inspect", json!({"harness":"Cable A"})).unwrap()["harness"]["plugs"][0].clone();
+    assert_eq!((plug["designator"].as_str(), plug["mates"]["reference"].as_str()), (Some("X1"), Some("J1")));
+    assert_eq!(plug["cavities"][2]["label"], "GND");
+    assert!(handles(&mut h, "harness.board_pick.").is_empty(), "a pick closes the list");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(command(&mut h, "harness.inspect", json!({"harness":"Cable A"})).unwrap()["harness"].get("plugs").is_none());
+}

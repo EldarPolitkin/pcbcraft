@@ -4224,6 +4224,8 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[11],
     harness::commands::COMMANDS[12],
     harness::commands::COMMANDS[13],
+    harness::commands::COMMANDS[14],
+    harness::commands::COMMANDS[15],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7824,6 +7826,8 @@ impl Session {
             | harness::commands::ADD_ACCESSORY
             | harness::commands::IMPORT_WIREVIZ
             | harness::commands::IMPORT_FROMTO
+            | harness::commands::PLUG_FROM_BOARD
+            | harness::commands::MATE
             | harness::commands::BOM
             | harness::commands::EXPORT
             | nets::PROMOTE
@@ -8618,7 +8622,7 @@ impl Session {
             }
             return Ok(result);
         }
-        if matches!(id, harness::commands::ADD_PLUG | harness::commands::ADD_WIRE) {
+        if matches!(id, harness::commands::ADD_PLUG | harness::commands::ADD_WIRE | harness::commands::PLUG_FROM_BOARD) {
             let before = self.harness_item_ids();
             self.apply(id, params)?;
             let mut result = self.inspect();
@@ -8750,7 +8754,7 @@ impl Session {
             let revision = self.apply(id, params)?;
             return Ok(json!({"revision":revision,"harness":self.created_harness(&before),"warnings":harness::import::wireviz::warnings(params)}));
         }
-        if matches!(id, harness::commands::ADD_PLUG | harness::commands::ADD_WIRE) {
+        if matches!(id, harness::commands::ADD_PLUG | harness::commands::ADD_WIRE | harness::commands::PLUG_FROM_BOARD) {
             let before = self.harness_item_ids();
             let revision = self.apply(id, params)?;
             let (field, item) = self.created_harness_item(&before);
@@ -9384,6 +9388,8 @@ impl Session {
                 | harness::commands::ADD_ACCESSORY
                 | harness::commands::IMPORT_WIREVIZ
                 | harness::commands::IMPORT_FROMTO
+                | harness::commands::PLUG_FROM_BOARD
+                | harness::commands::MATE
                 | harness::commands::BOM
                 | harness::commands::EXPORT
                 | board::matching_groups::CREATE
@@ -9579,7 +9585,9 @@ impl Session {
             | harness::commands::DELETE_ITEMS
             | harness::commands::ADD_ACCESSORY
             | harness::commands::IMPORT_WIREVIZ
-            | harness::commands::IMPORT_FROMTO => self.edit_harness(id, params)?,
+            | harness::commands::IMPORT_FROMTO
+            | harness::commands::PLUG_FROM_BOARD
+            | harness::commands::MATE => self.edit_harness(id, params)?,
             harness::commands::LIST | harness::commands::INSPECT | harness::commands::BOM | harness::commands::EXPORT => {
                 self.harness_query(id, params)?;
             }

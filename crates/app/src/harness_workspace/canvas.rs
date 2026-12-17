@@ -1,6 +1,7 @@
 //! The wiring canvas: each plug is a box with its numbered cavities, each wire a curve in its
 //! insulation colour between two cavities. Connectors stack on the left, terminals on the right.
-//! Cavities, plugs and wires are click targets; cavities publish `harness.canvas.cavity.<plug>.<cavity>`.
+//! A plug mated with a board header shows a `mates J1` badge. Cavities, plugs and wires are click
+//! targets; cavities publish `harness.canvas.cavity.<plug>.<cavity>`.
 use super::Action;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use pcbcraft_engine::harness::{
@@ -153,6 +154,18 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, selection: Option
             egui::FontId::proportional(13.0),
             t.text,
         );
+        if let Some(mate) = &plug.mates {
+            // The mated board header, as a badge on the right of the title row.
+            let badge = format!("mates {}", mate.reference);
+            let galley = painter.layout_no_wrap(badge, egui::FontId::proportional(11.0), t.accent);
+            let rect = Rect::from_min_size(
+                header.right_center() - vec2(galley.size().x + 14.0, galley.size().y / 2.0 + 2.0),
+                galley.size() + vec2(8.0, 4.0),
+            );
+            painter.rect_filled(rect, 3.0, t.canvas);
+            painter.rect_stroke(rect, 3.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+            painter.galley(rect.min + vec2(4.0, 2.0), galley, t.accent);
+        }
         if ui.interact(header, ui.scope_id().with(("harness_plug", plug.id)), Sense::click()).clicked() {
             action = Some(Action::Select(Some(plug.id)));
         }
