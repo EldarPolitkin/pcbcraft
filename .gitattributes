@@ -27,3 +27,4 @@ tools/performance/baselines/part-groups/** -text
 
 # Golden harness BOM files keep their CRLF line ends byte for byte.
 crates/engine/tests/fixtures/harness/*.tsv -text
+crates/engine/tests/fixtures/harness/lookalike-*.csv -text

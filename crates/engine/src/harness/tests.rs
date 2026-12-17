@@ -5,6 +5,7 @@ mod check;
 mod dress;
 mod groups;
 mod import;
+mod outputs;
 mod storage;
 mod sync;
 mod topology;

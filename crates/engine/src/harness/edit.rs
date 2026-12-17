@@ -1094,11 +1094,17 @@ impl Session {
         }
         if matches!(command, BOM | EXPORT) {
             let harness = project.harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
-            let grid = super::bom::grid(harness, &self.libraries);
             if command == EXPORT {
-                let title = format!("{}-bom", crate::board::assembly::stem(&harness.name, None));
-                return Ok(json!({"revision":self.revision(),"file":grid.file(title, params, 0)?.reply()}));
+                let kind = params["kind"].as_str().unwrap_or_default();
+                let harness = project.inspected_harness(harness.id).unwrap_or_else(|| harness.clone());
+                let output = super::outputs::export(&harness, &self.libraries, kind, params)?;
+                let mut reply = json!({"revision":self.revision(),"file":output.file.reply()});
+                if let Some(pages) = output.pages {
+                    reply["pages"] = json!(pages);
+                }
+                return Ok(reply);
             }
+            let grid = super::bom::grid(harness, &self.libraries);
             return Ok(json!({"revision":self.revision(),"columns":grid.header,"rows":grid.rows}));
         }
         if command == INSPECT {

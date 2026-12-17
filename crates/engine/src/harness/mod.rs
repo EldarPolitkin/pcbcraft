@@ -9,6 +9,7 @@ pub mod geometry;
 pub mod import;
 pub mod library;
 pub mod model;
+pub(crate) mod outputs;
 pub(crate) mod sync;
 #[cfg(test)]
 mod tests;

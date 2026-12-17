@@ -211,6 +211,39 @@ fn harness_bom_share_live_and_headless_behavior() {
     assert_eq!(editor.session.revision(), revision, "reads publish no history entry");
 }
 
+/// Both hosts return the same bytes for every output kind and format of the look-alike, and no
+/// export moves the revision.
+#[test]
+fn harness_exports_share_live_and_headless_behavior() {
+    let yaml = include_str!("../../engine/tests/fixtures/harness/ant-lookalike.yml");
+    let mut setup = Session::default();
+    setup.apply("project.new", &json!({})).unwrap();
+    setup.apply(IMPORT_WIREVIZ, &json!({"name":"Lead","yaml":yaml,"expected_revision":setup.revision()})).unwrap();
+    let snapshot = setup.snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    let revision = editor.session.revision();
+    for (kind, format) in [
+        ("loading_tables", "tsv"),
+        ("loading_tables", "pdf"),
+        ("formboard", "pdf"),
+        ("test_netlist", "csv"),
+        ("cut_list", "csv"),
+        ("cut_list", "xlsx"),
+        ("labels", "pdf"),
+    ] {
+        let params = json!({"harness":"Lead","kind":kind,"format":format});
+        let live_reply = live(&mut editor, EXPORT, params.clone());
+        let headless_reply = headless(&mut backend, EXPORT, params);
+        assert_eq!(live_reply["file"], headless_reply["file"], "{kind} {format}");
+        assert_eq!(live_reply["pages"], headless_reply["pages"], "{kind} {format}");
+        assert!(!live_reply["file"]["contents"].as_str().unwrap().is_empty(), "{kind} {format}");
+    }
+    assert_eq!(editor.session.revision(), revision, "exports publish no history entry");
+}
+
 /// Both hosts list `harness.check`, give equal reports for the look-alike with one open wire,
 /// and the check publishes no history entry.
 #[test]

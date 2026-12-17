@@ -1179,7 +1179,8 @@
               "csv",
               "tsv",
               "xlsx",
-              "html"
+              "html",
+              "pdf"
             ],
             "type": "string"
           },
@@ -1190,7 +1191,12 @@
           },
           "kind": {
             "enum": [
-              "bom"
+              "bom",
+              "loading_tables",
+              "formboard",
+              "test_netlist",
+              "cut_list",
+              "labels"
             ],
             "type": "string"
           },

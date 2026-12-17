@@ -1,0 +1,11 @@
+Plug	Cavity	Label	Wire	Gauge	Color	Contact	Seal	To
+T1	1		W1	20 AWG	BK	EXT-R4-20		X1:6
+T2	1		W2	20 AWG	GN	EXT-R4-20		X1:7
+X1	1	NC						
+X1	2	NC						
+X1	3	NC						
+X1	4	NC						
+X1	5	NC						
+X1	6	SIG-	W1	20 AWG	BK	EXC-CT-22		T1:1
+X1	7	SIG+	W2	20 AWG	GN	EXC-CT-22		T2:1
+X1	8	NC						

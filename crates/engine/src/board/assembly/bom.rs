@@ -57,9 +57,9 @@ pub struct BomFile {
 }
 
 impl BomFile {
-    /// The file as a command returns it: its name, encoding and contents (base64 for XLSX).
+    /// The file as a command returns it: its name, encoding and contents (base64 for XLSX and PDF).
     pub(crate) fn reply(&self) -> Value {
-        let (encoding, contents) = if self.name.ends_with(".xlsx") {
+        let (encoding, contents) = if self.name.ends_with(".xlsx") || self.name.ends_with(".pdf") {
             ("base64", base64::engine::general_purpose::STANDARD.encode(&self.bytes))
         } else {
             ("utf-8", String::from_utf8_lossy(&self.bytes).into_owned())

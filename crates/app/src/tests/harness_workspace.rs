@@ -632,3 +632,58 @@ fn board_change_dialog_lists_three_changes() {
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert_eq!(labels(&mut h), [json!("A"), json!("OLD"), json!("OLD")], "one undo restores the plug");
 }
+
+/// Import the look-alike, open Outputs > `group` > `button`, check the preview shows, click its
+/// Export, and compare the file handed to the save worker with the `harness.export` reply of
+/// `kind` in the kind's default `format`.
+fn output_button_writes_export(group: &str, button: &str, kind: &str, format: &str) {
+    let mut h = project();
+    enter(&mut h);
+    let yaml = std::fs::read_to_string(fixture("ant-lookalike.yml")).unwrap();
+    let revision = command(&mut h, LIST, json!({})).unwrap()["revision"].clone();
+    command(&mut h, "harness.import_wireviz", json!({"name":"Lead","yaml":yaml,"expected_revision":revision})).unwrap();
+    h.run();
+    live_click(&mut h, "tab:Outputs");
+    live_click(&mut h, &format!("toolbar:{group}:{button}"));
+    h.run();
+    assert_eq!(handles(&mut h, &format!("harness.{kind}.preview")), [format!("harness.{kind}.preview")]);
+    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(shown.contains(&format!(r#""output":"{kind}""#)), "{shown}");
+    live_click(&mut h, &format!("harness.{kind}.export"));
+    let (name, bytes) = h.state().fabrication_exports.captured_file.clone().expect("the file was handed to the save worker");
+    let reply = command(&mut h, "harness.export", json!({"harness":"Lead","kind":kind,"format":format})).unwrap();
+    assert_eq!(name, reply["file"]["name"].as_str().unwrap());
+    let contents = reply["file"]["contents"].as_str().unwrap();
+    let expected = if reply["file"]["encoding"] == "base64" {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.decode(contents).unwrap()
+    } else {
+        contents.as_bytes().to_vec()
+    };
+    assert_eq!(bytes, expected);
+}
+
+#[test]
+fn outputs_formboard_button_writes_file_through_export() {
+    output_button_writes_export("Drawings", "Formboard", "formboard", "pdf");
+}
+
+#[test]
+fn outputs_labels_button_writes_file_through_export() {
+    output_button_writes_export("Drawings", "Labels", "labels", "pdf");
+}
+
+#[test]
+fn outputs_loading_tables_button_writes_file_through_export() {
+    output_button_writes_export("Data", "Loading tables", "loading_tables", "pdf");
+}
+
+#[test]
+fn outputs_test_netlist_button_writes_file_through_export() {
+    output_button_writes_export("Data", "Test netlist", "test_netlist", "csv");
+}
+
+#[test]
+fn outputs_cut_list_button_writes_file_through_export() {
+    output_button_writes_export("Data", "Cut list", "cut_list", "csv");
+}

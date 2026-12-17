@@ -1,0 +1,78 @@
+//! Harness production outputs, the files `harness.export` returns: the BOM, the loading tables,
+//! the 1:1 formboard, the test netlist, the cut-and-strip list and the label sheet. Every output
+//! is built from one harness snapshot with fixed paper, ink and metadata, so the same harness
+//! always gives the same bytes.
+pub(crate) mod cutlist;
+pub(crate) mod formboard;
+pub(crate) mod labels;
+pub(crate) mod netlist;
+pub(crate) mod tables;
+
+use super::{Harness, edit::refuse};
+use crate::{
+    CommandError,
+    board::assembly::bom::BomFile,
+    library::sources::Catalog,
+    schematic_pdf::{
+        PdfError,
+        pdf::{Document, Page},
+    },
+};
+use serde_json::Value;
+
+/// The grid formats a table output takes.
+const TABLE_FORMATS: [&str; 4] = ["csv", "tsv", "xlsx", "html"];
+
+/// Millimetres to PDF points.
+pub(crate) const MM: f64 = 72. / 25.4;
+
+/// One exported output: the file and, for a PDF, its page count.
+pub(crate) struct Output {
+    pub(crate) file: BomFile,
+    pub(crate) pages: Option<usize>,
+}
+
+/// A PDF encoding failure as a command error.
+fn pdf_error(error: PdfError) -> CommandError {
+    CommandError::Unavailable(error.to_string())
+}
+
+/// Encode `pages` as one PDF named `title.pdf`.
+fn pdf(title: String, pages: Result<Vec<Page>, PdfError>) -> Result<Output, CommandError> {
+    let pages = pages.map_err(pdf_error)?;
+    let count = pages.len();
+    let mut document = Document::new();
+    for page in pages {
+        document.add_page(page);
+    }
+    let bytes = document.finish(&[]).map_err(pdf_error)?;
+    Ok(Output { file: BomFile { name: format!("{title}.pdf"), bytes }, pages: Some(count) })
+}
+
+/// The `harness.export` output `kind` of `harness` in `params["format"]`. A kind is refused with
+/// `harness.unknown_output` and a format the kind does not take with `harness.unsupported_format`.
+pub(crate) fn export(harness: &Harness, libraries: &Catalog, kind: &str, params: &Value) -> Result<Output, CommandError> {
+    let format = params["format"].as_str().unwrap_or_default();
+    let stem = crate::board::assembly::stem(&harness.name, None);
+    let title = format!("{stem}-{}", kind.replace('_', "-"));
+    let formats: &[&str] = match kind {
+        "bom" | "cut_list" => &TABLE_FORMATS,
+        "loading_tables" => &["csv", "tsv", "xlsx", "html", "pdf"],
+        "formboard" | "labels" => &["pdf"],
+        "test_netlist" => &["csv"],
+        _ => return Err(refuse("harness.unknown_output", format!("No harness output {kind}."))),
+    };
+    if !formats.contains(&format) {
+        return Err(refuse("harness.unsupported_format", format!("The {kind} output is written as {}, not {format}.", formats.join(", "))));
+    }
+    let table = |grid: crate::board::assembly::Grid| grid.file(title.clone(), params, 0).map(|file| Output { file, pages: None });
+    match (kind, format) {
+        ("bom", _) => table(super::bom::grid(harness, libraries)),
+        ("cut_list", _) => table(cutlist::grid(harness)),
+        ("loading_tables", "pdf") => pdf(title, tables::pages(harness, libraries)),
+        ("loading_tables", _) => table(tables::grid(harness, libraries)),
+        ("formboard", _) => pdf(title, formboard::pages(harness)),
+        ("labels", _) => pdf(title, labels::pages(harness)),
+        _ => Ok(Output { file: BomFile { name: format!("{title}.csv"), bytes: netlist::csv(harness).into_bytes() }, pages: None }),
+    }
+}

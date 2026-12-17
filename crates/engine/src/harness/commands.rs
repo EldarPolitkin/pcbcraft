@@ -66,7 +66,9 @@ pub const REVIEW_BOARDS: &str = "harness.review_boards";
 pub const SYNC_BOARDS: &str = "harness.sync_boards";
 
 /// The outputs `harness.export` writes.
-pub const EXPORT_KINDS: [&str; 1] = ["bom"];
+pub const EXPORT_KINDS: [&str; 6] = ["bom", "loading_tables", "formboard", "test_netlist", "cut_list", "labels"];
+/// The file formats `harness.export` writes; each kind takes some of them.
+pub const EXPORT_FORMATS: [&str; 5] = ["csv", "tsv", "xlsx", "html", "pdf"];
 
 /// The longest harness reference a parameter accepts: a UUID or a name.
 const MAX_REFERENCE: usize = 200;
@@ -107,6 +109,7 @@ pub(crate) enum Parameter {
     Qty,
     /// The output `harness.export` writes: `bom`.
     ExportKind,
+    OutputFormat,
     /// A harness variant name, or null for the full harness.
     Variant,
     /// A board footprint: its reference such as `J1`, or its placement ID `footprint-N`.
@@ -233,6 +236,7 @@ impl Parameter {
                 {"type":"string","enum":["populated","cavities","empty"]}
             ]}),
             Self::ExportKind => json!({"type":"string","enum":EXPORT_KINDS}),
+            Self::OutputFormat => json!({"type":"string","enum":EXPORT_FORMATS}),
             Self::Variant => json!({"type":["string","null"],"maxLength":MAX_TEXT}),
             Self::Footprint => reference,
             Self::PinMap => json!({"type":"object","minProperties":1,"maxProperties":MAX_CAVITIES,"additionalProperties":reference}),
@@ -276,6 +280,7 @@ impl Parameter {
             Self::Separator => matches!(value.as_str(), Some("," | "\t")),
             Self::Qty => super::edit::qty(value).is_some(),
             Self::ExportKind => value.as_str().is_some_and(|kind| EXPORT_KINDS.contains(&kind)),
+            Self::OutputFormat => value.as_str().is_some_and(|format| EXPORT_FORMATS.contains(&format)),
             Self::Variant => value.is_null() || value.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT),
             Self::Footprint => reference(value),
             Self::PinMap => value.as_object().is_some_and(|map| (1..=MAX_CAVITIES).contains(&map.len()) && map.values().all(reference)),
@@ -310,7 +315,8 @@ impl Parameter {
             Self::Document => "must be the file text, 1 byte to 1 MiB",
             Self::Separator => "must be , or a tab",
             Self::Qty => "must be a count 1-1000000, or populated, cavities or empty",
-            Self::ExportKind => "must be bom",
+            Self::ExportKind => "harness.unknown_output: must be bom, loading_tables, formboard, test_netlist, cut_list or labels",
+            Self::OutputFormat => "must be csv, tsv, xlsx, html or pdf",
             Self::Variant => "must be a variant name of up to 200 characters, or null",
             Self::Footprint => "must be a board footprint reference such as J1, or its placement ID footprint-N",
             Self::PinMap => "must map 1-256 plug cavities to board pad numbers, such as {\"5\":\"1\"}",
@@ -511,11 +517,11 @@ pub(crate) const COMMANDS: [Command; 27] = [
     Command {
         id: EXPORT,
         title: "Export Harness Output",
-        summary: "Return one harness output as a file, without editing. Kind bom is the harness.bom table as csv (RFC 4180, CRLF), tsv (CRLF, the WireViz BOM layout), xlsx or html, named <harness>-bom.<format>. Returns the file name, its encoding (utf-8 text, or base64 for xlsx) and its contents; the caller writes the file.",
+        summary: "Return one harness output as a file, without editing. bom: the harness.bom table (csv RFC 4180 with CRLF, tsv in the WireViz BOM layout, xlsx or html). loading_tables: one row per plug cavity (Plug, Cavity, Label, Wire, Gauge, Color, Contact, Seal, To) as csv, tsv, xlsx or html, or a pdf with one page per plug. formboard: a pdf at 1:1 scale tiled on A3 landscape, with crop and join marks, a 100 mm scale bar and a title block on every page; segments lie straight at their nominal length (unrouted wires at their own length). test_netlist: csv of Net, Endpoint rows, then From, To continuity pairs per net. cut_list: Wire, Spec, Gauge, Color, Cut_mm, Strip_A_mm, Strip_B_mm, Contact_A, Contact_B, Qty in machine order (spec, colour, length), lengths rounded up to the mm, as csv, tsv, xlsx or html. labels: a pdf sheet with one label per label item. Files are named <harness>-<kind>.<format> and are deterministic. A format the kind does not take is refused with harness.unsupported_format. Returns the file name, its encoding (utf-8 text, or base64 for xlsx and pdf), its contents and, for a pdf, its page count; the caller writes the file.",
         params: &[
             HARNESS,
-            param("kind", true, "Output kind: bom", Parameter::ExportKind),
-            Param { name: "format", required: true, summary: "csv, tsv, xlsx or html", kind: ParamKind::BomFormat },
+            param("kind", true, "Output kind: bom, loading_tables, formboard, test_netlist, cut_list or labels", Parameter::ExportKind),
+            param("format", true, "csv, tsv, xlsx, html or pdf, as the kind takes", Parameter::OutputFormat),
             VARIANT,
         ],
     },

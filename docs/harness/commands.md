@@ -28,7 +28,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.route_wire` | yes | `harness`, `wire`, `segments?` (absent: tree path; `[]`: unroute) | `revision` |
 | `harness.dress` | yes | `harness`, `segment?`, one of `covering`, `clip`, `label` | `covering` (`id`, segment name), `clip` or `label` (`id`, `designator`) |
 | `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
-| `harness.export` | no | `harness`, `kind` (`bom`), `format` (`csv`, `tsv`, `xlsx`, `html`), `variant?` | `file` (`name`, `encoding`, `contents`) |
+| `harness.export` | no | `harness`, `kind` (`bom`, `loading_tables`, `formboard`, `test_netlist`, `cut_list`, `labels`), `format` (`csv`, `tsv`, `xlsx`, `html`, `pdf`), `variant?` | `file` (`name`, `encoding`, `contents`), `pages` for a PDF |
 | `harness.check` | no | `harness`, `variant?` | `rules`, `counts` (`error`, `warning`, `info`), `findings` |
 | `harness.follow_signal` | no | `harness`, one of `net`, `endpoint` (`X1:6`, `S1`), `wire` | `hops` (`kind`, `designator`, `id`, `parent`) |
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
@@ -275,6 +275,37 @@ WireViz, so a WireViz project's `.bom.tsv` compares line for line:
 
 The TSV has CRLF line ends. In the Harness workspace, **Outputs > Data > BOM** shows the table with
 a format choice and **Export...**.
+
+## Production outputs
+
+`harness.export` writes every output from one harness snapshot, named `<harness>-<kind>.<format>`
+(`_` in the kind becomes `-`). It only reads, and the same harness gives the same bytes (no time
+stamp). A format the kind does not take is refused with `harness.unsupported_format`, an unknown
+kind with `harness.unknown_output`. Text files are UTF-8 with CRLF line ends; XLSX and PDF come back
+base64, and a PDF reply adds `pages`.
+
+| Kind | Formats | Contents |
+|---|---|---|
+| `bom` | csv, tsv, xlsx, html | The BOM below. |
+| `loading_tables` | pdf, csv, tsv, xlsx, html | One row per plug cavity: `Plug`, `Cavity`, `Label`, `Wire`, `Gauge`, `Color`, `Contact`, `Seal`, `To`. The PDF has one A4 page per plug. |
+| `formboard` | pdf | The harness at 1:1, tiled on A3 landscape. |
+| `test_netlist` | csv | `Net, Endpoint` rows, a blank line, then `From, To` continuity pairs. |
+| `cut_list` | csv, tsv, xlsx, html | `Wire`, `Spec`, `Gauge`, `Color`, `Cut_mm`, `Strip_A_mm`, `Strip_B_mm`, `Contact_A`, `Contact_B`, `Qty`. |
+| `labels` | pdf | One 60 x 20 mm label per label item, on A4. |
+
+- **Contact** at a wire end: the cavity's own contact, else the terminal itself, else the plug's
+  per-populated-cavity accessory (the WireViz crimp). Part number first, else the description.
+- **Seal**: the housing's cavity plug on a plugged cavity.
+- **Formboard**: each segment lies straight at its nominal length, in the direction of its two
+  node positions; separate trees stack downward. Wires with a length and no route lie straight
+  below, one per row, so a WireViz import without topology still has a formboard. Plugs, coverings,
+  clips and labels sit where they are. Every page has crop marks, join marks with the number of
+  the page that continues on each inner edge, a 100 mm scale bar and a title block (name, revision,
+  `released` or `draft`, page n of m). Print at 100 % and check the bar measures 100 mm.
+- **Test netlist**: wires joined at splices form one net, named by the first wire with a net, else
+  the first cavity label, else the first wire. Each net's first endpoint pairs with every other.
+- **Cut list**: cut length = nominal + both slacks + pair take-up, strip lengths from `strip_um`,
+  each rounded up to the whole mm; rows sorted by spec, colour, then cut length.
 
 ## Check
 

@@ -1,0 +1,9 @@
+Net,Endpoint
+SIG+,T2:1
+SIG+,X1:7
+SIG-,T1:1
+SIG-,X1:6
+
+From,To
+T2:1,X1:7
+T1:1,X1:6

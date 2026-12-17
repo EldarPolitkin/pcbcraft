@@ -90,20 +90,20 @@ impl Page {
 
     /// Save the graphics state and clip later output to the rectangle between two corners, in
     /// PDF points. [`Self::restore`] ends the clip and restores colours set meanwhile.
-    pub(super) fn clip_rect(&mut self, a: [f64; 2], b: [f64; 2]) {
+    pub(crate) fn clip_rect(&mut self, a: [f64; 2], b: [f64; 2]) {
         let [left, bottom] = [a[0].min(b[0]), a[1].min(b[1])];
         let [width, height] = [(a[0] - b[0]).abs(), (a[1] - b[1]).abs()];
         let _ = writeln!(self.ink, "q\n{left:.5} {bottom:.5} {width:.5} {height:.5} re W n");
     }
 
     /// Restore the graphics state saved by [`Self::clip_rect`].
-    pub(super) fn restore(&mut self) {
+    pub(crate) fn restore(&mut self) {
         self.ink.push_str("Q\n");
     }
 
     /// The page's content stream so far, for tests that check emitted operators.
     #[cfg(test)]
-    pub(super) fn ink(&self) -> &str {
+    pub(crate) fn ink(&self) -> &str {
         &self.ink
     }
 

@@ -764,8 +764,9 @@ each; a range off the segment is refused with `harness.range_outside_segment`.
 in `segments`, and the BOM lists coverings in metres, clips and labels in pieces.
 
 `harness.bom` lists a harness BOM in WireViz columns and `harness.export`
-(`kind: "bom"`, `format`: csv, tsv, xlsx or html) returns it as a file. Both
-only read.
+returns one output as a file: `bom`, `loading_tables`, `formboard` (1:1 tiled
+A3 PDF), `test_netlist`, `cut_list` or `labels`, in the formats each takes
+(csv, tsv, xlsx, html, pdf). Both only read.
 
 `harness.check` runs the 12 harness rules (errors, warnings, info) and returns
 `findings` with `code`, `severity`, `message`, `items`, `designators` and

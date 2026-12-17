@@ -1,17 +1,17 @@
 //! The Harness workspace: a project-scoped service pane for wire harnesses. Every action runs an
 //! engine `harness.*` command, so the GUI and MCP share one revision check and one undo history.
 mod board_pick;
-mod bom;
 mod canvas;
 mod check_pane;
 pub(crate) mod dialogs;
 mod layout;
+mod outputs;
 mod tables;
 
 use crate::{Dialog, PcbApp, ViewId, editor_windows};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
-    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CHECK, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, PLUG_FROM_BOARD, ROUTE_WIRE,
+    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, CHECK, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, PLUG_FROM_BOARD, ROUTE_WIRE,
     SET_CAVITY, SET_ITEM, TRACE,
 };
 use pcbcraft_engine::harness::{Harness, model::End};
@@ -78,8 +78,6 @@ const LAYOUT_TAB: usize = 1;
 const ANALYZE_TAB: usize = 2;
 const OUTPUTS_TAB: usize = 3;
 const VIEW_TAB: usize = 4;
-/// The BOM export format chosen before any other.
-const DEFAULT_BOM_FORMAT: &str = "tsv";
 
 /// One pane's harness presentation: the harness it shows and its ribbon tab.
 #[derive(Clone, Debug, Default)]
@@ -95,10 +93,10 @@ pub(super) struct State {
     marked: Vec<Uuid>,
     /// The colour cell being typed in the from-to table.
     draft: tables::Draft,
-    /// Whether the pane shows the BOM preview instead of the canvas and the table.
-    bom: bool,
-    /// The chosen BOM export format; empty is [`DEFAULT_BOM_FORMAT`].
-    bom_format: &'static str,
+    /// The `harness.export` kind whose preview the pane shows instead of the canvas and the table.
+    output: Option<&'static str>,
+    /// The chosen export format of that output; empty is the output's default.
+    output_format: &'static str,
     /// Whether the pane lists the board's connectors for Plug from board.
     board_pick: bool,
     /// The length, plus and minus tolerance in mm the Segment tool gives a new segment, as typed.
@@ -135,7 +133,7 @@ impl State {
             Tool::Trace => "trace",
         };
         let trace: Vec<_> = self.trace.iter().map(|hop| hop["designator"].clone()).collect();
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace})
     }
 
     /// Every selected item: the selection, then the marked wires.
@@ -143,9 +141,10 @@ impl State {
         self.selection.into_iter().chain(self.marked.iter().copied()).collect()
     }
 
-    /// The chosen BOM export format.
+    /// The chosen export format of the shown output, else its default.
     fn format(&self) -> &'static str {
-        if self.bom_format.is_empty() { DEFAULT_BOM_FORMAT } else { self.bom_format }
+        let formats = self.output.map(outputs::formats).unwrap_or_default();
+        if formats.contains(&self.output_format) { self.output_format } else { formats.first().copied().unwrap_or("tsv") }
     }
 }
 
@@ -245,7 +244,8 @@ impl PcbApp {
     /// The Harness ribbon: Capture holds New harness, the WireViz and from-to imports, Cable,
     /// Twisted pair and Shield (on the selected wires), Place with Plug, Terminal and Plug from
     /// board (which lists the board's connectors), Connect with Splice, and Modify with Spare; Outputs
-    /// holds the BOM preview; View holds the pane layout tools. Layout holds Topology with Node,
+    /// holds Drawings (Formboard, Labels) and Data (BOM, Loading tables, Test netlist, Cut list), each a
+    /// preview with Export; View holds the pane layout tools. Layout holds Topology with Node,
     /// Segment and Route (the selected wire on its tree path), and Dress with Covering, Clip and
     /// Label. Analyze holds Check with Run check, Trace (click a cavity or wire to highlight its
     /// signal path) and Board changes (the review dialog), and Fit, the bundle diameter table.
@@ -300,8 +300,12 @@ impl PcbApp {
         let spare = shown.as_ref().and_then(|harness| harness.wires.iter().find(|wire| Some(wire.id) == state.selection)).map(|wire| wire.spare);
         let mut modify = [tool(ToolIcon::Wire, "Spare", "Mark the selected wire as a spare, or clear the mark", can_edit && spare.is_some())];
         modify[0].active = spare == Some(true);
-        let mut data = [tool(ToolIcon::Shared("table"), "BOM", "Show the harness BOM and export it as CSV, TSV, XLSX or HTML", can_edit)];
-        data[0].active = state.bom;
+        let mut products: Vec<_> =
+            outputs::OUTPUTS.iter().map(|&(_, label, description, _)| tool(ToolIcon::Shared("table"), label, description, can_edit)).collect();
+        for (product, output) in products.iter_mut().zip(outputs::OUTPUTS) {
+            product.active = state.output == Some(output.0);
+        }
+        let (drawings, data) = products.split_at(outputs::DRAWINGS);
         connect[0].active = state.tool == Tool::Select;
         connect[1].active = state.tool == Tool::Wire;
         let selected_wire = shown.as_ref().is_some_and(|harness| harness.wires.iter().any(|wire| Some(wire.id) == state.selection));
@@ -334,6 +338,7 @@ impl PcbApp {
             tool(ToolIcon::EditorWindow, "New window", "Open Harness in a new window", !crate::IN_BROWSER),
         ];
         let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
+        let mut drawings_action = None;
         let (mut modify_action, mut topology_action, mut dress_action, mut fit_action, mut check_action) = (None, None, None, None, None);
         let response = workspace::ribbon(
             ui,
@@ -358,7 +363,8 @@ impl PcbApp {
                     fit_action = workspace::ribbon_group(ui, "Fit", &fit);
                 }
                 if shown == OUTPUTS_TAB {
-                    data_action = workspace::ribbon_group(ui, "Data", &data);
+                    drawings_action = workspace::ribbon_group(ui, "Drawings", drawings);
+                    data_action = workspace::ribbon_group(ui, "Data", data).map(|index| index + outputs::DRAWINGS);
                 }
                 if shown == VIEW_TAB {
                     layout_action = workspace::ribbon_group(ui, "Layout", &layout);
@@ -369,8 +375,9 @@ impl PcbApp {
         if place_action == Some(2) {
             state.board_pick = !state.board_pick;
         }
-        if data_action == Some(0) {
-            state.bom = !state.bom;
+        if let Some(index) = drawings_action.or(data_action) {
+            let kind = outputs::OUTPUTS[index.min(outputs::OUTPUTS.len() - 1)].0;
+            state.output = if state.output == Some(kind) { None } else { Some(kind) };
         }
         if fit_action == Some(0) {
             state.fit = !state.fit;
@@ -491,12 +498,12 @@ impl PcbApp {
         }
     }
 
-    /// Save pane `id`'s harness BOM in the chosen format: the `harness.export` file goes to the
-    /// shared output save. A refusal shows in the status bar.
-    fn export_harness_bom(&mut self, ctx: &egui::Context, id: ViewId) {
+    /// Save pane `id`'s shown harness output in the chosen format: the `harness.export` file goes
+    /// to the shared output save. A refusal shows in the status bar.
+    fn export_harness_output(&mut self, ctx: &egui::Context, id: ViewId) {
         let Some(state) = self.views.view(id).and_then(|view| view.harness.as_ref()) else { return };
-        let Some(harness) = state.harness else { return };
-        let params = json!({"harness": harness, "kind": "bom", "format": state.format()});
+        let (Some(harness), Some(kind)) = (state.harness, state.output) else { return };
+        let params = json!({"harness": harness, "kind": kind, "format": state.format()});
         let saved = self.session.execute(EXPORT, &params).map_err(|error| error.to_string()).and_then(|reply| {
             let file = &reply["file"];
             let name = file["name"].as_str().unwrap_or("harness-bom").to_owned();
@@ -652,7 +659,7 @@ impl PcbApp {
         }
         let (selected, pending, mut draft) = (state.harness, state.pending.clone(), state.draft.take());
         let chosen = state.chosen();
-        let (show_bom, format, board_pick) = (state.bom, state.format(), state.board_pick);
+        let (output, format, board_pick) = (state.output, state.format(), state.board_pick);
         let fitting = state.tab == ANALYZE_TAB && state.fit;
         let mut laying_out = state.tab == LAYOUT_TAB || fitting;
         let check = if state.tab == ANALYZE_TAB { state.check.clone() } else { None };
@@ -674,9 +681,10 @@ impl PcbApp {
         let shown = selected.and_then(|harness| self.session.project()?.inspected_harness(harness));
         let connectors = if board_pick { self.session.project().map(board_pick::connectors).unwrap_or_default() } else { Vec::new() };
         let mut picked = None;
-        // shortcut: the read-only harness.bom runs on every painted frame; cache it by revision if large harnesses make it slow.
-        let bom = (show_bom && shown.is_some()).then(|| self.session.execute(BOM, &json!({"harness": selected})).map_err(|error| error.to_string()));
-        let mut bom_request = None;
+        // shortcut: the read-only preview export runs on every painted frame; cache it by revision if large harnesses make it slow.
+        let preview =
+            output.zip(selected).filter(|_| shown.is_some()).map(|(kind, harness)| (kind, outputs::preview(&mut self.session, harness, kind)));
+        let mut output_request = None;
         let mut clicked = None;
         let mut action = pcbcraft_chrome::empty_state::Action::None;
         let mut item_action = None;
@@ -702,11 +710,11 @@ impl PcbApp {
                 }
             });
             let Some(harness) = &shown else { return };
-            if board_pick && bom.is_none() {
+            if board_pick && preview.is_none() {
                 picked = board_pick::show(ui, &connectors);
             }
-            if let Some(bom) = &bom {
-                bom_request = bom::show(ui, bom, format);
+            if let Some((kind, preview)) = &preview {
+                output_request = outputs::show(ui, kind, preview, format);
                 return;
             }
             if laying_out && !fitting {
@@ -785,13 +793,13 @@ impl PcbApp {
             }
             self.harness_command(id, PLUG_FROM_BOARD, json!({"footprint":reference}));
         }
-        match bom_request {
-            Some(bom::Request::Format(format)) => {
+        match output_request {
+            Some(outputs::Request::Format(format)) => {
                 if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
-                    state.bom_format = format;
+                    state.output_format = format;
                 }
             }
-            Some(bom::Request::Export) => self.export_harness_bom(ui.ctx(), id),
+            Some(outputs::Request::Export) => self.export_harness_output(ui.ctx(), id),
             None => {}
         }
     }
