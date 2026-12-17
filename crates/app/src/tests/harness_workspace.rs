@@ -805,3 +805,56 @@ fn w_key_starts_wire_tool_in_harness_workspace() {
     let plugs = h.state().session.project().unwrap().harnesses().map(|harness| harness.plugs.len()).sum::<usize>();
     assert_eq!(plugs, 3, "P in the schematic adds no plug");
 }
+
+/// The application chords work in the Harness workspace as in every other one: Ctrl+Z and
+/// Ctrl+Y / Ctrl+Shift+Z step the shared history, Ctrl+Comma opens Preferences, Ctrl+K command
+/// search and Ctrl+S saves.
+#[test]
+fn application_shortcuts_work_in_harness_workspace() {
+    let mut h = x1_t1();
+    let plugs = |h: &mut Harness<'_, PcbApp>| inspected(h)["plugs"].as_array().unwrap().len();
+    assert_eq!(plugs(&mut h), 2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(plugs(&mut h), 1, "Ctrl+Z undoes the last plug");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Y);
+    h.run();
+    assert_eq!(plugs(&mut h), 2, "Ctrl+Y redoes it");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z);
+    h.run();
+    assert_eq!(plugs(&mut h), 2, "Ctrl+Shift+Z redoes it");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Comma);
+    h.run();
+    assert!(matches!(h.state().dialog, Dialog::Preferences(_)), "Ctrl+Comma opens Preferences");
+    h.state_mut().dialog = Dialog::None;
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::K);
+    h.run();
+    assert!(matches!(h.state().dialog, Dialog::CommandSearch(_)), "Ctrl+K opens command search");
+    h.state_mut().dialog = Dialog::None;
+    h.run();
+    h.state_mut().files.use_stand_in();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::S);
+    h.run();
+    assert!(h.state().files.stand_in_waiting(), "Ctrl+S saves");
+}
+
+/// An output preview belongs to the Outputs tab: Capture shows the canvas again, and Outputs
+/// shows the same preview when it comes back.
+#[test]
+fn output_preview_shows_only_on_outputs_tab() {
+    let mut h = x1_t1();
+    live_click(&mut h, "tab:Outputs");
+    live_click(&mut h, "toolbar:Data:BOM");
+    h.run();
+    assert!(!handles(&mut h, "harness.bom.row.").is_empty(), "the BOM preview shows on Outputs");
+    live_click(&mut h, "tab:Capture");
+    h.run();
+    assert!(handles(&mut h, "harness.bom.row.").is_empty(), "Capture hides the preview");
+    assert!(!handles(&mut h, "harness.canvas.cavity.X1.").is_empty(), "Capture shows the canvas");
+    live_click(&mut h, "tab:Outputs");
+    h.run();
+    assert!(!handles(&mut h, "harness.bom.row.").is_empty(), "Outputs shows the preview again");
+}

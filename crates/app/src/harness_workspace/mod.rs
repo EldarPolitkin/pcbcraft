@@ -212,6 +212,10 @@ impl PcbApp {
         let enabled = matches!(self.dialog, Dialog::None) && !self.files.busy() && !self.project_action_pending();
         if enabled {
             self.harness_shortcuts(&ctx);
+            // The generic `shortcuts` never runs here, so the application chords run on their own.
+            if ctx.input(|input| input.focused) && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(&ctx) {
+                self.application_shortcuts(&ctx);
+            }
         }
         let previous = std::mem::replace(&mut self.integrated_titlebar, integrated);
         self.app_bar(ui, enabled);
@@ -680,7 +684,9 @@ impl PcbApp {
         let variant = state.variant.clone();
         let (selected, pending, mut draft) = (state.harness, state.pending.clone(), state.draft.take());
         let chosen = state.chosen();
-        let (output, format, board_pick) = (state.output, state.format(), state.board_pick);
+        // The preview belongs to the Outputs tab; the other tabs keep the canvas.
+        let output = state.output.filter(|_| state.tab == OUTPUTS_TAB);
+        let (format, board_pick) = (state.format(), state.board_pick);
         let fitting = state.tab == ANALYZE_TAB && state.fit;
         let mut laying_out = state.tab == LAYOUT_TAB || fitting;
         let check = if state.tab == ANALYZE_TAB { state.check.clone() } else { None };

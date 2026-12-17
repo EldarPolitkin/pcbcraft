@@ -3595,6 +3595,12 @@ impl PcbApp {
                 self.begin_wire();
             }
         }
+        self.application_shortcuts(ctx);
+    }
+
+    /// History, Preferences, command search, units and File chords, shared by every workspace whose
+    /// frame owns its own tool keys (Harness). Callers check focus and modal input ownership first.
+    fn application_shortcuts(&mut self, ctx: &egui::Context) {
         // Check Redo before Undo so a shifted Redo chord (Ctrl+Shift+Z) wins over Undo.
         let redo = self.keymap.consume(ctx, keymap::EDIT_REDO);
         if self.keymap.consume(ctx, keymap::EDIT_UNDO) && self.session.available("edit.undo") {
