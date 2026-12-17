@@ -1,3 +1,4 @@
 basic-components
+harness-basics
 power
 simulation

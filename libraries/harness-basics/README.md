@@ -1,0 +1,14 @@
+# Harness basics library
+
+Generic parts for the Harness workspace: wire specs, a connector housing and a ring terminal,
+with the categories their fields come from. The parts have no symbol and no package; a harness
+item refers to them for its gauge, outer diameter and description.
+
+- **Wire** (`harness-wire`): gauge in AWG or a cross-section in thousandths of a square
+  millimetre, outer diameter, insulation material and rated current. The wire colour is set on
+  each harness wire, so one wire spec serves every colour.
+- **Housing**, **contact**, **covering**, **clip**, **label** and **accessory** categories hold the
+  fields later harness checks read.
+
+Pick a wire spec with `harness.add_wire` (`spec`) or `harness.set_item` (`fields.spec`).
+All content is original and generic; it names no manufacturer part.

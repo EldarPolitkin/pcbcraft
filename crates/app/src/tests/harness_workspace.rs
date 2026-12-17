@@ -100,3 +100,77 @@ fn empty_state_creates_a_harness_or_opens_the_schematic() {
     h.run();
     assert_eq!(harness_count(&mut h), 1);
 }
+
+/// A harness `Cable A` with X1 (8 cavities) and T1, built through live MCP, shown in the Harness workspace.
+fn x1_t1() -> Harness<'static, PcbApp> {
+    let mut h = project();
+    enter(&mut h);
+    let revision = h.state().session.revision();
+    command(&mut h, "harness.create", json!({"name":"Cable A","expected_revision":revision})).unwrap();
+    for params in [json!({"kind":"connector","cavities":8}), json!({"kind":"terminal"})] {
+        let mut params = params;
+        params["harness"] = json!("Cable A");
+        params["expected_revision"] = json!(h.state().session.revision());
+        command(&mut h, "harness.add_plug", params).unwrap();
+    }
+    h.run();
+    h
+}
+
+/// The wires of `Cable A` as `harness.inspect` reports them.
+fn wires(h: &mut Harness<'_, PcbApp>) -> Vec<Value> {
+    command(h, "harness.inspect", json!({"harness":"Cable A"})).unwrap()["harness"]["wires"].as_array().cloned().unwrap_or_default()
+}
+
+#[test]
+fn wire_tool_click_cavity_to_cavity_adds_wire() {
+    let mut h = x1_t1();
+    live_click(&mut h, "toolbar:Connect:Wire");
+    live_click(&mut h, "harness.canvas.cavity.X1.6");
+    let pending = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(pending.contains(r#""pending":"X1:6""#), "{pending}");
+    live_click(&mut h, "harness.canvas.cavity.T1.1");
+    let added = wires(&mut h);
+    assert_eq!(added.len(), 1);
+    assert_eq!((added[0]["designator"].as_str(), added[0]["color"].as_str(), &added[0]["gauge"]), (Some("W1"), Some("BK"), &json!({"awg":20})));
+    assert_eq!(added[0]["from"]["cavity"]["cavity"], "6");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(wires(&mut h).is_empty(), "one wire is one undo step");
+}
+
+#[test]
+fn table_color_edit_is_one_undo_step() {
+    let mut h = x1_t1();
+    let revision = h.state().session.revision();
+    command(&mut h, "harness.add_wire", json!({"harness":"Cable A","from":"X1:6","to":"T1:1","gauge":20,"color":"BK","expected_revision":revision}))
+        .unwrap();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "W1").click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "W1").type_text("GN");
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(wires(&mut h)[0]["color"], "GN");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(wires(&mut h)[0]["color"], "BK");
+}
+
+#[test]
+fn table_row_selects_the_wire_on_the_canvas() {
+    let mut h = x1_t1();
+    let revision = h.state().session.revision();
+    command(&mut h, "harness.add_wire", json!({"harness":"Cable A","from":"X1:6","to":"T1:1","gauge":20,"color":"BK","expected_revision":revision}))
+        .unwrap();
+    h.run();
+    let id = wires(&mut h)[0]["id"].as_str().unwrap().to_owned();
+    live_click(&mut h, "harness.table.row.W1");
+    let inspected = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(inspected.contains(&format!(r#""selection":"{id}""#)), "{inspected}");
+    live_click(&mut h, "toolbar:Connect:Delete");
+    assert!(wires(&mut h).is_empty());
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(wires(&mut h).len(), 1);
+}

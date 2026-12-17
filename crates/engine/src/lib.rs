@@ -4215,6 +4215,10 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[2],
     harness::commands::COMMANDS[3],
     harness::commands::COMMANDS[4],
+    harness::commands::COMMANDS[5],
+    harness::commands::COMMANDS[6],
+    harness::commands::COMMANDS[7],
+    harness::commands::COMMANDS[8],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7808,6 +7812,10 @@ impl Session {
             | harness::commands::DELETE
             | harness::commands::LIST
             | harness::commands::INSPECT
+            | harness::commands::ADD_PLUG
+            | harness::commands::ADD_WIRE
+            | harness::commands::SET_ITEM
+            | harness::commands::DELETE_ITEMS
             | nets::PROMOTE
             | nets::RESOLVE_AMBIGUITY
             | PLACE_RESISTOR
@@ -8597,6 +8605,14 @@ impl Session {
             result["harness"] = json!(self.created_harness(&before));
             return Ok(result);
         }
+        if matches!(id, harness::commands::ADD_PLUG | harness::commands::ADD_WIRE) {
+            let before = self.harness_item_ids();
+            self.apply(id, params)?;
+            let mut result = self.inspect();
+            let (field, item) = self.created_harness_item(&before);
+            result[field] = item;
+            return Ok(result);
+        }
         if id == part_instances::PLACE_PART {
             let before = self.newest_part();
             self.apply(id, params)?;
@@ -8715,6 +8731,12 @@ impl Session {
             let before = self.harness_ids();
             let revision = self.apply(id, params)?;
             return Ok(json!({"revision":revision,"harness":self.created_harness(&before)}));
+        }
+        if matches!(id, harness::commands::ADD_PLUG | harness::commands::ADD_WIRE) {
+            let before = self.harness_item_ids();
+            let revision = self.apply(id, params)?;
+            let (field, item) = self.created_harness_item(&before);
+            return Ok(json!({"revision":revision,(field):item}));
         }
         if id == part_instances::PLACE_PART {
             let before = self.newest_part();
@@ -9337,6 +9359,10 @@ impl Session {
                 | harness::commands::DELETE
                 | harness::commands::LIST
                 | harness::commands::INSPECT
+                | harness::commands::ADD_PLUG
+                | harness::commands::ADD_WIRE
+                | harness::commands::SET_ITEM
+                | harness::commands::DELETE_ITEMS
                 | board::matching_groups::CREATE
                 | board::matching_groups::UPDATE
                 | board::matching_groups::REMOVE
@@ -9521,7 +9547,13 @@ impl Session {
                 self.inspect_net_appearance(params)?;
             }
             part_groups::CREATE | part_groups::UPDATE | part_groups::REMOVE => self.edit_part_group(id, params)?,
-            harness::commands::CREATE | harness::commands::RENAME | harness::commands::DELETE => self.edit_harness(id, params)?,
+            harness::commands::CREATE
+            | harness::commands::RENAME
+            | harness::commands::DELETE
+            | harness::commands::ADD_PLUG
+            | harness::commands::ADD_WIRE
+            | harness::commands::SET_ITEM
+            | harness::commands::DELETE_ITEMS => self.edit_harness(id, params)?,
             harness::commands::LIST | harness::commands::INSPECT => {
                 self.harness_query(id, params)?;
             }

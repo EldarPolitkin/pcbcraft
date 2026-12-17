@@ -1,11 +1,285 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
-    commands::{CREATE, DELETE, INSPECT, RENAME},
-    model::{Harness, MAX_HARNESSES},
+    commands::{ADD_PLUG, ADD_WIRE, CREATE, DELETE, DELETE_ITEMS, INSPECT, RENAME, SET_ITEM},
+    model::{
+        Cavity, End, Gauge, Harness, ItemPart, MAX_CAVITIES, MAX_HARNESSES, MAX_ITEMS, Plug, PlugKind, Wire, next_designator, split_endpoint,
+        valid_designator,
+    },
 };
-use crate::{CommandError, Project, Session};
-use serde_json::{Value, json};
+use crate::{CommandError, Project, Session, library::sources::Catalog, netlist::DefinitionRef};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use uuid::Uuid;
+
+/// A refusal with its stable harness reason first, such as `harness.unknown_cavity: ...`.
+fn refuse(reason: &str, message: String) -> CommandError {
+    CommandError::InvalidParams(format!("{reason}: {message}"))
+}
+
+/// Read a gauge: an AWG number, `{"awg":N}` or `{"mm2_milli":N}`. `None` when it is none of these.
+pub(crate) fn gauge(value: &Value) -> Option<Gauge> {
+    if let Some(awg) = value.as_u64() {
+        return u8::try_from(awg).ok().filter(|awg| *awg <= 50).map(Gauge::Awg);
+    }
+    match serde_json::from_value::<Gauge>(value.clone()).ok()? {
+        Gauge::Awg(awg) if awg <= 50 => Some(Gauge::Awg(awg)),
+        Gauge::Mm2Milli(milli) if (1..=1_000_000).contains(&milli) => Some(Gauge::Mm2Milli(milli)),
+        _ => None,
+    }
+}
+
+/// Read an optional bounded text parameter, trimmed.
+fn text(params: &Value, name: &str) -> String {
+    params[name].as_str().map(str::trim).unwrap_or_default().to_owned()
+}
+
+/// Read a native part reference parameter.
+fn part(value: &Value) -> Result<DefinitionRef, CommandError> {
+    serde_json::from_value(value.clone()).map_err(|error| CommandError::InvalidParams(format!("Invalid part reference: {error}")))
+}
+
+/// Check a designator: valid characters and not used by another plug or wire of `harness`.
+fn check_designator(harness: &Harness, designator: &str, except: Option<Uuid>) -> Result<(), CommandError> {
+    if !valid_designator(designator) {
+        return Err(refuse("harness.invalid_designator", format!("Designator {designator:?} must be 1-32 characters with no spaces or colons.")));
+    }
+    let taken = harness.plugs.iter().map(|plug| (plug.id, &plug.designator)).chain(harness.wires.iter().map(|wire| (wire.id, &wire.designator)));
+    if taken.into_iter().any(|(id, name)| Some(id) != except && name.eq_ignore_ascii_case(designator)) {
+        return Err(refuse("harness.designator_in_use", format!("Designator {designator} is already used in this harness.")));
+    }
+    Ok(())
+}
+
+/// Resolve an endpoint such as `X1:6` to a cavity end of `harness`.
+fn endpoint(harness: &Harness, text: &str) -> Result<End, CommandError> {
+    let (reference, cavity) = split_endpoint(text);
+    let plug = harness.plug(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No plug {reference} in this harness.")))?;
+    let found = plug.cavity(cavity).ok_or_else(|| {
+        refuse("harness.unknown_cavity", format!("Plug {} has no cavity {}.", plug.designator, cavity.unwrap_or("(name one, such as X1:1)")))
+    })?;
+    Ok(End::Cavity { plug: plug.id, cavity: found.name.clone() })
+}
+
+/// Refuse when another wire already ends on the cavity `end`.
+fn check_free(harness: &Harness, end: &End, except: Option<Uuid>) -> Result<(), CommandError> {
+    if let End::Cavity { plug, cavity } = end
+        && let Some(wire) = harness.wire_on(*plug, cavity, except)
+    {
+        return Err(refuse(
+            "harness.cavity_in_use",
+            format!("{} already holds wire {}; join two wires with a splice.", harness.end_text(end), wire.designator),
+        ));
+    }
+    Ok(())
+}
+
+/// Build a new plug from `harness.add_plug` parameters.
+fn new_plug(harness: &Harness, params: &Value) -> Result<Plug, CommandError> {
+    if harness.plugs.len() >= MAX_ITEMS {
+        return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} plugs.")));
+    }
+    let kind = match params["kind"].as_str() {
+        Some("terminal") => PlugKind::Terminal,
+        _ => PlugKind::Connector,
+    };
+    let names: Vec<String> = match &params["cavities"] {
+        Value::Null => vec!["1".into()],
+        Value::Array(names) => names.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        count => (1..=count.as_u64().unwrap_or(1).min(MAX_CAVITIES as u64)).map(|n| n.to_string()).collect(),
+    };
+    if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
+        return Err(refuse("harness.invalid_cavities", "Cavity names must be unique.".into()));
+    }
+    let labels: Vec<&str> = params["labels"].as_array().map(|labels| labels.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    if labels.len() > names.len() {
+        return Err(refuse("harness.invalid_cavities", format!("{} labels for {} cavities.", labels.len(), names.len())));
+    }
+    let designator = match params["designator"].as_str().map(str::trim) {
+        Some(designator) if !designator.is_empty() => designator.to_owned(),
+        _ => next_designator(if kind == PlugKind::Terminal { "T" } else { "X" }, harness.designators()),
+    };
+    check_designator(harness, &designator, None)?;
+    let cavities = names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| Cavity {
+            name,
+            label: labels.get(index).map(|label| label.trim().to_owned()).unwrap_or_default(),
+            contact: None,
+            plugged: false,
+        })
+        .collect();
+    let item = ItemPart {
+        part: if params["part"].is_null() { None } else { Some(part(&params["part"])?) },
+        description: text(params, "description"),
+        manufacturer: text(params, "manufacturer"),
+        mpn: text(params, "mpn"),
+    };
+    Ok(Plug { id: crate::fresh_id()?, designator, kind, item, cavities, mates: None, accessories: Vec::new(), position: None })
+}
+
+/// Build a new wire from `harness.add_wire` parameters, checking both ends.
+fn new_wire(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Wire, CommandError> {
+    if harness.wires.len() >= MAX_ITEMS {
+        return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} wires.")));
+    }
+    let from = endpoint(harness, params["from"].as_str().unwrap_or_default())?;
+    let to = endpoint(harness, params["to"].as_str().unwrap_or_default())?;
+    if from == to {
+        return Err(refuse("harness.same_cavity", "A wire needs two different ends.".into()));
+    }
+    check_free(harness, &from, None)?;
+    check_free(harness, &to, None)?;
+    let (spec, gauge, od_um) = if params["spec"].is_null() {
+        let gauge = gauge(&params["gauge"]).ok_or_else(|| refuse("harness.missing_gauge", "Give a wire `spec` part or a `gauge`.".into()))?;
+        (ItemPart::default(), gauge, None)
+    } else {
+        let spec = super::library::wire_spec(libraries, &part(&params["spec"])?).map_err(|reason| refuse("harness.invalid_spec", reason))?;
+        (spec.item, spec.gauge, spec.od_um)
+    };
+    let designator = match params["designator"].as_str().map(str::trim) {
+        Some(designator) if !designator.is_empty() => designator.to_owned(),
+        _ => next_designator("W", harness.designators()),
+    };
+    check_designator(harness, &designator, None)?;
+    let net = Some(text(params, "net")).filter(|net| !net.is_empty());
+    Ok(Wire {
+        id: crate::fresh_id()?,
+        designator,
+        spec,
+        gauge,
+        color: text(params, "color"),
+        net,
+        od_um,
+        from,
+        to,
+        length: None,
+        path: Vec::new(),
+        group: None,
+        spare: params["spare"].as_bool().unwrap_or(false),
+        strip_um: [0; 2],
+        slack_um: [0; 2],
+    })
+}
+
+/// Read a text field of `harness.set_item`, bounded like the add commands.
+fn field_text(name: &str, value: &Value) -> Result<String, CommandError> {
+    value
+        .as_str()
+        .filter(|text| text.chars().count() <= super::commands::MAX_TEXT)
+        .map(|text| text.trim().to_owned())
+        .ok_or_else(|| CommandError::InvalidParams(format!("Field {name} must be a text of up to 200 characters.")))
+}
+
+/// Apply `harness.set_item` fields to one plug.
+fn set_plug(harness: &Harness, mut plug: Plug, fields: &Map<String, Value>) -> Result<Plug, CommandError> {
+    for (name, value) in fields {
+        match name.as_str() {
+            "designator" => {
+                let designator = field_text(name, value)?;
+                check_designator(harness, &designator, Some(plug.id))?;
+                plug.designator = designator;
+            }
+            "description" => plug.item.description = field_text(name, value)?,
+            "manufacturer" => plug.item.manufacturer = field_text(name, value)?,
+            "mpn" => plug.item.mpn = field_text(name, value)?,
+            "part" if value.is_null() => plug.item.part = None,
+            "part" => plug.item.part = Some(part(value)?),
+            "labels" => {
+                let labels = value
+                    .as_array()
+                    .filter(|labels| labels.len() <= plug.cavities.len())
+                    .ok_or_else(|| refuse("harness.invalid_cavities", format!("Field labels must list at most {} labels.", plug.cavities.len())))?;
+                for (cavity, label) in plug.cavities.iter_mut().zip(labels) {
+                    cavity.label = field_text("labels", label)?;
+                }
+            }
+            other => return Err(refuse("harness.unknown_field", format!("A plug has no field {other}."))),
+        }
+    }
+    Ok(plug)
+}
+
+/// Apply `harness.set_item` fields to one wire.
+fn set_wire(harness: &Harness, libraries: &Catalog, mut wire: Wire, fields: &Map<String, Value>) -> Result<Wire, CommandError> {
+    for (name, value) in fields {
+        match name.as_str() {
+            "designator" => {
+                let designator = field_text(name, value)?;
+                check_designator(harness, &designator, Some(wire.id))?;
+                wire.designator = designator;
+            }
+            "color" => wire.color = field_text(name, value)?,
+            "net" if value.is_null() => wire.net = None,
+            "net" => wire.net = Some(field_text(name, value)?).filter(|net| !net.is_empty()),
+            "gauge" => {
+                wire.gauge = gauge(value)
+                    .ok_or_else(|| CommandError::InvalidParams("Field gauge must be an AWG number, {\"awg\":N} or {\"mm2_milli\":N}.".into()))?
+            }
+            "spec" if value.is_null() => {
+                wire.spec.part = None;
+                wire.od_um = None;
+            }
+            "spec" => {
+                let spec = super::library::wire_spec(libraries, &part(value)?).map_err(|reason| refuse("harness.invalid_spec", reason))?;
+                wire.spec = ItemPart { manufacturer: wire.spec.manufacturer, mpn: wire.spec.mpn, ..spec.item };
+                wire.gauge = spec.gauge;
+                wire.od_um = spec.od_um;
+            }
+            "spare" => wire.spare = value.as_bool().ok_or_else(|| CommandError::InvalidParams("Field spare must be true or false.".into()))?,
+            "description" => wire.spec.description = field_text(name, value)?,
+            "manufacturer" => wire.spec.manufacturer = field_text(name, value)?,
+            "mpn" => wire.spec.mpn = field_text(name, value)?,
+            other => return Err(refuse("harness.unknown_field", format!("A wire has no field {other}."))),
+        }
+    }
+    Ok(wire)
+}
+
+/// The harness after `harness.set_item`.
+fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Harness, CommandError> {
+    let reference = params["item"].as_str().unwrap_or_default();
+    let fields = params["fields"].as_object().ok_or_else(|| CommandError::InvalidParams("`fields` must be an object.".into()))?;
+    let mut next = harness.clone();
+    if let Some(plug) = harness.plug(reference) {
+        let changed = set_plug(harness, plug.clone(), fields)?;
+        if let Some(slot) = next.plugs.iter_mut().find(|item| item.id == plug.id) {
+            *slot = changed;
+        }
+    } else if let Some(wire) = harness.wire(reference) {
+        let changed = set_wire(harness, libraries, wire.clone(), fields)?;
+        if let Some(slot) = next.wires.iter_mut().find(|item| item.id == wire.id) {
+            *slot = changed;
+        }
+    } else {
+        return Err(refuse("harness.unknown_item", format!("No plug or wire {reference} in this harness.")));
+    }
+    Ok(next)
+}
+
+/// The harness after `harness.delete_items`. A plug that keeps a wire is refused.
+fn delete_items(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
+    let mut plugs = BTreeSet::new();
+    let mut wires = BTreeSet::new();
+    for reference in params["items"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if let Some(plug) = harness.plug(reference) {
+            plugs.insert(plug.id);
+        } else if let Some(wire) = harness.wire(reference) {
+            wires.insert(wire.id);
+        } else {
+            return Err(refuse("harness.unknown_item", format!("No plug or wire {reference} in this harness.")));
+        }
+    }
+    let ends_on = |end: &End| matches!(end, End::Cavity { plug, .. } if plugs.contains(plug));
+    if let Some(wire) = harness.wires.iter().find(|wire| !wires.contains(&wire.id) && (ends_on(&wire.from) || ends_on(&wire.to))) {
+        let plug = [&wire.from, &wire.to].into_iter().find(|end| ends_on(end)).map(|end| harness.end_text(end)).unwrap_or_default();
+        return Err(refuse("harness.item_in_use", format!("Wire {} ends on {plug}; delete it too, or first.", wire.designator)));
+    }
+    let mut next = harness.clone();
+    next.plugs.retain(|plug| !plugs.contains(&plug.id));
+    next.wires.retain(|wire| !wires.contains(&wire.id));
+    Ok(next)
+}
 
 /// Find the harness a `harness` parameter names: its UUID, or its name without regard to case.
 fn resolve(project: &Project, params: &Value) -> Result<Uuid, CommandError> {
@@ -35,8 +309,9 @@ fn new_name(project: &Project, params: &Value, renamed: Option<Uuid>) -> Result<
 }
 
 impl Session {
-    /// Run `harness.create`, `harness.rename` or `harness.delete` as one undo step. A rename to
-    /// the current name publishes nothing. The project adopts the folder layout on its first harness.
+    /// Run a harness edit (`create`, `rename`, `delete`, `add_plug`, `add_wire`, `set_item`,
+    /// `delete_items`) as one undo step. An edit that changes nothing publishes nothing. The
+    /// project adopts the folder layout on its first harness.
     pub(crate) fn edit_harness(&mut self, command: &str, params: &Value) -> Result<(), CommandError> {
         self.check_revision(params)?;
         let original = self.open_project()?;
@@ -58,6 +333,29 @@ impl Session {
                 original.with_harness(Harness { name, ..previous.clone() })
             }
             DELETE => original.without_harness(resolve(original, params)?),
+            ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS => {
+                let id = resolve(original, params)?;
+                let Some(harness) = original.harness(id) else { return Err(CommandError::InvalidParams("Unknown harness.".into())) };
+                let mut next = match command {
+                    ADD_PLUG => {
+                        let mut next = harness.clone();
+                        next.plugs.push(new_plug(harness, params)?);
+                        next
+                    }
+                    ADD_WIRE => {
+                        let mut next = harness.clone();
+                        next.wires.push(new_wire(harness, &self.libraries, params)?);
+                        next
+                    }
+                    SET_ITEM => set_item(harness, &self.libraries, params)?,
+                    _ => delete_items(harness, params)?,
+                };
+                next.sort();
+                if next == *harness {
+                    return Ok(());
+                }
+                original.with_harness(next)
+            }
             _ => return Err(CommandError::Unavailable(format!("{command} is not a harness edit."))),
         };
         super::model::validate(next.harnesses()).map_err(CommandError::InvalidParams)?;
@@ -84,6 +382,27 @@ impl Session {
     /// The ID of the one harness in this project that `before` lacks, for the `harness.create` reply.
     pub(crate) fn created_harness(&self, before: &[Uuid]) -> Option<Uuid> {
         self.project.as_ref()?.harnesses().map(|harness| harness.id).find(|id| !before.contains(id))
+    }
+
+    /// The IDs of every plug and wire in the open project's harnesses.
+    pub(crate) fn harness_item_ids(&self) -> BTreeSet<Uuid> {
+        let Some(project) = self.project.as_ref() else { return BTreeSet::new() };
+        project.harnesses().flat_map(|harness| harness.plugs.iter().map(|plug| plug.id).chain(harness.wires.iter().map(|wire| wire.id))).collect()
+    }
+
+    /// The reply field and `{id, designator}` of the one plug or wire that `before` lacks, for
+    /// the `harness.add_plug` and `harness.add_wire` replies.
+    pub(crate) fn created_harness_item(&self, before: &BTreeSet<Uuid>) -> (&'static str, Value) {
+        let Some(project) = self.project.as_ref() else { return ("item", Value::Null) };
+        for harness in project.harnesses() {
+            if let Some(plug) = harness.plugs.iter().find(|plug| !before.contains(&plug.id)) {
+                return ("plug", json!({"id":plug.id,"designator":plug.designator}));
+            }
+            if let Some(wire) = harness.wires.iter().find(|wire| !before.contains(&wire.id)) {
+                return ("wire", json!({"id":wire.id,"designator":wire.designator}));
+            }
+        }
+        ("item", Value::Null)
     }
 
     /// The IDs of the open project's harnesses, empty when no project is open.

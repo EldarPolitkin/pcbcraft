@@ -727,6 +727,12 @@ Harness workspace. `harness.create` returns the new harness UUID in `harness`.
 takes a UUID or a name. The commands run headless and live. See
 [harness storage](harness/storage.md).
 
+`harness.add_plug`, `harness.add_wire`, `harness.set_item` and
+`harness.delete_items` edit plugs and wires, one undo step each. Items take a
+UUID or a designator (`X1`, `W1`); a wire end is `X1:6`. `add_plug` and
+`add_wire` return the new item's `id` and `designator`. See
+[harness commands](harness/commands.md).
+
 ## Desktop diagnostic logs
 
 Open **Report a bug → Local diagnostics** and set **Log file** to **INFO**

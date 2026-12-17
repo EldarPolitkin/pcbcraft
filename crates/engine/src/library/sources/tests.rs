@@ -266,6 +266,7 @@ fn builtin_switches_are_independent_reversible_and_keep_pinned_projects() {
     session.set_builtin_library_enabled("power", false).unwrap();
     assert!(session.libraries().latest_symbol("simulation", "voltage-source").is_some());
     session.set_builtin_library_enabled("simulation", false).unwrap();
+    session.set_builtin_library_enabled("harness-basics", false).unwrap();
     assert!(session.libraries().search("", None).is_empty());
     session.set_builtin_library_enabled("basic-components", true).unwrap();
     assert!(session.libraries().latest_symbol("basic-components", "resistor").is_some());

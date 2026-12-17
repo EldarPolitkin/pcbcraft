@@ -1,0 +1,18 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "harness-basics",
+  "id": "ring-terminal-m4",
+  "revision": 1,
+  "name": "Ring terminal M4",
+  "license": "MIT OR Apache-2.0",
+  "source": {"kind": "original", "reference": "PCBcraft harness basics", "locator": "libraries/harness-basics"},
+  "category": {"definition": {"library": "harness-basics", "id": "contact", "revision": 1}},
+  "fixed_parameters": {
+    "harness-basics:cross-section-min": {"type": "integer", "value": 500},
+    "harness-basics:cross-section-max": {"type": "integer", "value": 1000},
+    "harness-basics:stud-size": {"type": "text", "value": "M4"}
+  },
+  "packages": {},
+  "description": "Generic insulated ring terminal for an M4 stud",
+  "keywords": ["terminal", "ring", "harness"]
+}

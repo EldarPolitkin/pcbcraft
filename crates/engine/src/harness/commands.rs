@@ -1,5 +1,6 @@
 //! The `harness.*` command descriptors. GUI and MCP run the same commands through the
 //! ordinary engine catalog; edits take `expected_revision` and are one undo step each.
+use super::model::{MAX_CAVITIES, MAX_DESIGNATOR, MAX_ITEMS};
 use crate::{Command, EXPECTED_REVISION, Param, ParamKind};
 use serde_json::{Value, json};
 
@@ -13,36 +14,138 @@ pub const DELETE: &str = "harness.delete";
 pub const LIST: &str = "harness.list";
 /// Read one harness in full.
 pub const INSPECT: &str = "harness.inspect";
+/// Add a connector or a terminal.
+pub const ADD_PLUG: &str = "harness.add_plug";
+/// Add a wire between two cavities.
+pub const ADD_WIRE: &str = "harness.add_wire";
+/// Change fields of one plug or wire.
+pub const SET_ITEM: &str = "harness.set_item";
+/// Delete plugs and wires.
+pub const DELETE_ITEMS: &str = "harness.delete_items";
 
 /// The longest harness reference a parameter accepts: a UUID or a name.
 const MAX_REFERENCE: usize = 200;
+
+/// The longest text field of an item, such as a description or a colour.
+pub(crate) const MAX_TEXT: usize = 200;
 
 /// Harness command parameters with their own bounds.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Parameter {
     /// A harness UUID or its name.
     Harness,
+    /// One plug or wire: its UUID or designator.
+    Item,
+    /// A list of plug or wire references.
+    Items,
+    /// A wire end: `X1:6`, or a one-cavity plug `T1`.
+    Endpoint,
+    /// `connector` or `terminal`.
+    PlugKind,
+    /// A cavity count, or the cavity names in order.
+    Cavities,
+    /// One label per cavity.
+    Labels,
+    /// A bounded text such as a designator, description or colour.
+    Text,
+    /// A native part reference `{library, id, revision}`.
+    Part,
+    /// A gauge: an AWG number, or `{"awg":N}` / `{"mm2_milli":N}`.
+    Gauge,
+    /// The fields `harness.set_item` changes.
+    Fields,
+}
+
+/// Whether `value` is a native part reference with a library, an ID and a revision.
+fn part_reference(value: &Value) -> bool {
+    value.as_object().is_some_and(|fields| fields.len() == 3)
+        && value["library"].as_str().is_some_and(|text| !text.is_empty() && text.len() <= MAX_REFERENCE)
+        && value["id"].as_str().is_some_and(|text| !text.is_empty() && text.len() <= MAX_REFERENCE)
+        && value["revision"].as_u64().is_some_and(|revision| revision >= 1 && revision <= u64::from(u32::MAX))
+}
+
+/// Whether `value` is a reference string within the bound.
+fn reference(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| !text.is_empty() && text.chars().count() <= MAX_REFERENCE)
 }
 
 impl Parameter {
     /// The parameter's JSON schema.
     pub(crate) fn schema(self) -> Value {
+        let reference = json!({"type":"string","minLength":1,"maxLength":MAX_REFERENCE});
+        let part = json!({"type":"object","required":["library","id","revision"],"additionalProperties":false,"properties":{"library":{"type":"string"},"id":{"type":"string"},"revision":{"type":"integer","minimum":1}}});
         match self {
-            Self::Harness => json!({"type":"string","minLength":1,"maxLength":MAX_REFERENCE}),
+            Self::Harness | Self::Item | Self::Endpoint => reference,
+            Self::Items => json!({"type":"array","minItems":1,"maxItems":MAX_ITEMS,"items":reference}),
+            Self::PlugKind => json!({"type":"string","enum":["connector","terminal"]}),
+            Self::Cavities => json!({"oneOf":[
+                {"type":"integer","minimum":1,"maximum":MAX_CAVITIES},
+                {"type":"array","minItems":1,"maxItems":MAX_CAVITIES,"items":{"type":"string","minLength":1,"maxLength":MAX_DESIGNATOR}}
+            ]}),
+            Self::Labels => json!({"type":"array","maxItems":MAX_CAVITIES,"items":{"type":"string","maxLength":MAX_TEXT}}),
+            Self::Text => json!({"type":"string","maxLength":MAX_TEXT}),
+            Self::Part => part,
+            Self::Gauge => json!({"oneOf":[
+                {"type":"integer","minimum":0,"maximum":50},
+                {"type":"object","required":["awg"],"additionalProperties":false,"properties":{"awg":{"type":"integer","minimum":0,"maximum":50}}},
+                {"type":"object","required":["mm2_milli"],"additionalProperties":false,"properties":{"mm2_milli":{"type":"integer","minimum":1,"maximum":1_000_000}}}
+            ]}),
+            Self::Fields => json!({"type":"object","minProperties":1,"maxProperties":16}),
         }
     }
 
     /// Check a raw value against the schema's bounds before the command reads it.
     pub(crate) fn validate(self, value: &Value) -> Result<(), &'static str> {
-        match self {
-            Self::Harness if value.as_str().is_some_and(|text| !text.is_empty() && text.chars().count() <= MAX_REFERENCE) => Ok(()),
-            Self::Harness => Err("must be a harness UUID or name"),
+        let fits = match self {
+            Self::Harness | Self::Item | Self::Endpoint => reference(value),
+            Self::Items => value.as_array().is_some_and(|items| (1..=MAX_ITEMS).contains(&items.len()) && items.iter().all(reference)),
+            Self::PlugKind => matches!(value.as_str(), Some("connector" | "terminal")),
+            Self::Cavities => {
+                value.as_u64().is_some_and(|count| (1..=MAX_CAVITIES as u64).contains(&count))
+                    || value.as_array().is_some_and(|names| {
+                        (1..=MAX_CAVITIES).contains(&names.len())
+                            && names.iter().all(|name| name.as_str().is_some_and(super::model::valid_designator))
+                    })
+            }
+            Self::Labels => value.as_array().is_some_and(|labels| {
+                labels.len() <= MAX_CAVITIES && labels.iter().all(|label| label.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT))
+            }),
+            Self::Text => value.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT),
+            Self::Part => part_reference(value),
+            Self::Gauge => super::edit::gauge(value).is_some(),
+            Self::Fields => value.as_object().is_some_and(|fields| (1..=16).contains(&fields.len())),
+        };
+        if fits {
+            return Ok(());
         }
+        Err(match self {
+            Self::Harness => "must be a harness UUID or name",
+            Self::Item => "must be a plug or wire UUID or designator",
+            Self::Items => "must list 1-4096 plug or wire UUIDs or designators",
+            Self::Endpoint => "must be a plug cavity such as X1:6, or a one-cavity plug such as T1",
+            Self::PlugKind => "must be connector or terminal",
+            Self::Cavities => "must be a cavity count 1-256 or a list of 1-256 cavity names (no spaces or colons)",
+            Self::Labels => "must be a list of up to 256 labels of up to 200 characters",
+            Self::Text => "must be a text of up to 200 characters",
+            Self::Part => "must be a native part reference {library, id, revision}",
+            Self::Gauge => "must be an AWG number 0-50, {\"awg\":N} or {\"mm2_milli\":N}",
+            Self::Fields => "must be an object with 1-16 fields",
+        })
     }
 }
 
 const HARNESS: Param =
     Param { name: "harness", required: true, summary: "Harness UUID from harness.list, or its name", kind: ParamKind::Harness(Parameter::Harness) };
+
+/// A harness parameter of kind `kind`.
+const fn param(name: &'static str, required: bool, summary: &'static str, kind: Parameter) -> Param {
+    Param { name, required, summary, kind: ParamKind::Harness(kind) }
+}
+
+const PART: Param = param("part", false, "Native part reference {library, id, revision}, such as a harness-basics housing", Parameter::Part);
+const DESCRIPTION: Param = param("description", false, "Description, up to 200 characters", Parameter::Text);
+const MANUFACTURER: Param = param("manufacturer", false, "Manufacturer, up to 200 characters", Parameter::Text);
+const MPN: Param = param("mpn", false, "Manufacturer part number, up to 200 characters", Parameter::Text);
 
 /// Whether `id` is a harness command that only reads.
 pub(crate) fn is_read(id: &str) -> bool {
@@ -50,7 +153,7 @@ pub(crate) fn is_read(id: &str) -> bool {
 }
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 5] = [
+pub(crate) const COMMANDS: [Command; 9] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -76,4 +179,55 @@ pub(crate) const COMMANDS: [Command; 5] = [
         params: &[],
     },
     Command { id: INSPECT, title: "Inspect Harness", summary: "Read one harness in full, as stored. Edits nothing.", params: &[HARNESS] },
+    Command {
+        id: ADD_PLUG,
+        title: "Add Harness Plug",
+        summary: "Add a connector (designator X1, X2, ...) or a terminal (T1, T2, ...) with numbered cavities 1..N or named cavities, in one undo step. Returns the new plug's `id` and `designator` in `plug`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("kind", true, "connector or terminal", Parameter::PlugKind),
+            param("cavities", false, "Cavity count (default 1) or the cavity names in order", Parameter::Cavities),
+            param("designator", false, "Designator; default the next free X<n> or T<n>", Parameter::Text),
+            param("labels", false, "One signal label per cavity, in cavity order; blank for none", Parameter::Labels),
+            PART,
+            DESCRIPTION,
+            MANUFACTURER,
+            MPN,
+        ],
+    },
+    Command {
+        id: ADD_WIRE,
+        title: "Add Harness Wire",
+        summary: "Add one wire from a plug cavity to another, such as X1:6 to T1:1, in one undo step. A cavity holds one wire; refusals name harness.unknown_cavity or harness.cavity_in_use. A wire spec part fills the gauge and outer diameter. Returns the new wire's `id` and `designator` (W1, W2, ...) in `wire`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("from", true, "First end: plug cavity such as X1:6", Parameter::Endpoint),
+            param("to", true, "Second end: plug cavity such as T1:1", Parameter::Endpoint),
+            param("spec", false, "Wire spec part {library, id, revision}, such as harness-basics wire-txl-20", Parameter::Part),
+            param("gauge", false, "Gauge when no spec is given: AWG number, {\"awg\":N} or {\"mm2_milli\":N}", Parameter::Gauge),
+            param("color", false, "Insulation colour code such as BK or GN", Parameter::Text),
+            param("net", false, "Net name the wire carries", Parameter::Text),
+            param("designator", false, "Designator; default the next free W<n>", Parameter::Text),
+            Param { name: "spare", required: false, summary: "A spare wire, default false", kind: ParamKind::Flag },
+        ],
+    },
+    Command {
+        id: SET_ITEM,
+        title: "Set Harness Item",
+        summary: "Change fields of one plug or wire in one undo step. Plug fields: designator, description, manufacturer, mpn, part, labels. Wire fields: designator, color, net, gauge, spec, spare, description, manufacturer, mpn. Any other field is refused with harness.unknown_field.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("item", true, "Plug or wire UUID or designator", Parameter::Item),
+            param("fields", true, "Fields to change; null clears net, part or spec", Parameter::Fields),
+        ],
+    },
+    Command {
+        id: DELETE_ITEMS,
+        title: "Delete Harness Items",
+        summary: "Delete plugs and wires in one undo step. A plug with a wire on it is refused with harness.item_in_use unless the wire is deleted too.",
+        params: &[EXPECTED_REVISION, HARNESS, param("items", true, "Plug or wire UUIDs or designators", Parameter::Items)],
+    },
 ];

@@ -1,10 +1,38 @@
 //! The Harness workspace: a project-scoped service pane for wire harnesses. Every action runs an
 //! engine `harness.*` command, so the GUI and MCP share one revision check and one undo history.
+mod canvas;
+mod tables;
+
 use crate::{Dialog, PcbApp, ViewId, editor_windows};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
-use pcbcraft_engine::harness::commands::CREATE;
+use pcbcraft_engine::harness::commands::{ADD_PLUG, ADD_WIRE, CREATE, DELETE_ITEMS, SET_ITEM};
 use serde_json::json;
 use uuid::Uuid;
+
+/// The gauge and colour a wire drawn with the Wire tool starts with; the table edits them after.
+const NEW_WIRE: (u8, &str) = (20, "BK");
+/// The cavity count of a connector placed with the Plug tool.
+const NEW_PLUG_CAVITIES: u64 = 4;
+
+/// What a click on the canvas or the table asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Action {
+    /// Select a plug or wire, or clear the selection.
+    Select(Option<Uuid>),
+    /// A cavity was clicked, by its `X1:6` endpoint.
+    Cavity(String),
+    /// Set a wire's colour.
+    SetColor(Uuid, String),
+}
+
+/// The pointer tool of the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tool {
+    #[default]
+    Select,
+    /// Click a cavity, then another, to add a wire.
+    Wire,
+}
 
 /// The Harness workspace's ribbon tabs, in order.
 pub(super) const TABS: [&str; 5] = ["Capture", "Layout", "Analyze", "Outputs", "View"];
@@ -15,6 +43,13 @@ const VIEW_TAB: usize = 4;
 pub(super) struct State {
     harness: Option<Uuid>,
     tab: usize,
+    tool: Tool,
+    /// The first end of the wire being drawn, such as `X1:6`.
+    pending: Option<String>,
+    /// The plug or wire selected on the canvas and in the table.
+    selection: Option<Uuid>,
+    /// The colour cell being typed in the from-to table.
+    draft: tables::Draft,
 }
 
 impl State {
@@ -25,7 +60,11 @@ impl State {
 
     /// The harness this pane shows, for `app.inspect_editor`.
     pub(super) fn inspect(&self) -> serde_json::Value {
-        json!({"harness": self.harness})
+        let tool = match self.tool {
+            Tool::Select => "select",
+            Tool::Wire => "wire",
+        };
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection})
     }
 }
 
@@ -130,15 +169,27 @@ impl PcbApp {
         let id = self.views.active.id();
         let docked = self.views.host == self.views.main;
         let can_create = self.session.project().is_some() && self.session.available(CREATE);
+        let can_edit = can_create && self.views.active.harness.as_ref().is_some_and(|state| state.harness.is_some());
         let Some(state) = self.views.active.harness.as_mut() else { return };
         let mut tab = state.tab;
         let capture = [tool(ToolIcon::Shared("plus"), "New harness", "Create an empty harness in the project", can_create)];
+        let place = [
+            tool(ToolIcon::Symbol, "Plug", "Add a 4-cavity connector to the harness", can_edit),
+            tool(ToolIcon::Pin, "Terminal", "Add a one-cavity terminal to the harness", can_edit),
+        ];
+        let mut connect = [
+            tool(ToolIcon::Select, "Select", "Select plugs and wires", can_edit),
+            tool(ToolIcon::Wire, "Wire", "Click a cavity, then another, to add a wire", can_edit),
+            tool(ToolIcon::Delete, "Delete", "Delete the selected plug or wire", can_edit && state.selection.is_some()),
+        ];
+        connect[0].active = state.tool == Tool::Select;
+        connect[1].active = state.tool == Tool::Wire;
         let layout = [
             tool(ToolIcon::SplitView, "Split", "Split Harness workspace", true),
             tool(ToolIcon::EditorWindow, if docked { "Detach" } else { "Dock" }, "Detach or dock Harness pane", !crate::IN_BROWSER),
             tool(ToolIcon::EditorWindow, "New window", "Open Harness in a new window", !crate::IN_BROWSER),
         ];
-        let (mut capture_action, mut layout_action) = (None, None);
+        let (mut capture_action, mut layout_action, mut place_action, mut connect_action) = (None, None, None, None);
         let response = workspace::ribbon(
             ui,
             "Harness",
@@ -149,6 +200,8 @@ impl PcbApp {
             |ui, shown| {
                 if shown == 0 {
                     capture_action = workspace::ribbon_group(ui, "Harness", &capture);
+                    place_action = workspace::ribbon_group(ui, "Place", &place);
+                    connect_action = workspace::ribbon_group(ui, "Connect", &connect);
                 }
                 if shown == VIEW_TAB {
                     layout_action = workspace::ribbon_group(ui, "Layout", &layout);
@@ -156,8 +209,21 @@ impl PcbApp {
             },
         );
         state.tab = tab;
+        match connect_action {
+            Some(0) => (state.tool, state.pending) = (Tool::Select, None),
+            Some(1) => state.tool = Tool::Wire,
+            _ => {}
+        }
         if capture_action == Some(0) {
             self.new_harness(id);
+        }
+        match place_action {
+            Some(0) => self.harness_command(id, ADD_PLUG, json!({"kind":"connector","cavities":NEW_PLUG_CAVITIES})),
+            Some(1) => self.harness_command(id, ADD_PLUG, json!({"kind":"terminal"})),
+            _ => {}
+        }
+        if connect_action == Some(2) {
+            self.delete_harness_selection(id);
         }
         if let Some(action) = layout_action {
             match action {
@@ -174,15 +240,61 @@ impl PcbApp {
         }
     }
 
-    /// Paint one Harness pane: the project's harnesses, or the empty-state introduction when it has none.
+    /// Run a harness item command on pane `id`'s harness at the current revision, as one undo
+    /// step. A refusal shows in the status bar.
+    fn harness_command(&mut self, id: ViewId, command: &str, mut params: serde_json::Value) {
+        let Some(harness) = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness) else { return };
+        params["harness"] = json!(harness);
+        params["expected_revision"] = json!(self.session.revision());
+        if let Some(error) = self.run_project_command(command, &params, None) {
+            self.message = Some(error.to_string());
+        }
+    }
+
+    /// Delete the plug or wire selected in pane `id` with `harness.delete_items`.
+    fn delete_harness_selection(&mut self, id: ViewId) {
+        let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
+        let Some(item) = state.selection.take() else { return };
+        self.harness_command(id, DELETE_ITEMS, json!({"items":[item]}));
+    }
+
+    /// Act on a canvas or table click in pane `id`: select, pick a wire end, or set a colour.
+    fn harness_action(&mut self, id: ViewId, action: Action) {
+        let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
+        match action {
+            Action::Select(item) => state.selection = item,
+            Action::Cavity(endpoint) if state.tool == Tool::Wire => match state.pending.take() {
+                None => state.pending = Some(endpoint),
+                Some(from) if from == endpoint => {}
+                Some(from) => {
+                    let (gauge, color) = NEW_WIRE;
+                    self.harness_command(id, ADD_WIRE, json!({"from":from,"to":endpoint,"gauge":gauge,"color":color}));
+                }
+            },
+            Action::Cavity(_) => {}
+            Action::SetColor(wire, color) => self.harness_command(id, SET_ITEM, json!({"item":wire,"fields":{"color":color}})),
+        }
+    }
+
+    /// Paint one Harness pane: the harness picker, then the wiring canvas beside the from-to
+    /// table, or the empty-state introduction when the project has no harness.
     pub(crate) fn harness_pane(&mut self, ui: &mut egui::Ui, id: ViewId) {
         ui.painter().rect_filled(ui.max_rect(), 0, pcbcraft_chrome::Tokens::get().backdrop);
         let mut rows: Vec<(Uuid, String)> =
             self.session.project().map(|project| project.harnesses().map(|harness| (harness.id, harness.name.clone())).collect()).unwrap_or_default();
         rows.sort_by_cached_key(|(_, name)| name.to_lowercase());
-        let Some(selected) = self.views.view(id).and_then(|view| view.harness.as_ref()).map(|state| state.harness) else { return };
+        let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
+        // Show the first harness when none is chosen or the chosen one was deleted.
+        if !rows.iter().any(|(harness, _)| Some(*harness) == state.harness) {
+            state.harness = rows.first().map(|(harness, _)| *harness);
+            state.selection = None;
+            state.pending = None;
+        }
+        let (selected, selection, pending, mut draft) = (state.harness, state.selection, state.pending.clone(), state.draft.take());
+        let shown = selected.and_then(|harness| self.session.project()?.harness(harness).cloned());
         let mut clicked = None;
         let mut action = pcbcraft_chrome::empty_state::Action::None;
+        let mut item_action = None;
         let enabled = self.session.available(CREATE);
         ui.scope_builder(egui::UiBuilder::new().id_salt(("harness_pane", id.0)).max_rect(ui.max_rect().shrink(16.0)), |ui| {
             if rows.is_empty() {
@@ -196,13 +308,33 @@ impl PcbApp {
                 );
                 return;
             }
-            ui.label(pcbcraft_chrome::shell::dim(format!("Harnesses ({})", rows.len())));
-            for (harness, name) in &rows {
-                if ui.selectable_label(selected == Some(*harness), name).clicked() {
-                    clicked = Some(*harness);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(pcbcraft_chrome::shell::dim(format!("Harnesses ({})", rows.len())));
+                for (harness, name) in &rows {
+                    if ui.selectable_label(selected == Some(*harness), name).clicked() {
+                        clicked = Some(*harness);
+                    }
                 }
-            }
+            });
+            let Some(harness) = &shown else { return };
+            let rest = ui.available_rect_before_wrap();
+            let table_width = (rest.width() * 0.42).clamp(260.0, 520.0).min(rest.width() * 0.6);
+            let canvas_rect = egui::Rect::from_min_max(rest.min, egui::pos2(rest.right() - table_width - 12.0, rest.bottom()));
+            let table_rect = egui::Rect::from_min_max(egui::pos2(rest.right() - table_width, rest.top()), rest.max);
+            let canvas_action = canvas::show(ui, harness, canvas_rect, selection, pending.as_deref());
+            let table = ui
+                .scope_builder(egui::UiBuilder::new().id_salt("harness_table").max_rect(table_rect), |ui| {
+                    tables::show(ui, harness, selection, &mut draft)
+                })
+                .inner;
+            item_action = table.or(canvas_action);
         });
+        if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+            state.draft = draft;
+            if state.tool == Tool::Wire && state.pending.is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                state.pending = None;
+            }
+        }
         match action {
             pcbcraft_chrome::empty_state::Action::Primary if enabled => self.new_harness(id),
             pcbcraft_chrome::empty_state::Action::Secondary => {
@@ -213,7 +345,10 @@ impl PcbApp {
         if let Some(harness) = clicked
             && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
         {
-            state.harness = Some(harness);
+            (state.harness, state.selection, state.pending) = (Some(harness), None, None);
+        }
+        if let Some(item) = item_action {
+            self.harness_action(id, item);
         }
     }
 }

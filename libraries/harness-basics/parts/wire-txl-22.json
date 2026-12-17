@@ -1,0 +1,19 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "harness-basics",
+  "id": "wire-txl-22",
+  "revision": 1,
+  "name": "Wire TXL 22 AWG",
+  "license": "MIT OR Apache-2.0",
+  "source": {"kind": "original", "reference": "PCBcraft harness basics", "locator": "libraries/harness-basics"},
+  "category": {"definition": {"library": "harness-basics", "id": "harness-wire", "revision": 1}},
+  "fixed_parameters": {
+    "harness-basics:gauge-awg": {"type": "integer", "value": 22},
+    "harness-basics:outer-diameter": {"type": "quantity", "value": "0.00118", "unit": "m"},
+    "harness-basics:insulation": {"type": "choice", "value": "xlpe"},
+    "pcbcraft:rated-current": {"type": "quantity", "value": "5", "unit": "A"}
+  },
+  "packages": {},
+  "description": "Thin-wall automotive wire, 22 AWG",
+  "keywords": ["wire", "harness", "22 AWG"]
+}

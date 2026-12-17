@@ -1,0 +1,17 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "harness-basics",
+  "id": "housing-generic-8",
+  "revision": 1,
+  "name": "Generic 8-cavity housing",
+  "license": "MIT OR Apache-2.0",
+  "source": {"kind": "original", "reference": "PCBcraft harness basics", "locator": "libraries/harness-basics"},
+  "category": {"definition": {"library": "harness-basics", "id": "housing", "revision": 1}},
+  "fixed_parameters": {
+    "harness-basics:cavity-count": {"type": "integer", "value": 8},
+    "pcbcraft:pitch": {"type": "quantity", "value": "0.0025", "unit": "m"}
+  },
+  "packages": {},
+  "description": "Generic single-row 8-cavity wire-to-board housing",
+  "keywords": ["housing", "harness", "connector"]
+}

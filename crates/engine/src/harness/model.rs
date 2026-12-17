@@ -162,6 +162,9 @@ pub struct Wire {
     pub color: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net: Option<String>,
+    /// Outer diameter over the insulation, from the wire spec part when it states one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub od_um: Option<Um>,
     pub from: End,
     pub to: End,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -335,6 +338,108 @@ pub struct Release {
     pub digest: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+}
+
+/// The most plugs, wires or cavities on one plug a harness keeps.
+pub const MAX_ITEMS: usize = 4096;
+/// The most cavities one plug has.
+pub const MAX_CAVITIES: usize = 256;
+/// The longest designator or cavity name.
+pub const MAX_DESIGNATOR: usize = 32;
+
+/// Check a designator or cavity name: 1-32 characters, no whitespace, control character or `:`.
+pub(crate) fn valid_designator(text: &str) -> bool {
+    !text.is_empty() && text.chars().count() <= MAX_DESIGNATOR && !text.chars().any(|c| c == ':' || c.is_whitespace() || c.is_control())
+}
+
+/// The first `<prefix>N` (N from 1) that `taken` does not hold, compared without regard to case.
+pub(crate) fn next_designator<'a>(prefix: &str, taken: impl Iterator<Item = &'a str>) -> String {
+    let taken: BTreeSet<String> = taken.map(str::to_lowercase).collect();
+    (1..).map(|n| format!("{prefix}{n}")).find(|name| !taken.contains(&name.to_lowercase())).unwrap_or_default()
+}
+
+/// Split an endpoint `"X1:6"` into its plug reference and cavity name. A bare reference
+/// (`"T1"`) names the plug's only cavity, so the cavity part is `None`.
+pub(crate) fn split_endpoint(text: &str) -> (&str, Option<&str>) {
+    match text.rsplit_once(':') {
+        Some((plug, cavity)) => (plug, Some(cavity)),
+        None => (text, None),
+    }
+}
+
+impl Harness {
+    /// The designators of every plug and wire, for designator allocation and uniqueness.
+    pub(crate) fn designators(&self) -> impl Iterator<Item = &str> + '_ {
+        self.plugs.iter().map(|plug| plug.designator.as_str()).chain(self.wires.iter().map(|wire| wire.designator.as_str()))
+    }
+
+    /// The plug a reference names: its UUID or its designator, without regard to case.
+    pub fn plug(&self, reference: &str) -> Option<&Plug> {
+        let id = Uuid::parse_str(reference).ok();
+        self.plugs.iter().find(|plug| Some(plug.id) == id || plug.designator.eq_ignore_ascii_case(reference))
+    }
+
+    /// The wire a reference names: its UUID or its designator, without regard to case.
+    pub fn wire(&self, reference: &str) -> Option<&Wire> {
+        let id = Uuid::parse_str(reference).ok();
+        self.wires.iter().find(|wire| Some(wire.id) == id || wire.designator.eq_ignore_ascii_case(reference))
+    }
+
+    /// The wire that ends on `plug`'s cavity `cavity`, other than `except`.
+    pub fn wire_on(&self, plug: Uuid, cavity: &str, except: Option<Uuid>) -> Option<&Wire> {
+        let on = |end: &End| matches!(end, End::Cavity { plug: p, cavity: c } if *p == plug && c == cavity);
+        self.wires.iter().find(|wire| Some(wire.id) != except && (on(&wire.from) || on(&wire.to)))
+    }
+
+    /// The `X1:6` text of a wire end, for messages and tables.
+    pub fn end_text(&self, end: &End) -> String {
+        match end {
+            End::Cavity { plug, cavity } => {
+                let designator = self.plugs.iter().find(|item| item.id == *plug).map_or("?", |item| item.designator.as_str());
+                format!("{designator}:{cavity}")
+            }
+            End::Splice { splice } => {
+                self.splices.iter().find(|item| item.id == *splice).map_or_else(|| "splice".into(), |item| item.designator.clone())
+            }
+            End::Open => "open".into(),
+        }
+    }
+
+    /// Sort plugs and wires by designator then UUID, so the stored document is stable.
+    pub(crate) fn sort(&mut self) {
+        self.plugs.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
+        self.wires.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
+    }
+}
+
+/// Order designators so `X2` comes before `X10`: by letters, then by the trailing number.
+fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    let split = |text: &str| {
+        let digits = text.len() - text.bytes().rev().take_while(u8::is_ascii_digit).count();
+        (text[..digits].to_lowercase(), text[digits..].parse::<u64>().unwrap_or(0))
+    };
+    split(a).cmp(&split(b)).then_with(|| a.cmp(b))
+}
+
+impl Plug {
+    /// The cavity a name refers to; a bare plug reference names the only cavity of a one-cavity plug.
+    pub fn cavity(&self, name: Option<&str>) -> Option<&Cavity> {
+        match name {
+            Some(name) => self.cavities.iter().find(|cavity| cavity.name == name),
+            None if self.cavities.len() == 1 => self.cavities.first(),
+            None => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Gauge {
+    /// `20 AWG` or `0.5 mm²`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Awg(awg) => write!(f, "{awg} AWG"),
+            Self::Mm2Milli(milli) => write!(f, "{} mm²", *milli as f64 / 1000.0),
+        }
+    }
 }
 
 /// The stored document: its format tag and the harness.
