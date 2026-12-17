@@ -1,12 +1,12 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
     commands::{
-        ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, PLUG_FROM_BOARD,
-        RENAME, SET_ITEM,
+        ADD_ACCESSORY, ADD_PLUG, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT,
+        MATE, PLUG_FROM_BOARD, RENAME, SET_CAVITY, SET_ITEM,
     },
     model::{
-        Accessory, Cavity, End, Gauge, Harness, ItemPart, MAX_CAVITIES, MAX_HARNESSES, MAX_ITEMS, Mate, Plug, PlugKind, Qty, Wire, next_designator,
-        split_endpoint, valid_designator,
+        Accessory, Cavity, End, Gauge, GroupKind, Harness, ItemPart, MAX_CAVITIES, MAX_HARNESSES, MAX_ITEMS, Mate, Plug, PlugKind, Qty, Wire,
+        next_designator, split_endpoint, valid_designator,
     },
 };
 use crate::{CommandError, Project, Session, library::sources::Catalog, netlist::DefinitionRef};
@@ -73,16 +73,24 @@ fn check_designator(harness: &Harness, designator: &str, except: Option<Uuid>) -
     if !valid_designator(designator) {
         return Err(refuse("harness.invalid_designator", format!("Designator {designator:?} must be 1-32 characters with no spaces or colons.")));
     }
-    let taken = harness.plugs.iter().map(|plug| (plug.id, &plug.designator)).chain(harness.wires.iter().map(|wire| (wire.id, &wire.designator)));
-    if taken.into_iter().any(|(id, name)| Some(id) != except && name.eq_ignore_ascii_case(designator)) {
+    if harness.designated().any(|(id, name)| Some(id) != except && name.eq_ignore_ascii_case(designator)) {
         return Err(refuse("harness.designator_in_use", format!("Designator {designator} is already used in this harness.")));
     }
     Ok(())
 }
 
-/// Resolve an endpoint such as `X1:6` to a cavity end of `harness`.
+/// Resolve an endpoint to a wire end of `harness`: a plug cavity such as `X1:6` (or a one-cavity
+/// plug `T1`), a splice such as `S1`, or `open` for a free end.
 fn endpoint(harness: &Harness, text: &str) -> Result<End, CommandError> {
     let (reference, cavity) = split_endpoint(text);
+    if cavity.is_none() && harness.plug(reference).is_none() {
+        if let Some(splice) = harness.splice(reference) {
+            return Ok(End::Splice { splice: splice.id });
+        }
+        if reference.eq_ignore_ascii_case("open") {
+            return Ok(End::Open);
+        }
+    }
     let plug = harness.plug(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No plug {reference} in this harness.")))?;
     let found = plug.cavity(cavity).ok_or_else(|| {
         refuse("harness.unknown_cavity", format!("Plug {} has no cavity {}.", plug.designator, cavity.unwrap_or("(name one, such as X1:1)")))
@@ -90,15 +98,18 @@ fn endpoint(harness: &Harness, text: &str) -> Result<End, CommandError> {
     Ok(End::Cavity { plug: plug.id, cavity: found.name.clone() })
 }
 
-/// Refuse when another wire already ends on the cavity `end`.
+/// Refuse when another wire already ends on the cavity `end`, or a cavity plug seals it.
 fn check_free(harness: &Harness, end: &End, except: Option<Uuid>) -> Result<(), CommandError> {
-    if let End::Cavity { plug, cavity } = end
-        && let Some(wire) = harness.wire_on(*plug, cavity, except)
-    {
+    let End::Cavity { plug, cavity } = end else { return Ok(()) };
+    if let Some(wire) = harness.wire_on(*plug, cavity, except) {
         return Err(refuse(
             "harness.cavity_in_use",
             format!("{} already holds wire {}; join two wires with a splice.", harness.end_text(end), wire.designator),
         ));
+    }
+    let plugged = harness.plugs.iter().find(|item| item.id == *plug).and_then(|item| item.cavity(Some(cavity))).is_some_and(|found| found.plugged);
+    if plugged {
+        return Err(refuse("harness.cavity_in_use", format!("{} is sealed by a cavity plug; unplug it first.", harness.end_text(end))));
     }
     Ok(())
 }
@@ -156,7 +167,7 @@ fn new_wire(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Wi
     let from = endpoint(harness, params["from"].as_str().unwrap_or_default())?;
     let to = endpoint(harness, params["to"].as_str().unwrap_or_default())?;
     if from == to {
-        return Err(refuse("harness.same_cavity", "A wire needs two different ends.".into()));
+        return Err(refuse("harness.same_cavity", "A wire needs two different ends; at most one may be open.".into()));
     }
     check_free(harness, &from, None)?;
     check_free(harness, &to, None)?;
@@ -287,27 +298,237 @@ fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Ha
     Ok(next)
 }
 
-/// The harness after `harness.delete_items`. A plug that keeps a wire is refused.
+/// The harness after `harness.delete_items`. A plug or splice that keeps a wire is refused;
+/// groups lose deleted members and go when they have none left.
 fn delete_items(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
-    let mut plugs = BTreeSet::new();
-    let mut wires = BTreeSet::new();
+    let mut items = BTreeSet::new();
     for reference in params["items"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        if let Some(plug) = harness.plug(reference) {
-            plugs.insert(plug.id);
-        } else if let Some(wire) = harness.wire(reference) {
-            wires.insert(wire.id);
-        } else {
-            return Err(refuse("harness.unknown_item", format!("No plug or wire {reference} in this harness.")));
-        }
+        let found =
+            harness.designated().find(|(id, designator)| Uuid::parse_str(reference).ok() == Some(*id) || designator.eq_ignore_ascii_case(reference));
+        let (id, _) = found.ok_or_else(|| refuse("harness.unknown_item", format!("No plug, wire, group or splice {reference} in this harness.")))?;
+        items.insert(id);
     }
-    let ends_on = |end: &End| matches!(end, End::Cavity { plug, .. } if plugs.contains(plug));
-    if let Some(wire) = harness.wires.iter().find(|wire| !wires.contains(&wire.id) && (ends_on(&wire.from) || ends_on(&wire.to))) {
-        let plug = [&wire.from, &wire.to].into_iter().find(|end| ends_on(end)).map(|end| harness.end_text(end)).unwrap_or_default();
-        return Err(refuse("harness.item_in_use", format!("Wire {} ends on {plug}; delete it too, or first.", wire.designator)));
+    let ends_on = |end: &End| match end {
+        End::Cavity { plug, .. } => items.contains(plug),
+        End::Splice { splice } => items.contains(splice),
+        End::Open => false,
+    };
+    if let Some(wire) = harness.wires.iter().find(|wire| !items.contains(&wire.id) && (ends_on(&wire.from) || ends_on(&wire.to))) {
+        let item = [&wire.from, &wire.to].into_iter().find(|end| ends_on(end)).map(|end| harness.end_text(end)).unwrap_or_default();
+        return Err(refuse("harness.item_in_use", format!("Wire {} ends on {item}; delete it too, or first.", wire.designator)));
     }
     let mut next = harness.clone();
-    next.plugs.retain(|plug| !plugs.contains(&plug.id));
-    next.wires.retain(|wire| !wires.contains(&wire.id));
+    next.plugs.retain(|plug| !items.contains(&plug.id));
+    next.wires.retain(|wire| !items.contains(&wire.id));
+    next.groups.retain(|group| !items.contains(&group.id));
+    next.splices.retain(|splice| !items.contains(&splice.id));
+    prune(&mut next);
+    Ok(next)
+}
+
+/// Drop references to deleted items: group members, a wire's cable, a shield's drain and
+/// termination. A group left with no members goes too, and so on up, so a shield over a deleted
+/// cable goes with it.
+fn prune(harness: &mut Harness) {
+    loop {
+        let wires: BTreeSet<Uuid> = harness.wires.iter().map(|wire| wire.id).collect();
+        let groups: BTreeSet<Uuid> = harness.groups.iter().map(|group| group.id).collect();
+        let plugs: BTreeSet<Uuid> = harness.plugs.iter().map(|plug| plug.id).collect();
+        let splices: BTreeSet<Uuid> = harness.splices.iter().map(|splice| splice.id).collect();
+        for group in &mut harness.groups {
+            group.members.retain(|member| wires.contains(member) || groups.contains(member));
+            if let GroupKind::Shield { drain, termination } = &mut group.kind {
+                drain.take_if(|drain| !wires.contains(drain));
+                let gone = match termination {
+                    End::Cavity { plug, .. } => !plugs.contains(plug),
+                    End::Splice { splice } => !splices.contains(splice),
+                    End::Open => false,
+                };
+                if gone {
+                    *termination = End::Open;
+                }
+            }
+        }
+        let before = harness.groups.len();
+        harness.groups.retain(|group| !group.members.is_empty());
+        if harness.groups.len() == before {
+            break;
+        }
+    }
+    let groups: BTreeSet<Uuid> = harness.groups.iter().map(|group| group.id).collect();
+    for wire in &mut harness.wires {
+        wire.group.take_if(|group| !groups.contains(group));
+    }
+}
+
+/// The wire IDs a list of references names, each once. Every reference must name a wire.
+fn wire_ids(harness: &Harness, references: &Value) -> Result<Vec<Uuid>, CommandError> {
+    let mut ids = Vec::new();
+    for reference in references.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let wire = harness.wire(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No wire {reference} in this harness.")))?;
+        if !ids.contains(&wire.id) {
+            ids.push(wire.id);
+        }
+    }
+    Ok(ids)
+}
+
+/// The sourcing record of an item from its `part`, `description`, `manufacturer` and `mpn` parameters.
+fn item_part(params: &Value) -> Result<ItemPart, CommandError> {
+    Ok(ItemPart {
+        part: if params["part"].is_null() { None } else { Some(part(&params["part"])?) },
+        description: text(params, "description"),
+        manufacturer: text(params, "manufacturer"),
+        mpn: text(params, "mpn"),
+    })
+}
+
+/// The designator a new item gets: the `designator` parameter, or the next free `<prefix>N`.
+fn new_designator(harness: &Harness, params: &Value, prefix: &str) -> Result<String, CommandError> {
+    let designator = match params["designator"].as_str().map(str::trim) {
+        Some(designator) if !designator.is_empty() => designator.to_owned(),
+        _ => next_designator(prefix, harness.designators()),
+    };
+    check_designator(harness, &designator, None)?;
+    Ok(designator)
+}
+
+/// The harness after `harness.group`: a cable or a pair of wires, or a shield over wires and
+/// groups. A wire is in at most one cable and one pair, and an item under at most one shield.
+fn group(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
+    if harness.groups.len() >= MAX_ITEMS {
+        return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} groups.")));
+    }
+    let kind_name = params["kind"].as_str().unwrap_or_default();
+    let members: Vec<Uuid> = if kind_name == "shield" {
+        let mut members = Vec::new();
+        for reference in params["members"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let id = harness.wire(reference).map(|wire| wire.id).or_else(|| harness.group(reference).map(|group| group.id));
+            let id = id.ok_or_else(|| refuse("harness.unknown_item", format!("No wire or group {reference} in this harness.")))?;
+            if !members.contains(&id) {
+                members.push(id);
+            }
+        }
+        members
+    } else {
+        wire_ids(harness, &params["members"])?
+    };
+    if members.is_empty() {
+        return Err(refuse("harness.unknown_item", "A group needs at least one member.".into()));
+    }
+    if kind_name == "pair" && members.len() != 2 {
+        return Err(refuse("harness.pair_needs_two", format!("A twisted pair has two wires, not {}.", members.len())));
+    }
+    let same_kind = |group: &&super::model::Group| std::mem::discriminant(&group.kind).eq(&std::mem::discriminant(&kind(kind_name)));
+    if let Some((group, member)) = harness
+        .groups
+        .iter()
+        .filter(same_kind)
+        .find_map(|group| members.iter().find(|member| group.members.contains(member)).map(|member| (group, *member)))
+    {
+        let name = harness.designated().find(|(id, _)| *id == member).map_or("?", |(_, name)| name);
+        return Err(refuse("harness.already_grouped", format!("{name} is already in {} {}.", kind_name, group.designator)));
+    }
+    let (kind, prefix) = match kind_name {
+        "cable" => (GroupKind::Cable { jacket_od_um: params["jacket_od_um"].as_i64().unwrap_or(0) }, "C"),
+        "pair" => {
+            let twist = params["twist_per_m"].as_u64().and_then(|twist| u32::try_from(twist).ok()).unwrap_or(0);
+            (GroupKind::Pair { twist_per_m: twist }, "P")
+        }
+        _ => {
+            let drain = match params["drain"].as_str() {
+                Some(reference) => Some(
+                    harness.wire(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No drain wire {reference} in this harness.")))?.id,
+                ),
+                None => None,
+            };
+            let termination = match params["termination"].as_str() {
+                Some(text) => endpoint(harness, text)?,
+                None => End::Open,
+            };
+            (GroupKind::Shield { drain, termination }, "SH")
+        }
+    };
+    let designator = new_designator(harness, params, prefix)?;
+    let id = crate::fresh_id()?;
+    let mut next = harness.clone();
+    if matches!(kind, GroupKind::Cable { .. }) {
+        for wire in next.wires.iter_mut().filter(|wire| members.contains(&wire.id)) {
+            wire.group = Some(id);
+        }
+    }
+    next.groups.push(super::model::Group { id, designator, kind, members, item: item_part(params)? });
+    Ok(next)
+}
+
+/// A group kind with empty fields, to compare kinds.
+fn kind(name: &str) -> GroupKind {
+    match name {
+        "cable" => GroupKind::Cable { jacket_od_um: 0 },
+        "pair" => GroupKind::Pair { twist_per_m: 0 },
+        _ => GroupKind::Shield { drain: None, termination: End::Open },
+    }
+}
+
+/// The harness after `harness.add_splice`: a new splice joins each wire at its open end (the
+/// `to` end first), or at its `to` end when both ends are taken.
+fn add_splice(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
+    let wires = wire_ids(harness, &params["wires"])?;
+    if wires.len() < 2 {
+        return Err(refuse("harness.splice_needs_two", "A splice joins at least two different wires.".into()));
+    }
+    if harness.splices.len() >= MAX_ITEMS {
+        return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} splices.")));
+    }
+    let designator = new_designator(harness, params, "S")?;
+    let splice = crate::fresh_id()?;
+    let mut next = harness.clone();
+    for wire in next.wires.iter_mut().filter(|wire| wires.contains(&wire.id)) {
+        if wire.from == End::Open && wire.to != End::Open {
+            wire.from = End::Splice { splice };
+        } else {
+            wire.to = End::Splice { splice };
+        }
+    }
+    next.splices.push(super::model::Splice { id: splice, designator, item: item_part(params)?, node: None });
+    Ok(next)
+}
+
+/// The harness after `harness.set_cavity`: seal an empty cavity with a cavity plug, or set or
+/// clear the contact crimped into it.
+fn set_cavity(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
+    let reference = params["plug"].as_str().unwrap_or_default();
+    let plug = harness.plug(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No plug {reference} in this harness.")))?;
+    let name = params["cavity"].as_str().unwrap_or_default();
+    let cavity =
+        plug.cavity(Some(name)).ok_or_else(|| refuse("harness.unknown_cavity", format!("Plug {} has no cavity {name}.", plug.designator)))?;
+    let mut changed = cavity.clone();
+    if let Some(plugged) = params["plugged"].as_bool() {
+        if plugged && let Some(wire) = harness.wire_on(plug.id, name, None) {
+            return Err(refuse(
+                "harness.cavity_in_use",
+                format!("{}:{name} holds wire {}; a cavity plug seals an empty cavity.", plug.designator, wire.designator),
+            ));
+        }
+        changed.plugged = plugged;
+    }
+    match &params["contact"] {
+        Value::Null => {}
+        Value::Object(fields) if fields.is_empty() => changed.contact = None,
+        contact => {
+            changed.contact = Some(ItemPart {
+                part: None,
+                description: text(contact, "description"),
+                manufacturer: text(contact, "manufacturer"),
+                mpn: text(contact, "mpn"),
+            })
+        }
+    }
+    let mut next = harness.clone();
+    if let Some(slot) = next.plugs.iter_mut().find(|item| item.id == plug.id).and_then(|item| item.cavities.iter_mut().find(|item| item.name == name))
+    {
+        *slot = changed;
+    }
     Ok(next)
 }
 
@@ -459,7 +680,8 @@ fn new_name(project: &Project, params: &Value, renamed: Option<Uuid>) -> Result<
 
 impl Session {
     /// Run a harness edit (`create`, `rename`, `delete`, `add_plug`, `add_wire`, `set_item`,
-    /// `delete_items`, `add_accessory`, `import_wireviz`, `import_fromto`, `plug_from_board`, `mate`) as one undo step. An edit that changes nothing publishes nothing. The
+    /// `delete_items`, `add_accessory`, `import_wireviz`, `import_fromto`, `plug_from_board`, `mate`,
+    /// `group`, `add_splice`, `set_cavity`) as one undo step. An edit that changes nothing publishes nothing. The
     /// project adopts the folder layout on its first harness.
     pub(crate) fn edit_harness(&mut self, command: &str, params: &Value) -> Result<(), CommandError> {
         self.check_revision(params)?;
@@ -490,7 +712,8 @@ impl Session {
                 let (harness, _) = super::import::wireviz::parse(params["yaml"].as_str().unwrap_or_default(), &name)?;
                 original.group_candidate()?.with_harness(harness)
             }
-            ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS | ADD_ACCESSORY | IMPORT_FROMTO | PLUG_FROM_BOARD | MATE => {
+            ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS | ADD_ACCESSORY | IMPORT_FROMTO | PLUG_FROM_BOARD | MATE | GROUP | ADD_SPLICE
+            | SET_CAVITY => {
                 let id = resolve(original, params)?;
                 let Some(harness) = original.harness(id) else { return Err(CommandError::InvalidParams("Unknown harness.".into())) };
                 let mut next = match command {
@@ -508,6 +731,9 @@ impl Session {
                     ADD_ACCESSORY => add_accessory(harness, params)?,
                     PLUG_FROM_BOARD => plug_from_board(harness, original, params)?,
                     MATE => mate(harness, original, params)?,
+                    GROUP => group(harness, params)?,
+                    ADD_SPLICE => add_splice(harness, params)?,
+                    SET_CAVITY => set_cavity(harness, params)?,
                     IMPORT_FROMTO => {
                         let separator = if params["separator"].as_str() == Some("\t") { b'\t' } else { b',' };
                         super::import::fromto::apply(harness, params["text"].as_str().unwrap_or_default(), separator)?
@@ -533,7 +759,7 @@ impl Session {
         let project = self.open_project()?;
         if matches!(command, BOM | EXPORT) {
             let harness = project.harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
-            let grid = super::bom::grid(harness);
+            let grid = super::bom::grid(harness, &self.libraries);
             if command == EXPORT {
                 let title = format!("{}-bom", crate::board::assembly::stem(&harness.name, None));
                 return Ok(json!({"revision":self.revision(),"file":grid.file(title, params, 0)?.reply()}));
@@ -559,14 +785,14 @@ impl Session {
         self.project.as_ref()?.harnesses().map(|harness| harness.id).find(|id| !before.contains(id))
     }
 
-    /// The IDs of every plug and wire in the open project's harnesses.
+    /// The IDs of every plug, wire, group and splice in the open project's harnesses.
     pub(crate) fn harness_item_ids(&self) -> BTreeSet<Uuid> {
         let Some(project) = self.project.as_ref() else { return BTreeSet::new() };
-        project.harnesses().flat_map(|harness| harness.plugs.iter().map(|plug| plug.id).chain(harness.wires.iter().map(|wire| wire.id))).collect()
+        project.harnesses().flat_map(|harness| harness.designated().map(|(id, _)| id).collect::<Vec<_>>()).collect()
     }
 
-    /// The reply field and `{id, designator}` of the one plug or wire that `before` lacks, for
-    /// the `harness.add_plug` and `harness.add_wire` replies.
+    /// The reply field and `{id, designator}` of the one plug, wire, group or splice that
+    /// `before` lacks, for the replies of the commands that add one.
     pub(crate) fn created_harness_item(&self, before: &BTreeSet<Uuid>) -> (&'static str, Value) {
         let Some(project) = self.project.as_ref() else { return ("item", Value::Null) };
         for harness in project.harnesses() {
@@ -575,6 +801,12 @@ impl Session {
             }
             if let Some(wire) = harness.wires.iter().find(|wire| !before.contains(&wire.id)) {
                 return ("wire", json!({"id":wire.id,"designator":wire.designator}));
+            }
+            if let Some(group) = harness.groups.iter().find(|group| !before.contains(&group.id)) {
+                return ("group", json!({"id":group.id,"designator":group.designator}));
+            }
+            if let Some(splice) = harness.splices.iter().find(|splice| !before.contains(&splice.id)) {
+                return ("splice", json!({"id":splice.id,"designator":splice.designator}));
             }
         }
         ("item", Value::Null)

@@ -1,11 +1,19 @@
 //! The harness BOM, WireViz compatible: one row per group of equal items, keyed and ordered by
 //! description, unit, manufacturer and MPN, as WireViz groups and sorts its own BOM. Plugs list
 //! one each; accessories list their count, a per-cavity multiplier counted on the plug; wires
-//! list the sum of their lengths in metres. Quantities print with up to three decimals and no
+//! list the sum of their lengths in metres. A multicore cable lists as one `Cable, N x gauge` row
+//! of its longest member's length, and its members list no rows of their own. Cavity contacts
+//! and cavity plugs list one per cavity. Quantities print with up to three decimals and no
 //! trailing zeros, and designators join in natural order.
-use super::model::{Harness, ItemPart, Plug, PlugKind, Qty, Wire, natural};
-use crate::board::assembly::Grid;
-use std::collections::BTreeMap;
+use super::model::{Group, GroupKind, Harness, ItemPart, Plug, PlugKind, Qty, Wire, natural};
+use crate::{
+    board::assembly::Grid,
+    library::{parts::Value, sources::Catalog},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The housing field that names the cavity plug an empty cavity takes.
+pub const CAVITY_PLUG: &str = "harness-basics:cavity-plug";
 
 /// The BOM columns, in WireViz order.
 pub const COLUMNS: [&str; 7] = ["Id", "Description", "Qty", "Unit", "Designators", "Manufacturer", "MPN"];
@@ -31,6 +39,35 @@ fn wire_description(wire: &Wire) -> String {
     joined(&["Wire", &wire.spec.description, &wire.gauge.to_string(), &wire.color])
 }
 
+/// `Cable, <type>, <n> x <gauge>` (or `<n> wires` for mixed gauges), with ` shielded` when a
+/// shield covers it, as WireViz lists a cable that is not a bundle.
+fn cable_description(harness: &Harness, cable: &Group) -> String {
+    let members: Vec<&Wire> = harness.wires.iter().filter(|wire| cable.members.contains(&wire.id)).collect();
+    let mut size = match members.first() {
+        Some(first) if members.iter().all(|wire| wire.gauge == first.gauge) => format!("{} x {}", members.len(), first.gauge),
+        _ => format!("{} wires", members.len()),
+    };
+    if harness.groups.iter().any(|group| matches!(group.kind, GroupKind::Shield { .. }) && group.members.contains(&cable.id)) {
+        size.push_str(" shielded");
+    }
+    joined(&["Cable", &cable.item.description, &size])
+}
+
+/// A wire's nominal length in whole millimetres, which are thousandths of the metre a row counts.
+fn millimetres(wire: &Wire) -> i64 {
+    wire.length.map_or(0, |length| (length.nominal_um + 500).div_euclid(1000))
+}
+
+/// The cavity plug the housing part of `plug` names, if it resolves and names one.
+fn cavity_plug(libraries: &Catalog, plug: &Plug) -> Option<String> {
+    let part = plug.item.part.as_ref()?;
+    let key = crate::library::parts::Reference { library: part.library.clone(), id: part.id.clone(), revision: part.revision };
+    match libraries.resolve_part(&key).ok()?.definition.fixed_parameters.get(CAVITY_PLUG)? {
+        Value::Text { value } if !value.is_empty() => Some(value.clone()),
+        _ => None,
+    }
+}
+
 /// How many of `qty` the plug needs: the count, or one per populated, any or empty cavity.
 fn accessory_count(harness: &Harness, plug: &Plug, qty: Qty) -> i64 {
     let populated = plug.cavities.iter().filter(|cavity| harness.wire_on(plug.id, &cavity.name, None).is_some()).count();
@@ -49,8 +86,9 @@ fn quantity(milli: i64) -> String {
     if fraction == 0 { whole.to_string() } else { format!("{whole}.{fraction:03}").trim_end_matches('0').to_owned() }
 }
 
-/// The BOM table of `harness`. `variant` has no effect until harness variants exist.
-pub(crate) fn grid(harness: &Harness) -> Grid {
+/// The BOM table of `harness`, reading housing parts from `libraries`. `variant` has no effect
+/// until harness variants exist.
+pub(crate) fn grid(harness: &Harness, libraries: &Catalog) -> Grid {
     let mut groups = Groups::new();
     let mut add = |description: String, unit: &str, item: &ItemPart, milli: i64, designator: &str| {
         let (total, designators) = groups.entry((description, unit.to_owned(), item.manufacturer.clone(), item.mpn.clone())).or_default();
@@ -65,11 +103,25 @@ pub(crate) fn grid(harness: &Harness) -> Grid {
             let count = accessory_count(harness, plug, accessory.qty);
             add(accessory.item.description.clone(), &accessory.unit, &accessory.item, count.saturating_mul(1000), &plug.designator);
         }
+        for contact in plug.cavities.iter().filter_map(|cavity| cavity.contact.as_ref()) {
+            add(contact.description.clone(), "pcs", contact, 1000, &plug.designator);
+        }
+        let plugged = plug.cavities.iter().filter(|cavity| cavity.plugged).count();
+        if plugged > 0
+            && let Some(description) = cavity_plug(libraries, plug)
+        {
+            let item = ItemPart { description: description.clone(), ..ItemPart::default() };
+            add(description, "pcs", &item, i64::try_from(plugged).unwrap_or(i64::MAX).saturating_mul(1000), &plug.designator);
+        }
     }
-    for wire in &harness.wires {
-        // Micrometres to whole millimetres, which are thousandths of the metre the row counts.
-        let millimetres = wire.length.map_or(0, |length| (length.nominal_um + 500).div_euclid(1000));
-        add(wire_description(wire), "m", &wire.spec, millimetres, &wire.designator);
+    let mut in_cable = BTreeSet::new();
+    for cable in harness.groups.iter().filter(|group| matches!(group.kind, GroupKind::Cable { .. })) {
+        let longest = harness.wires.iter().filter(|wire| cable.members.contains(&wire.id)).map(millimetres).max().unwrap_or(0);
+        add(cable_description(harness, cable), "m", &cable.item, longest, &cable.designator);
+        in_cable.extend(cable.members.iter().copied());
+    }
+    for wire in harness.wires.iter().filter(|wire| !in_cable.contains(&wire.id)) {
+        add(wire_description(wire), "m", &wire.spec, millimetres(wire), &wire.designator);
     }
     let rows = groups
         .into_iter()

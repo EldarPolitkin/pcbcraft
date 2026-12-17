@@ -41,6 +41,13 @@ pub const PLUG_FROM_BOARD: &str = "harness.plug_from_board";
 /// Mate a plug with a board header, with a cavity-to-pad map.
 pub const MATE: &str = "harness.mate";
 
+/// Group wires into a multicore cable, a twisted pair or a shield.
+pub const GROUP: &str = "harness.group";
+/// Join wire ends in a new splice.
+pub const ADD_SPLICE: &str = "harness.add_splice";
+/// Plug an empty cavity or set its contact.
+pub const SET_CAVITY: &str = "harness.set_cavity";
+
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 1] = ["bom"];
 
@@ -89,6 +96,28 @@ pub(crate) enum Parameter {
     Footprint,
     /// A map from plug cavity to board pad, such as `{"5":"1"}`.
     PinMap,
+    /// `cable`, `pair` or `shield`.
+    GroupKind,
+    /// A length in micrometres, 0 to 1 km.
+    Micrometres,
+    /// Twists per metre of a pair, 0-10000.
+    Twist,
+    /// A cavity contact `{description?, manufacturer?, mpn?}`; `{}` clears it.
+    Contact,
+}
+
+/// The longest length parameter, 1 km in micrometres.
+const MAX_UM: i64 = 1_000_000_000;
+/// The most twists per metre a pair states.
+const MAX_TWIST: u64 = 10_000;
+
+/// Whether `value` is a cavity contact object with only bounded text fields.
+fn contact(value: &Value) -> bool {
+    value.as_object().is_some_and(|fields| {
+        fields.iter().all(|(name, text)| {
+            matches!(name.as_str(), "description" | "manufacturer" | "mpn") && text.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT)
+        })
+    })
 }
 
 /// Whether `value` is a native part reference with a library, an ID and a revision.
@@ -136,6 +165,13 @@ impl Parameter {
             Self::Variant => json!({"type":["string","null"],"maxLength":MAX_TEXT}),
             Self::Footprint => reference,
             Self::PinMap => json!({"type":"object","minProperties":1,"maxProperties":MAX_CAVITIES,"additionalProperties":reference}),
+            Self::GroupKind => json!({"type":"string","enum":["cable","pair","shield"]}),
+            Self::Micrometres => json!({"type":"integer","minimum":0,"maximum":MAX_UM}),
+            Self::Twist => json!({"type":"integer","minimum":0,"maximum":MAX_TWIST}),
+            Self::Contact => {
+                let text = json!({"type":"string","maxLength":MAX_TEXT});
+                json!({"type":"object","additionalProperties":false,"properties":{"description":text,"manufacturer":text,"mpn":text}})
+            }
         }
     }
 
@@ -166,6 +202,10 @@ impl Parameter {
             Self::Variant => value.is_null() || value.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT),
             Self::Footprint => reference(value),
             Self::PinMap => value.as_object().is_some_and(|map| (1..=MAX_CAVITIES).contains(&map.len()) && map.values().all(reference)),
+            Self::GroupKind => matches!(value.as_str(), Some("cable" | "pair" | "shield")),
+            Self::Micrometres => value.as_i64().is_some_and(|um| (0..=MAX_UM).contains(&um)),
+            Self::Twist => value.as_u64().is_some_and(|twist| twist <= MAX_TWIST),
+            Self::Contact => contact(value),
         };
         if fits {
             return Ok(());
@@ -174,7 +214,7 @@ impl Parameter {
             Self::Harness => "must be a harness UUID or name",
             Self::Item => "must be a plug or wire UUID or designator",
             Self::Items => "must list 1-4096 plug or wire UUIDs or designators",
-            Self::Endpoint => "must be a plug cavity such as X1:6, or a one-cavity plug such as T1",
+            Self::Endpoint => "must be a plug cavity such as X1:6, a one-cavity plug such as T1, a splice such as S1, or open",
             Self::PlugKind => "must be connector or terminal",
             Self::Cavities => "must be a cavity count 1-256 or a list of 1-256 cavity names (no spaces or colons)",
             Self::Labels => "must be a list of up to 256 labels of up to 200 characters",
@@ -189,6 +229,10 @@ impl Parameter {
             Self::Variant => "must be a variant name of up to 200 characters, or null",
             Self::Footprint => "must be a board footprint reference such as J1, or its placement ID footprint-N",
             Self::PinMap => "must map 1-256 plug cavities to board pad numbers, such as {\"5\":\"1\"}",
+            Self::GroupKind => "must be cable, pair or shield",
+            Self::Micrometres => "must be a length in micrometres, 0 to 1000000000",
+            Self::Twist => "must be a twist count per metre, 0 to 10000",
+            Self::Contact => "must be an object with description, manufacturer or mpn texts of up to 200 characters; {} clears the contact",
         })
     }
 }
@@ -220,7 +264,7 @@ const VARIANT: Param = param(
 );
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 16] = [
+pub(crate) const COMMANDS: [Command; 19] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -271,12 +315,12 @@ pub(crate) const COMMANDS: [Command; 16] = [
     Command {
         id: ADD_WIRE,
         title: "Add Harness Wire",
-        summary: "Add one wire from a plug cavity to another, such as X1:6 to T1:1, in one undo step. A cavity holds one wire; refusals name harness.unknown_cavity or harness.cavity_in_use. A wire spec part fills the gauge and outer diameter. Returns the new wire's `id` and `designator` (W1, W2, ...) in `wire`.",
+        summary: "Add one wire from a plug cavity to another, such as X1:6 to T1:1, in one undo step. An end may also be a splice (S1) or open, such as a spare wire; at most one end is open. A cavity holds one wire and a plugged cavity none; refusals name harness.unknown_cavity or harness.cavity_in_use. A wire spec part fills the gauge and outer diameter. Returns the new wire's `id` and `designator` (W1, W2, ...) in `wire`.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
-            param("from", true, "First end: plug cavity such as X1:6", Parameter::Endpoint),
-            param("to", true, "Second end: plug cavity such as T1:1", Parameter::Endpoint),
+            param("from", true, "First end: plug cavity such as X1:6, splice such as S1, or open", Parameter::Endpoint),
+            param("to", true, "Second end: plug cavity such as T1:1, splice such as S1, or open", Parameter::Endpoint),
             param("spec", false, "Wire spec part {library, id, revision}, such as harness-basics wire-txl-20", Parameter::Part),
             param("gauge", false, "Gauge when no spec is given: AWG number, {\"awg\":N} or {\"mm2_milli\":N}", Parameter::Gauge),
             param("color", false, "Insulation colour code such as BK or GN", Parameter::Text),
@@ -376,6 +420,59 @@ pub(crate) const COMMANDS: [Command; 16] = [
             param("kind", true, "Output kind: bom", Parameter::ExportKind),
             Param { name: "format", required: true, summary: "csv, tsv, xlsx or html", kind: ParamKind::BomFormat },
             VARIANT,
+        ],
+    },
+    Command {
+        id: GROUP,
+        title: "Group Harness Wires",
+        summary: "Group wires in one undo step: a multicore cable (C1, ...) bought as one item with a jacket, a twisted pair (P1, ...) of exactly two wires, or a shield (SH1, ...) over wires and groups with an optional drain wire and termination. A wire is in at most one cable and one pair and an item under at most one shield; refusals name harness.already_grouped, harness.pair_needs_two or harness.unknown_item. The BOM lists a cable as one Cable, <n> x <gauge> row (shielded when a shield covers it) of its longest member's length, and its members list no rows of their own. Returns the new group's `id` and `designator` in `group`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("kind", true, "cable, pair or shield", Parameter::GroupKind),
+            param("members", true, "Wire designators or UUIDs; a shield also takes groups such as C1", Parameter::Items),
+            param("designator", false, "Designator; default the next free C<n>, P<n> or SH<n>", Parameter::Text),
+            param("jacket_od_um", false, "Cable jacket outer diameter in micrometres, default 0 (unknown)", Parameter::Micrometres),
+            param("twist_per_m", false, "Pair twists per metre, default 0 (unknown)", Parameter::Twist),
+            param("drain", false, "Shield drain wire designator or UUID", Parameter::Item),
+            param("termination", false, "Where the shield terminates: plug cavity such as X1:8, splice, or open (default)", Parameter::Endpoint),
+            PART,
+            DESCRIPTION,
+            MANUFACTURER,
+            MPN,
+        ],
+    },
+    Command {
+        id: ADD_SPLICE,
+        title: "Add Harness Splice",
+        summary: "Join two or more wires in a new splice (S1, ...) in one undo step. Each wire joins at its open end (the to end first), or at its to end when both ends are taken. Fewer than two different wires is refused with harness.splice_needs_two. harness.add_wire then takes the splice as an end. Returns the new splice's `id` and `designator` in `splice`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("wires", true, "Wire designators or UUIDs to join", Parameter::Items),
+            param("designator", false, "Designator; default the next free S<n>", Parameter::Text),
+            PART,
+            DESCRIPTION,
+            MANUFACTURER,
+            MPN,
+        ],
+    },
+    Command {
+        id: SET_CAVITY,
+        title: "Set Harness Cavity",
+        summary: "Change one plug cavity in one undo step: seal an empty cavity with a cavity plug, or set or clear the contact crimped into it. A cavity that holds a wire is refused with harness.cavity_in_use, and a plugged cavity takes no wire. The BOM lists one cavity plug per plugged cavity only when the plug's housing part names one in harness-basics:cavity-plug, and one contact per cavity that has one.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("plug", true, "Plug UUID or designator", Parameter::Item),
+            param("cavity", true, "Cavity name such as 3", Parameter::Text),
+            Param {
+                name: "plugged",
+                required: false,
+                summary: "Seal the cavity with a cavity plug (true) or unseal it (false)",
+                kind: ParamKind::Flag,
+            },
+            param("contact", false, "Contact {description, manufacturer, mpn}; {} clears it", Parameter::Contact),
         ],
     },
 ];

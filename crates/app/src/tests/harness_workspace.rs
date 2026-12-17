@@ -293,3 +293,91 @@ fn plug_from_board_list_shows_j1() {
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert!(command(&mut h, "harness.inspect", json!({"harness":"Cable A"})).unwrap()["harness"].get("plugs").is_none());
 }
+
+/// `Cable A` with W1 X1:1-open and W2 X1:2-open, added through live MCP.
+fn two_open_wires() -> Harness<'static, PcbApp> {
+    let mut h = x1_t1();
+    for from in ["X1:1", "X1:2"] {
+        let revision = h.state().session.revision();
+        command(&mut h, "harness.add_wire", json!({"harness":"Cable A","from":from,"to":"open","gauge":20,"expected_revision":revision})).unwrap();
+    }
+    h.run();
+    h
+}
+
+/// Click W1's row, then Ctrl-click W2's row, so both wires are selected.
+fn select_w1_w2(h: &mut Harness<'_, PcbApp>) {
+    live_click(h, "harness.table.row.W1");
+    command(h, "ui.click", json!({"window":0,"target":{"handle":"harness.table.row.W2"},"modifiers":{"command":true}})).unwrap();
+    for _ in 0..8 {
+        let ctx = h.ctx.clone();
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().automation_input(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+    }
+    h.run();
+    let shown = crate::window_commands::inspect_editor(h.state());
+    let marked = shown.to_string();
+    assert!(marked.contains(r#""marked":[""#), "W2 is marked: {marked}");
+}
+
+/// The harness `Cable A` as `harness.inspect` reports it.
+fn inspected(h: &mut Harness<'_, PcbApp>) -> Value {
+    command(h, "harness.inspect", json!({"harness":"Cable A"})).unwrap()["harness"].clone()
+}
+
+#[test]
+fn cable_button_groups_selected_rows() {
+    let mut h = two_open_wires();
+    select_w1_w2(&mut h);
+    live_click(&mut h, "toolbar:Harness:Cable");
+    let harness = inspected(&mut h);
+    assert_eq!(harness["groups"][0]["designator"], "C1");
+    assert_eq!(harness["groups"][0]["members"].as_array().unwrap().len(), 2);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(inspected(&mut h).get("groups").is_none(), "one group is one undo step");
+}
+
+#[test]
+fn splice_tool_on_two_wires_adds_s1() {
+    let mut h = two_open_wires();
+    select_w1_w2(&mut h);
+    live_click(&mut h, "toolbar:Connect:Splice");
+    let harness = inspected(&mut h);
+    assert_eq!(harness["splices"][0]["designator"], "S1");
+    let splice = harness["splices"][0]["id"].clone();
+    for wire in harness["wires"].as_array().unwrap() {
+        assert_eq!(wire["to"], json!({"splice":{"splice":splice}}), "{wire}");
+    }
+}
+
+#[test]
+fn spare_button_and_cavity_menu_edit_in_one_step() {
+    let mut h = two_open_wires();
+    live_click(&mut h, "harness.table.row.W1");
+    live_click(&mut h, "toolbar:Modify:Spare");
+    assert_eq!(inspected(&mut h)["wires"][0]["spare"], true);
+    command(&mut h, "ui.click", json!({"window":0,"target":{"handle":"harness.canvas.cavity.X1.8"},"button":"right"})).unwrap();
+    let ctx = h.ctx.clone();
+    for _ in 0..32 {
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().automation_input(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+        if command(&mut h, "ui.inspect", Value::Null).unwrap()["operation"]["state"] != "pending" {
+            break;
+        }
+    }
+    h.run();
+    let menu = command(&mut h, "ui.handles", json!({"window":0,"prefix":"harness.canvas.plug"})).unwrap();
+    assert_eq!(menu["handles"].as_array().map(Vec::len), Some(1), "{menu}");
+    live_click(&mut h, "harness.canvas.plug_cavity");
+    let x1_8 = |h: &mut Harness<'_, PcbApp>| {
+        let plugs = inspected(h)["plugs"].clone();
+        plugs.as_array().unwrap().iter().find(|plug| plug["designator"] == "X1").unwrap()["cavities"][7].clone()
+    };
+    assert_eq!(x1_8(&mut h)["plugged"], true);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(x1_8(&mut h).get("plugged").is_none(), "one plug is one undo step");
+}

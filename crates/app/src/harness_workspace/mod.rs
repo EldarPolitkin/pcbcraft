@@ -8,7 +8,9 @@ mod tables;
 
 use crate::{Dialog, PcbApp, ViewId, editor_windows};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
-use pcbcraft_engine::harness::commands::{ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE_ITEMS, EXPORT, PLUG_FROM_BOARD, SET_ITEM};
+use pcbcraft_engine::harness::commands::{
+    ADD_PLUG, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE_ITEMS, EXPORT, GROUP, PLUG_FROM_BOARD, SET_CAVITY, SET_ITEM,
+};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -22,6 +24,10 @@ const NEW_PLUG_CAVITIES: u64 = 4;
 pub(super) enum Action {
     /// Select a plug or wire, or clear the selection.
     Select(Option<Uuid>),
+    /// Add a wire to the selection, or take it out (a Ctrl or Shift click on a table row).
+    Toggle(Uuid),
+    /// Plug (true) or unplug (false) a cavity, by its `X1:6` endpoint.
+    PlugCavity(String, bool),
     /// A cavity was clicked, by its `X1:6` endpoint.
     Cavity(String),
     /// Set a wire's colour.
@@ -54,6 +60,8 @@ pub(super) struct State {
     pending: Option<String>,
     /// The plug or wire selected on the canvas and in the table.
     selection: Option<Uuid>,
+    /// More wires selected with Ctrl or Shift in the table, for the group and splice tools.
+    marked: Vec<Uuid>,
     /// The colour cell being typed in the from-to table.
     draft: tables::Draft,
     /// Whether the pane shows the BOM preview instead of the canvas and the table.
@@ -76,7 +84,12 @@ impl State {
             Tool::Select => "select",
             Tool::Wire => "wire",
         };
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick})
+    }
+
+    /// Every selected item: the selection, then the marked wires.
+    fn chosen(&self) -> Vec<Uuid> {
+        self.selection.into_iter().chain(self.marked.iter().copied()).collect()
     }
 
     /// The chosen BOM export format.
@@ -178,8 +191,9 @@ impl PcbApp {
         area
     }
 
-    /// The Harness ribbon: Capture holds New harness, the WireViz and from-to imports, and Place
-    /// with Plug, Terminal and Plug from board (which lists the board's connectors); Outputs
+    /// The Harness ribbon: Capture holds New harness, the WireViz and from-to imports, Cable,
+    /// Twisted pair and Shield (on the selected wires), Place with Plug, Terminal and Plug from
+    /// board (which lists the board's connectors), Connect with Splice, and Modify with Spare; Outputs
     /// holds the BOM preview; View holds the pane layout tools. Layout and Analyze have no tools yet.
     fn harness_ribbon(&mut self, ui: &mut egui::Ui) {
         let entries = self.workspace_entries();
@@ -189,7 +203,10 @@ impl PcbApp {
         let can_create = self.session.project().is_some() && self.session.available(CREATE);
         let can_edit = can_create && self.views.active.harness.as_ref().is_some_and(|state| state.harness.is_some());
         let has_board = self.session.project().is_some_and(|project| project.board_target().is_some());
+        let shown = self.views.active.harness.as_ref().and_then(|state| state.harness).and_then(|id| self.session.project()?.harness(id).cloned());
         let Some(state) = self.views.active.harness.as_mut() else { return };
+        let wires: Vec<Uuid> =
+            state.chosen().into_iter().filter(|id| shown.as_ref().is_some_and(|harness| harness.wires.iter().any(|wire| wire.id == *id))).collect();
         let mut tab = state.tab;
         let capture = [
             tool(ToolIcon::Shared("plus"), "New harness", "Create an empty harness in the project", can_create),
@@ -205,6 +222,14 @@ impl PcbApp {
                 "Add the wires of a CSV or TSV from-to table to this harness",
                 can_edit && self.harness_import.is_none(),
             ),
+            tool(
+                ToolIcon::Shared("table"),
+                "Cable",
+                "Group the selected wires into a multicore cable (Ctrl-click rows to select)",
+                can_edit && !wires.is_empty(),
+            ),
+            tool(ToolIcon::Wire, "Twisted pair", "Twist the two selected wires into a pair", can_edit && wires.len() == 2),
+            tool(ToolIcon::Shared("table"), "Shield", "Put a shield over the selected wires", can_edit && !wires.is_empty()),
         ];
         let mut place = [
             tool(ToolIcon::Symbol, "Plug", "Add a 4-cavity connector to the harness", can_edit),
@@ -216,7 +241,11 @@ impl PcbApp {
             tool(ToolIcon::Select, "Select", "Select plugs and wires", can_edit),
             tool(ToolIcon::Wire, "Wire", "Click a cavity, then another, to add a wire", can_edit),
             tool(ToolIcon::Delete, "Delete", "Delete the selected plug or wire", can_edit && state.selection.is_some()),
+            tool(ToolIcon::Shared("plus"), "Splice", "Join the selected wires in a splice", can_edit && wires.len() >= 2),
         ];
+        let spare = shown.as_ref().and_then(|harness| harness.wires.iter().find(|wire| Some(wire.id) == state.selection)).map(|wire| wire.spare);
+        let mut modify = [tool(ToolIcon::Wire, "Spare", "Mark the selected wire as a spare, or clear the mark", can_edit && spare.is_some())];
+        modify[0].active = spare == Some(true);
         let mut data = [tool(ToolIcon::Shared("table"), "BOM", "Show the harness BOM and export it as CSV, TSV, XLSX or HTML", can_edit)];
         data[0].active = state.bom;
         connect[0].active = state.tool == Tool::Select;
@@ -227,6 +256,7 @@ impl PcbApp {
             tool(ToolIcon::EditorWindow, "New window", "Open Harness in a new window", !crate::IN_BROWSER),
         ];
         let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
+        let mut modify_action = None;
         let response = workspace::ribbon(
             ui,
             "Harness",
@@ -239,6 +269,7 @@ impl PcbApp {
                     capture_action = workspace::ribbon_group(ui, "Harness", &capture);
                     place_action = workspace::ribbon_group(ui, "Place", &place);
                     connect_action = workspace::ribbon_group(ui, "Connect", &connect);
+                    modify_action = workspace::ribbon_group(ui, "Modify", &modify);
                 }
                 if shown == OUTPUTS_TAB {
                     data_action = workspace::ribbon_group(ui, "Data", &data);
@@ -264,7 +295,19 @@ impl PcbApp {
             Some(0) => self.new_harness(id),
             Some(1) => self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::WireViz).err(),
             Some(2) => self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::FromTo).err(),
+            Some(kind @ 3..=5) => {
+                let kind = ["cable", "pair", "shield"][kind - 3];
+                self.harness_command(id, GROUP, json!({"kind":kind,"members":wires}));
+            }
             _ => {}
+        }
+        if connect_action == Some(3) {
+            self.harness_command(id, ADD_SPLICE, json!({"wires":wires}));
+        }
+        if modify_action == Some(0)
+            && let Some((wire, spare)) = self.views.active.harness.as_ref().and_then(|state| state.selection).zip(spare)
+        {
+            self.harness_command(id, SET_ITEM, json!({"item":wire,"fields":{"spare":!spare}}));
         }
         match place_action {
             Some(0) => self.harness_command(id, ADD_PLUG, json!({"kind":"connector","cavities":NEW_PLUG_CAVITIES})),
@@ -325,18 +368,32 @@ impl PcbApp {
         }
     }
 
-    /// Delete the plug or wire selected in pane `id` with `harness.delete_items`.
+    /// Delete the plug or wires selected in pane `id` with `harness.delete_items`.
     fn delete_harness_selection(&mut self, id: ViewId) {
         let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
-        let Some(item) = state.selection.take() else { return };
-        self.harness_command(id, DELETE_ITEMS, json!({"items":[item]}));
+        let items = state.chosen();
+        (state.selection, state.marked) = (None, Vec::new());
+        if !items.is_empty() {
+            self.harness_command(id, DELETE_ITEMS, json!({"items":items}));
+        }
     }
 
     /// Act on a canvas or table click in pane `id`: select, pick a wire end, or set a colour.
     fn harness_action(&mut self, id: ViewId, action: Action) {
         let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
         match action {
-            Action::Select(item) => state.selection = item,
+            Action::Select(item) => (state.selection, state.marked) = (item, Vec::new()),
+            Action::Toggle(item) if state.selection.is_none() => state.selection = Some(item),
+            Action::Toggle(item) if state.selection == Some(item) => state.selection = (!state.marked.is_empty()).then(|| state.marked.remove(0)),
+            Action::Toggle(item) => match state.marked.iter().position(|marked| *marked == item) {
+                Some(index) => _ = state.marked.remove(index),
+                None => state.marked.push(item),
+            },
+            Action::PlugCavity(endpoint, plugged) => {
+                let Some((plug, cavity)) = endpoint.rsplit_once(':') else { return };
+                let params = json!({"plug":plug,"cavity":cavity,"plugged":plugged});
+                self.harness_command(id, SET_CAVITY, params);
+            }
             Action::Cavity(endpoint) if state.tool == Tool::Wire => match state.pending.take() {
                 None => state.pending = Some(endpoint),
                 Some(from) if from == endpoint => {}
@@ -363,9 +420,11 @@ impl PcbApp {
         if !rows.iter().any(|(harness, _)| Some(*harness) == state.harness) {
             state.harness = rows.first().map(|(harness, _)| *harness);
             state.selection = None;
+            state.marked.clear();
             state.pending = None;
         }
-        let (selected, selection, pending, mut draft) = (state.harness, state.selection, state.pending.clone(), state.draft.take());
+        let (selected, pending, mut draft) = (state.harness, state.pending.clone(), state.draft.take());
+        let chosen = state.chosen();
         let (show_bom, format, board_pick) = (state.bom, state.format(), state.board_pick);
         let shown = selected.and_then(|harness| self.session.project()?.inspected_harness(harness));
         let connectors = if board_pick { self.session.project().map(board_pick::connectors).unwrap_or_default() } else { Vec::new() };
@@ -409,10 +468,10 @@ impl PcbApp {
             let table_width = (rest.width() * 0.42).clamp(260.0, 520.0).min(rest.width() * 0.6);
             let canvas_rect = egui::Rect::from_min_max(rest.min, egui::pos2(rest.right() - table_width - 12.0, rest.bottom()));
             let table_rect = egui::Rect::from_min_max(egui::pos2(rest.right() - table_width, rest.top()), rest.max);
-            let canvas_action = canvas::show(ui, harness, canvas_rect, selection, pending.as_deref());
+            let canvas_action = canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref());
             let table = ui
                 .scope_builder(egui::UiBuilder::new().id_salt("harness_table").max_rect(table_rect), |ui| {
-                    tables::show(ui, harness, selection, &mut draft)
+                    tables::show(ui, harness, &chosen, &mut draft)
                 })
                 .inner;
             item_action = table.or(canvas_action);
@@ -434,6 +493,7 @@ impl PcbApp {
             && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
         {
             (state.harness, state.selection, state.pending) = (Some(harness), None, None);
+            state.marked.clear();
         }
         if let Some(item) = item_action {
             self.harness_action(id, item);

@@ -5,8 +5,8 @@ use crate::{live::call_editor, net_registry_tests::OpenEditor};
 use pcbcraft_engine::{
     Session,
     harness::commands::{
-        ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE,
-        PLUG_FROM_BOARD, RENAME, SET_ITEM,
+        ADD_ACCESSORY, ADD_PLUG, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT,
+        LIST, MATE, PLUG_FROM_BOARD, RENAME, SET_CAVITY, SET_ITEM,
     },
 };
 use serde_json::{Value, json};
@@ -67,7 +67,7 @@ fn harness_create_list_share_live_and_headless_behavior() {
 /// fresh identities compare equal.
 fn match_items(mut inspected: Value) -> String {
     let mut text = inspected.to_string();
-    for kind in ["plugs", "wires"] {
+    for kind in ["plugs", "wires", "groups", "splices"] {
         for item in inspected["harness"][kind].as_array_mut().into_iter().flatten() {
             let (id, designator) = (item["id"].as_str().unwrap_or_default().to_owned(), item["designator"].as_str().unwrap_or_default().to_owned());
             text = text.replace(&id, &format!("<{designator}>"));
@@ -270,4 +270,60 @@ fn harness_plug_from_board_share_live_and_headless_behavior() {
     assert!(refusal.contains("harness.pin_map_mismatch"), "{refusal}");
     call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
     assert!(live(&mut editor, INSPECT, json!({"harness":"Cable A"}))["harness"]["plugs"][1].get("mates").is_none(), "one mate is one undo step");
+}
+
+/// Both hosts list the group commands, build cable C1, pair P1, splice S1 and a plugged cavity
+/// with the same replies, inspect equal harnesses, refuse the same pair of three, and undo the
+/// splice in one step.
+#[test]
+fn harness_groups_and_splices_share_live_and_headless_behavior() {
+    let mut setup = Session::default();
+    setup.apply("project.new", &json!({})).unwrap();
+    edit(&mut setup, CREATE, json!({"name":"Cable A"}));
+    edit(&mut setup, ADD_PLUG, json!({"harness":"Cable A","kind":"connector","cavities":8}));
+    for (from, to) in [("X1:1", "X1:2"), ("X1:3", "X1:4"), ("X1:5", "open"), ("X1:6", "open")] {
+        edit(&mut setup, ADD_WIRE, json!({"harness":"Cable A","from":from,"to":to,"gauge":22}));
+    }
+    let snapshot = setup.snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    for catalog in
+        [backend.call("engine.commands", json!({})).unwrap(), call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        for command in [GROUP, ADD_SPLICE, SET_CAVITY] {
+            assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == command), "{command} missing");
+        }
+    }
+    let steps = [
+        (GROUP, json!({"harness":"Cable A","kind":"cable","members":["W1","W2"]}), "group", "C1"),
+        (GROUP, json!({"harness":"Cable A","kind":"pair","members":["W1","W2"],"twist_per_m":33}), "group", "P1"),
+        (ADD_SPLICE, json!({"harness":"Cable A","wires":["W3","W4"]}), "splice", "S1"),
+        (SET_CAVITY, json!({"harness":"Cable A","plug":"X1","cavity":"8","plugged":true}), "revision", ""),
+    ];
+    for (command, params, field, designator) in steps {
+        let mut params = params;
+        params["expected_revision"] = json!(editor.session.revision());
+        let live_reply = live(&mut editor, command, params.clone());
+        let headless_reply = headless(&mut backend, command, params);
+        assert_eq!(live_reply["revision"], headless_reply["revision"], "{command}");
+        if !designator.is_empty() {
+            assert_eq!(
+                (live_reply[field]["designator"].as_str(), headless_reply[field]["designator"].as_str()),
+                (Some(designator), Some(designator))
+            );
+        }
+    }
+    let inspected = live(&mut editor, INSPECT, json!({"harness":"Cable A"}));
+    assert_eq!(match_items(inspected.clone()), match_items(headless(&mut backend, INSPECT, json!({"harness":"Cable A"}))));
+    assert_eq!(inspected["harness"]["plugs"][0]["cavities"][7]["plugged"], true);
+    let bom = live(&mut editor, BOM, json!({"harness":"Cable A"}));
+    assert!(bom["rows"].as_array().unwrap().iter().any(|row| row[1] == "Cable, 2 x 22 AWG"), "{bom}");
+    let three = json!({"command":GROUP,"inspect":false,"params":{"harness":"Cable A","kind":"pair","members":["W1","W2","W3"],"expected_revision":editor.session.revision()}});
+    let refusal = call_editor(&mut editor, &json!({"method":"engine.execute","params":three})).unwrap_err().to_string();
+    assert!(refusal.contains("harness.pair_needs_two"), "{refusal}");
+    call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
+    call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
+    assert!(live(&mut editor, INSPECT, json!({"harness":"Cable A"}))["harness"].get("splices").is_none(), "one splice is one undo step");
 }

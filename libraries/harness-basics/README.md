@@ -1,6 +1,7 @@
 # Harness basics library
 
-Generic parts for the Harness workspace: wire specs, a connector housing and a ring terminal,
+Generic parts for the Harness workspace: wire specs, connector housings (one sealed, naming a
+cavity plug for empty cavities) and a ring terminal,
 with the categories their fields come from. The parts have no symbol and no package; a harness
 item refers to them for its gauge, outer diameter and description.
 

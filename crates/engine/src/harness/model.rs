@@ -370,9 +370,29 @@ pub(crate) fn split_endpoint(text: &str) -> (&str, Option<&str>) {
 }
 
 impl Harness {
-    /// The designators of every plug and wire, for designator allocation and uniqueness.
+    /// The ID and designator of every plug, wire, group and splice, which share one designator space.
+    pub(crate) fn designated(&self) -> impl Iterator<Item = (Uuid, &str)> + '_ {
+        let plugs = self.plugs.iter().map(|plug| (plug.id, plug.designator.as_str()));
+        let wires = self.wires.iter().map(|wire| (wire.id, wire.designator.as_str()));
+        let groups = self.groups.iter().map(|group| (group.id, group.designator.as_str()));
+        plugs.chain(wires).chain(groups).chain(self.splices.iter().map(|splice| (splice.id, splice.designator.as_str())))
+    }
+
+    /// The designators of every plug, wire, group and splice, for designator allocation.
     pub(crate) fn designators(&self) -> impl Iterator<Item = &str> + '_ {
-        self.plugs.iter().map(|plug| plug.designator.as_str()).chain(self.wires.iter().map(|wire| wire.designator.as_str()))
+        self.designated().map(|(_, designator)| designator)
+    }
+
+    /// The group a reference names: its UUID or its designator, without regard to case.
+    pub fn group(&self, reference: &str) -> Option<&Group> {
+        let id = Uuid::parse_str(reference).ok();
+        self.groups.iter().find(|group| Some(group.id) == id || group.designator.eq_ignore_ascii_case(reference))
+    }
+
+    /// The splice a reference names: its UUID or its designator, without regard to case.
+    pub fn splice(&self, reference: &str) -> Option<&Splice> {
+        let id = Uuid::parse_str(reference).ok();
+        self.splices.iter().find(|splice| Some(splice.id) == id || splice.designator.eq_ignore_ascii_case(reference))
     }
 
     /// The plug a reference names: its UUID or its designator, without regard to case.
@@ -407,10 +427,12 @@ impl Harness {
         }
     }
 
-    /// Sort plugs and wires by designator then UUID, so the stored document is stable.
+    /// Sort plugs, wires, groups and splices by designator then UUID, so the stored document is stable.
     pub(crate) fn sort(&mut self) {
         self.plugs.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.wires.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
+        self.groups.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
+        self.splices.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
     }
 }
 

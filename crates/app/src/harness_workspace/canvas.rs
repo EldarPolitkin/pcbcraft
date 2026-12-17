@@ -1,12 +1,16 @@
 //! The wiring canvas: each plug is a box with its numbered cavities, each wire a curve in its
-//! insulation colour between two cavities. Connectors stack on the left, terminals on the right.
-//! A plug mated with a board header shows a `mates J1` badge. Cavities, plugs and wires are click
-//! targets; cavities publish `harness.canvas.cavity.<plug>.<cavity>`.
+//! insulation colour between two cavities. Connectors stack on the left, terminals on the right,
+//! splices are filled dots in the middle column, and an open end is a ring a short way out from its
+//! cavity. A spare wire is dashed. A cable draws a jacket band over its members, a twisted pair a
+//! twist glyph and a shield a dashed band; a plugged cavity shows a filled square. A plug mated
+//! with a board header shows a `mates J1` badge. Cavities, plugs and wires are click targets;
+//! cavities publish `harness.canvas.cavity.<plug>.<cavity>`, and a right click opens the cavity
+//! menu with `harness.canvas.plug_cavity`.
 use super::Action;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use pcbcraft_engine::harness::{
     Harness,
-    model::{End, Plug, PlugKind},
+    model::{End, GroupKind, Plug, PlugKind},
 };
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -18,6 +22,10 @@ const GAP: f32 = 18.0;
 const MARGIN: f32 = 20.0;
 /// The pick distance to a wire curve, in points.
 const WIRE_PICK: f32 = 6.0;
+/// How far an open wire end sits out from its cavity, in points.
+const OPEN_REACH: f32 = 70.0;
+/// The radius of a splice dot, in points.
+const SPLICE_DOT: f32 = 6.0;
 
 /// The painted colour of a wire colour code (DIN IEC 60757 two-letter codes, or a few names).
 /// Unknown codes paint grey.
@@ -59,6 +67,28 @@ fn layout(harness: &Harness, area: Rect) -> BTreeMap<Uuid, Rect> {
         }
     }
     boxes
+}
+
+/// Where each splice dot sits: a column in the middle of `area`, in designator order.
+fn splice_points(harness: &Harness, area: Rect) -> BTreeMap<Uuid, Pos2> {
+    let step = (area.height() - 2.0 * MARGIN) / (harness.splices.len() as f32 + 1.0);
+    harness
+        .splices
+        .iter()
+        .enumerate()
+        .map(|(index, splice)| (splice.id, Pos2::new(area.center().x, area.top() + MARGIN + step * (index as f32 + 1.0))))
+        .collect()
+}
+
+/// The pointwise middle of several curves sampled the same way: where a bundle of them runs.
+fn middle_line(lines: &[&Vec<Pos2>]) -> Vec<Pos2> {
+    let Some(first) = lines.first() else { return Vec::new() };
+    (0..first.len())
+        .map(|index| {
+            let sum = lines.iter().filter_map(|line| line.get(index)).fold(vec2(0.0, 0.0), |sum, point| sum + point.to_vec2());
+            (sum / lines.len() as f32).to_pos2()
+        })
+        .collect()
 }
 
 /// The rectangle of cavity row `index` inside a plug box.
@@ -103,7 +133,7 @@ fn distance(point: Pos2, line: &[Pos2]) -> f32 {
 
 /// Paint the canvas of `harness` in `area` and return the click the person made, if any.
 /// `selection` is drawn highlighted; `pending` is the first end of a wire being drawn.
-pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, selection: Option<Uuid>, pending: Option<&str>) -> Option<Action> {
+pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], pending: Option<&str>) -> Option<Action> {
     let t = pcbcraft_chrome::Tokens::get();
     let background = ui.interact(area, ui.scope_id().with("harness_canvas"), Sense::click());
     let painter = ui.painter_at(area);
@@ -112,31 +142,116 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, selection: Option
         painter.text(area.center(), egui::Align2::CENTER_CENTER, "Add a plug from Capture > Place", egui::FontId::proportional(14.0), t.text_dim);
     }
     let boxes = layout(harness, area);
+    let splices = splice_points(harness, area);
     let plugs: BTreeMap<Uuid, &Plug> = harness.plugs.iter().map(|plug| (plug.id, plug)).collect();
     let end_point = |end: &End| -> Option<(Pos2, f32)> {
-        let End::Cavity { plug, cavity } = end else { return None };
-        let item = plugs.get(plug)?;
-        let index = item.cavities.iter().position(|row| &row.name == cavity)?;
-        let side = if item.kind == PlugKind::Connector { 1.0 } else { -1.0 };
-        Some((pin(item.kind, cavity_rect(*boxes.get(plug)?, index)), side))
+        match end {
+            End::Cavity { plug, cavity } => {
+                let item = plugs.get(plug)?;
+                let index = item.cavities.iter().position(|row| &row.name == cavity)?;
+                let side = if item.kind == PlugKind::Connector { 1.0 } else { -1.0 };
+                Some((pin(item.kind, cavity_rect(*boxes.get(plug)?, index)), side))
+            }
+            End::Splice { splice } => splices.get(splice).map(|point| (*point, 0.0)),
+            End::Open => None,
+        }
     };
     let mut action = None;
     // Wires first, so plug boxes paint over their ends.
-    let mut curves = Vec::new();
+    let mut curves: BTreeMap<Uuid, Vec<Pos2>> = BTreeMap::new();
     for wire in &harness.wires {
-        let (Some((a, a_out)), Some((b, b_out))) = (end_point(&wire.from), end_point(&wire.to)) else { continue };
+        let ((a, a_out), (b, b_out), open) = match (end_point(&wire.from), end_point(&wire.to)) {
+            (Some(a), Some(b)) => (a, b, None),
+            (Some((a, side)), None) if wire.to == End::Open => {
+                let b = a + vec2(if side == 0.0 { 1.0 } else { side } * OPEN_REACH, 0.0);
+                ((a, side), (b, -side), Some(b))
+            }
+            (None, Some((b, side))) if wire.from == End::Open => {
+                let a = b + vec2(if side == 0.0 { 1.0 } else { side } * OPEN_REACH, 0.0);
+                ((a, -side), (b, side), Some(a))
+            }
+            _ => continue,
+        };
         let line = curve(a, b, a_out, b_out);
-        let selected = selection == Some(wire.id);
+        let selected = chosen.contains(&wire.id);
         let width = if selected { 6.0 } else { 3.5 };
-        painter.add(egui::Shape::line(line.clone(), Stroke::new(width + 2.0, if selected { t.accent } else { t.text_dim })));
-        painter.add(egui::Shape::line(line.clone(), Stroke::new(width, wire_color(&wire.color))));
-        let middle = line[line.len() / 2];
-        painter.text(middle + vec2(0.0, -10.0), egui::Align2::CENTER_BOTTOM, &wire.designator, egui::FontId::proportional(12.0), t.text);
-        curves.push((wire.id, line));
+        let color = wire_color(&wire.color);
+        if wire.spare {
+            painter.extend(egui::Shape::dashed_line(&line, Stroke::new(width, color), 8.0, 5.0));
+        } else {
+            painter.add(egui::Shape::line(line.clone(), Stroke::new(width + 2.0, if selected { t.accent } else { t.text_dim })));
+            painter.add(egui::Shape::line(line.clone(), Stroke::new(width, color)));
+        }
+        if let Some(point) = open {
+            painter.circle(point, 4.0, t.canvas, Stroke::new(1.5, t.text_dim));
+        }
+        let label = line[line.len() / 4];
+        painter.text(label + vec2(0.0, -8.0), egui::Align2::CENTER_BOTTOM, &wire.designator, egui::FontId::proportional(12.0), t.text);
+        curves.insert(wire.id, line);
+    }
+    // Groups over their members: a jacket band for a cable, a twist glyph for a pair, a dashed band for a shield.
+    let wires_of = |id: Uuid| -> Vec<Uuid> {
+        match harness.groups.iter().find(|group| group.id == id) {
+            Some(group) => group.members.clone(),
+            None => vec![id],
+        }
+    };
+    for group in &harness.groups {
+        let members: Vec<Uuid> = group.members.iter().flat_map(|member| wires_of(*member)).collect();
+        let lines: Vec<&Vec<Pos2>> = members.iter().filter_map(|member| curves.get(member)).collect();
+        if lines.is_empty() || lines.iter().any(|line| line.len() < 19) {
+            continue;
+        }
+        // The sleeve: at each sample, from the highest member point to the lowest, padded.
+        let pad = if matches!(group.kind, GroupKind::Shield { .. }) { 9.0 } else { 5.0 };
+        let reach = |index: usize, pick: fn(f32, f32) -> f32| lines.iter().map(|line| line[index].y).fold(lines[0][index].y, pick);
+        let middle = middle_line(&lines);
+        let upper: Vec<Pos2> = (8..=16).map(|index| Pos2::new(middle[index].x, reach(index, f32::min) - pad)).collect();
+        let lower: Vec<Pos2> = (8..=16).map(|index| Pos2::new(middle[index].x, reach(index, f32::max) + pad)).collect();
+        let (top, bottom) = (upper[4], lower[4]);
+        match group.kind {
+            GroupKind::Cable { .. } => {
+                let fill = Color32::from_rgba_unmultiplied(150, 150, 165, 70);
+                for index in 0..upper.len() - 1 {
+                    let quad = vec![upper[index], upper[index + 1], lower[index + 1], lower[index]];
+                    painter.add(egui::Shape::convex_polygon(quad, fill, Stroke::NONE));
+                }
+                let edge = Stroke::new(1.5, t.text_dim);
+                painter.add(egui::Shape::line(upper.clone(), edge));
+                painter.add(egui::Shape::line(lower.clone(), edge));
+                painter.line_segment([upper[0], lower[0]], edge);
+                painter.line_segment([upper[upper.len() - 1], lower[lower.len() - 1]], edge);
+            }
+            GroupKind::Pair { .. } => {
+                // Two waves that cross between the two wires: a twist.
+                let (mid, amp) = (top.y + (bottom.y - top.y) / 2.0, ((bottom.y - top.y) / 2.0 - 2.0).max(5.0));
+                for sign in [1.0, -1.0] {
+                    let wave: Vec<Pos2> = (0..=24)
+                        .map(|step| {
+                            let s = step as f32 / 24.0;
+                            Pos2::new(top.x - 16.0 + 32.0 * s, mid + sign * amp * (s * std::f32::consts::TAU).cos())
+                        })
+                        .collect();
+                    painter.add(egui::Shape::line(wave, Stroke::new(2.0, t.accent)));
+                }
+            }
+            GroupKind::Shield { .. } => {
+                for edge in [&upper, &lower] {
+                    painter.extend(egui::Shape::dashed_line(edge, Stroke::new(1.5, t.accent), 4.0, 3.0));
+                }
+                painter.extend(egui::Shape::dashed_line(&[upper[0], lower[0]], Stroke::new(1.5, t.accent), 4.0, 3.0));
+            }
+        }
+        painter.text(top - vec2(0.0, 3.0), egui::Align2::CENTER_BOTTOM, &group.designator, egui::FontId::proportional(12.0), t.accent);
+    }
+    for splice in &harness.splices {
+        let Some(&point) = splices.get(&splice.id) else { continue };
+        painter.circle_filled(point, SPLICE_DOT, t.text);
+        painter.text(point + vec2(0.0, -SPLICE_DOT - 2.0), egui::Align2::CENTER_BOTTOM, &splice.designator, egui::FontId::proportional(12.0), t.text);
     }
     for plug in &harness.plugs {
         let Some(&plug_box) = boxes.get(&plug.id) else { continue };
-        let selected = selection == Some(plug.id);
+        let selected = chosen.contains(&plug.id);
         painter.rect_filled(plug_box, 4.0, t.panel);
         painter.rect_stroke(
             plug_box,
@@ -178,14 +293,29 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, selection: Option
                 painter.rect_filled(row.shrink(1.0), 2.0, t.hover);
             }
             painter.line_segment([row.left_top(), row.right_top()], Stroke::new(0.5, t.border));
-            let text = if cavity.label.is_empty() { cavity.name.clone() } else { format!("{}  {}", cavity.name, cavity.label) };
+            let mut text = if cavity.label.is_empty() { cavity.name.clone() } else { format!("{}  {}", cavity.name, cavity.label) };
+            if cavity.plugged {
+                text.push_str("  plugged");
+            }
             let anchor = if plug.kind == PlugKind::Connector {
                 (row.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER)
             } else {
                 (row.right_center() - vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER)
             };
             painter.text(anchor.0, anchor.1, text, egui::FontId::monospace(12.0), t.text);
-            painter.circle_filled(pin(plug.kind, row), 3.0, t.text_dim);
+            if cavity.plugged {
+                painter.rect_filled(Rect::from_center_size(pin(plug.kind, row), vec2(9.0, 9.0)), 1.0, t.text);
+            } else {
+                painter.circle_filled(pin(plug.kind, row), 3.0, t.text_dim);
+            }
+            response.context_menu(|ui| {
+                let button = ui.button(if cavity.plugged { "Unplug cavity" } else { "Plug cavity" });
+                pcbcraft_chrome::automation::publish(ui, &button, "harness.canvas.plug_cavity");
+                if button.clicked() {
+                    action = Some(Action::PlugCavity(endpoint.clone(), !cavity.plugged));
+                    ui.close();
+                }
+            });
             if response.clicked() {
                 action = Some(Action::Cavity(endpoint));
             }

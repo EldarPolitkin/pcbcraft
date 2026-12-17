@@ -1,6 +1,7 @@
 //! Harness acceptance through the shared command path and the native codecs.
 mod boards;
 mod bom;
+mod groups;
 mod import;
 mod storage;
 mod wires;

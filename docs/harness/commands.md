@@ -18,19 +18,27 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.add_accessory` | yes | `harness`, `plug`, `description`, `manufacturer?`, `mpn?`, `qty`, `unit` | `revision` |
 | `harness.import_wireviz` | yes | `name`, `yaml` (the file text) | `harness` (UUID), `warnings` |
 | `harness.import_fromto` | yes | `harness`, `text`, `separator?` (`,` or a tab) | `revision` |
+| `harness.plug_from_board` | yes | `harness`, `footprint`, `designator?` | `plug` (`id`, `designator`) |
+| `harness.mate` | yes | `harness`, `plug`, `footprint`, `pin_map?` | `revision` |
+| `harness.group` | yes | `harness`, `kind` (`cable`, `pair`, `shield`), `members`, `designator?`, `jacket_od_um?`, `twist_per_m?`, `drain?`, `termination?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `group` (`id`, `designator`) |
+| `harness.add_splice` | yes | `harness`, `wires`, `designator?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `splice` (`id`, `designator`) |
+| `harness.set_cavity` | yes | `harness`, `plug`, `cavity`, `plugged?`, `contact?` | `revision` |
 | `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
 | `harness.export` | no | `harness`, `kind` (`bom`), `format` (`csv`, `tsv`, `xlsx`, `html`), `variant?` | `file` (`name`, `encoding`, `contents`) |
 
 ## References
 
 - `harness` is a harness UUID or its name.
-- `item` and `items` take a plug or wire UUID or its designator (`X1`, `W1`).
+- `item` and `items` take a plug or wire UUID or its designator (`X1`, `W1`); `delete_items`
+  also takes groups and splices (`C1`, `S1`).
 - A wire end is `<plug>:<cavity>`, such as `X1:6`. A one-cavity plug may be named alone (`T1`).
+  A splice (`S1`) or `open` is also an end; at most one end of a wire is open.
 
 ## Designators
 
-Connectors get `X1`, `X2`, ...; terminals `T1`, `T2`, ...; wires `W1`, `W2`, ... The next free
-number is used. A designator is 1-32 characters with no spaces or colons, unique in the harness.
+Connectors get `X1`, `X2`, ...; terminals `T1`, `T2`, ...; wires `W1`, `W2`, ...; cables `C1`,
+pairs `P1`, shields `SH1` and splices `S1`. Plugs, wires, groups and splices share one designator
+space. The next free number is used. A designator is 1-32 characters with no spaces or colons, unique in the harness.
 
 ## Wires
 
@@ -56,8 +64,34 @@ Any other field is refused with `harness.unknown_field`.
 
 ## Deleting
 
-`harness.delete_items` refuses a plug that a remaining wire ends on (`harness.item_in_use`).
-List the wire in `items` too to delete both in one step.
+`harness.delete_items` refuses a plug or splice that a remaining wire ends on
+(`harness.item_in_use`). List the wire in `items` too to delete both in one step. A group loses
+deleted members and goes when it has none left, so a shield over a deleted cable goes too.
+
+## Cables, pairs and shields
+
+`harness.group` groups wires:
+
+- `cable`: a multicore cable bought as one item, with `jacket_od_um`. A wire is in one cable at
+  most (`harness.already_grouped`).
+- `pair`: a twisted pair of exactly two wires (`harness.pair_needs_two`), with `twist_per_m`.
+- `shield`: a shield over wires and groups (`members: ["C1"]`), with a `drain` wire and a
+  `termination` end such as `X1:8` (default `open`).
+
+A WireViz cable that is not a `bundle` imports as a cable group with members `W1.1`, `W1.2`, ...
+
+## Splices, spare wires and cavity plugs
+
+- `harness.add_splice` joins two or more wires (`harness.splice_needs_two`) at their open end, or
+  at their `to` end when both ends are taken. `harness.add_wire` then takes `S1` as an end.
+- A spare wire is `spare: true` (in `add_wire` or `set_item`), usually with one `open` end.
+- `harness.set_cavity` with `plugged: true` seals an empty cavity; a cavity with a wire is refused
+  (`harness.cavity_in_use`), and a plugged cavity takes no wire. `contact` sets the crimp contact
+  of the cavity (`{}` clears it).
+
+In the Harness workspace, **Capture > Harness > Cable / Twisted pair / Shield** group the wires
+selected in the table (Ctrl or Shift click adds a row), **Connect > Splice** joins them,
+**Modify > Spare** toggles the selected wire, and a right click on a cavity plugs or unplugs it.
 
 ## Accessories
 
@@ -121,6 +155,10 @@ WireViz, so a WireViz project's `.bom.tsv` compares line for line:
 - A plug counts one: `Connector, <type>, <n> pins`; a terminal has no pin count.
 - An accessory counts its quantity, or one per populated, any or empty cavity of its plug.
 - A wire row is `Wire, <gauge>, <color>` with the sum of the wire lengths in `m`.
+- A cable is one row `Cable, <type>, <n> x <gauge>` (`shielded` when a shield covers it) with the
+  length of its longest member; its members list no rows of their own.
+- A cavity contact counts one; a plugged cavity counts one cavity plug only when the plug's
+  housing part names one in `harness-basics:cavity-plug` (such as `housing-sealed-4`).
 - Quantities have up to three decimals and no trailing zeros; designators join in natural order.
 
 The TSV has CRLF line ends. In the Harness workspace, **Outputs > Data > BOM** shows the table with
@@ -129,7 +167,8 @@ a format choice and **Export...**.
 ## The harness-basics library
 
 The bundled `harness-basics` library holds the wire category and generic wire specs
-(`wire-txl-20`, `wire-txl-22`, `wire-gxl-18`), a housing (`housing-generic-8`) and a ring
+(`wire-txl-20`, `wire-txl-22`, `wire-gxl-18`), housings (`housing-generic-8`, and
+`housing-sealed-4`, which names a cavity plug) and a ring
 terminal (`ring-terminal-m4`), plus the housing, contact, covering, clip, label and accessory
 categories. Edit or add specs in the Library workspace.
 

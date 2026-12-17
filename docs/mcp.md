@@ -745,6 +745,11 @@ one cavity per pad, labelled by the pad net, mated pad to pad and returned in
 Each is one undo step. `harness.inspect` reports a mate's current footprint
 reference and derives the net of an unnamed wire from its mated pad.
 
+`harness.group` groups wires into a multicore cable, a twisted pair or a
+shield (with a drain and a termination); `harness.add_splice` joins wires in a
+splice; `harness.set_cavity` plugs an empty cavity or sets its contact. Each is
+one undo step. A wire end may be a splice (`S1`) or `open`.
+
 `harness.bom` lists a harness BOM in WireViz columns and `harness.export`
 (`kind: "bom"`, `format`: csv, tsv, xlsx or html) returns it as a file. Both
 only read.

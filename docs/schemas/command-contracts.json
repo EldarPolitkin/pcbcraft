@@ -577,6 +577,75 @@
         "type": "object"
       }
     },
+    "harness.add_splice": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "designator": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "manufacturer": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "mpn": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "part": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "library": {
+                "type": "string"
+              },
+              "revision": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "library",
+              "id",
+              "revision"
+            ],
+            "type": "object"
+          },
+          "wires": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 4096,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "wires"
+        ],
+        "type": "object"
+      }
+    },
     "harness.add_wire": {
       "params": {
         "additionalProperties": false,
@@ -818,6 +887,104 @@
         "type": "object"
       }
     },
+    "harness.group": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "designator": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "drain": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "jacket_od_um": {
+            "maximum": 1000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "cable",
+              "pair",
+              "shield"
+            ],
+            "type": "string"
+          },
+          "manufacturer": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 4096,
+            "minItems": 1,
+            "type": "array"
+          },
+          "mpn": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "part": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "library": {
+                "type": "string"
+              },
+              "revision": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "library",
+              "id",
+              "revision"
+            ],
+            "type": "object"
+          },
+          "termination": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "twist_per_m": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "kind",
+          "members"
+        ],
+        "type": "object"
+      }
+    },
     "harness.import_fromto": {
       "params": {
         "additionalProperties": false,
@@ -996,6 +1163,59 @@
           "expected_revision",
           "harness",
           "name"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.set_cavity": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "cavity": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "contact": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "manufacturer": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "mpn": {
+                "maxLength": 200,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "plug": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "plugged": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "plug",
+          "cavity"
         ],
         "type": "object"
       }

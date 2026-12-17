@@ -4226,6 +4226,9 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[13],
     harness::commands::COMMANDS[14],
     harness::commands::COMMANDS[15],
+    harness::commands::COMMANDS[16],
+    harness::commands::COMMANDS[17],
+    harness::commands::COMMANDS[18],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7828,6 +7831,9 @@ impl Session {
             | harness::commands::IMPORT_FROMTO
             | harness::commands::PLUG_FROM_BOARD
             | harness::commands::MATE
+            | harness::commands::GROUP
+            | harness::commands::ADD_SPLICE
+            | harness::commands::SET_CAVITY
             | harness::commands::BOM
             | harness::commands::EXPORT
             | nets::PROMOTE
@@ -8622,7 +8628,14 @@ impl Session {
             }
             return Ok(result);
         }
-        if matches!(id, harness::commands::ADD_PLUG | harness::commands::ADD_WIRE | harness::commands::PLUG_FROM_BOARD) {
+        if matches!(
+            id,
+            harness::commands::ADD_PLUG
+                | harness::commands::ADD_WIRE
+                | harness::commands::PLUG_FROM_BOARD
+                | harness::commands::GROUP
+                | harness::commands::ADD_SPLICE
+        ) {
             let before = self.harness_item_ids();
             self.apply(id, params)?;
             let mut result = self.inspect();
@@ -8754,7 +8767,14 @@ impl Session {
             let revision = self.apply(id, params)?;
             return Ok(json!({"revision":revision,"harness":self.created_harness(&before),"warnings":harness::import::wireviz::warnings(params)}));
         }
-        if matches!(id, harness::commands::ADD_PLUG | harness::commands::ADD_WIRE | harness::commands::PLUG_FROM_BOARD) {
+        if matches!(
+            id,
+            harness::commands::ADD_PLUG
+                | harness::commands::ADD_WIRE
+                | harness::commands::PLUG_FROM_BOARD
+                | harness::commands::GROUP
+                | harness::commands::ADD_SPLICE
+        ) {
             let before = self.harness_item_ids();
             let revision = self.apply(id, params)?;
             let (field, item) = self.created_harness_item(&before);
@@ -9390,6 +9410,9 @@ impl Session {
                 | harness::commands::IMPORT_FROMTO
                 | harness::commands::PLUG_FROM_BOARD
                 | harness::commands::MATE
+                | harness::commands::GROUP
+                | harness::commands::ADD_SPLICE
+                | harness::commands::SET_CAVITY
                 | harness::commands::BOM
                 | harness::commands::EXPORT
                 | board::matching_groups::CREATE
@@ -9587,7 +9610,10 @@ impl Session {
             | harness::commands::IMPORT_WIREVIZ
             | harness::commands::IMPORT_FROMTO
             | harness::commands::PLUG_FROM_BOARD
-            | harness::commands::MATE => self.edit_harness(id, params)?,
+            | harness::commands::MATE
+            | harness::commands::GROUP
+            | harness::commands::ADD_SPLICE
+            | harness::commands::SET_CAVITY => self.edit_harness(id, params)?,
             harness::commands::LIST | harness::commands::INSPECT | harness::commands::BOM | harness::commands::EXPORT => {
                 self.harness_query(id, params)?;
             }
