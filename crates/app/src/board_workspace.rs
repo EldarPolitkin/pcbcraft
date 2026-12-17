@@ -110,6 +110,7 @@ impl PcbApp {
                 view.definition = None;
                 view.library = None;
                 view.manufacturing = None;
+                view.harness = None;
                 view.render = None;
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(flow) = &mut view.simulation {

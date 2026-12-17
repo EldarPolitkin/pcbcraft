@@ -1417,12 +1417,14 @@ impl EditorViews {
                     let library = self.active.library.clone();
                     let manufacturing = self.active.manufacturing.as_mut().map(crate::manufacturing::State::fork);
                     let render = self.active.render.as_ref().map(crate::render_workspace::State::fork);
+                    let harness = self.active.harness.as_ref().map(crate::harness_workspace::State::fork);
                     let definition = self.active.definition;
                     if let Some(view) = self.view_mut(id) {
                         view.library = library;
                         view.manufacturing = manufacturing;
                         view.render = render;
-                        if view.library.is_some() || view.manufacturing.is_some() || view.render.is_some() {
+                        view.harness = harness;
+                        if view.library.is_some() || view.manufacturing.is_some() || view.render.is_some() || view.harness.is_some() {
                             view.definition = None;
                         } else if definition.is_some() {
                             view.definition = definition;
@@ -2102,6 +2104,10 @@ impl PcbApp {
                 }
                 if self.views.view(id).is_some_and(|view| view.manufacturing.is_some()) {
                     self.manufacturing_pane(ui, id, &covered);
+                    return;
+                }
+                if self.views.view(id).is_some_and(|view| view.harness.is_some()) {
+                    self.harness_pane(ui, id);
                     return;
                 }
                 if self.views.view(id).is_some_and(|view| view.library.is_some()) {

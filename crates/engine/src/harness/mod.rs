@@ -1,0 +1,39 @@
+//! Wire harnesses as project data. Each harness is one document, `harnesses/<uuid>.json`,
+//! registered in the project entry point. The `harness.*` commands edit and read them through
+//! the shared session, so the GUI and MCP share one revision check and one undo history.
+pub mod commands;
+mod edit;
+pub mod model;
+#[cfg(test)]
+mod tests;
+
+use crate::Project;
+pub use model::Harness;
+use std::sync::Arc;
+use uuid::Uuid;
+
+impl Project {
+    /// The project's harnesses in ID order.
+    pub fn harnesses(&self) -> impl ExactSizeIterator<Item = &Harness> + '_ {
+        self.harnesses.values().map(Arc::as_ref)
+    }
+
+    /// The harness with this ID, if the project has it.
+    pub fn harness(&self, id: Uuid) -> Option<&Harness> {
+        self.harnesses.get(&id).map(Arc::as_ref)
+    }
+
+    /// The project with `harness` added or replaced. Other harnesses stay shared with this snapshot.
+    pub(crate) fn with_harness(&self, harness: Harness) -> Project {
+        let mut next = self.clone();
+        Arc::make_mut(&mut next.harnesses).insert(harness.id, Arc::new(harness));
+        next
+    }
+
+    /// The project without the harness `id`.
+    pub(crate) fn without_harness(&self, id: Uuid) -> Project {
+        let mut next = self.clone();
+        Arc::make_mut(&mut next.harnesses).remove(&id);
+        next
+    }
+}

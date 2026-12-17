@@ -521,6 +521,7 @@ impl PcbApp {
         view.definition = None;
         view.library = None;
         view.manufacturing = None;
+        view.harness = None;
         let state = view.render.get_or_insert_with(State::default);
         if let Some(target) = target {
             state.set_target(target);

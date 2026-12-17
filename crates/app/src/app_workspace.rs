@@ -15,6 +15,9 @@ impl PcbApp {
         if self.views.active.manufacturing.is_some() {
             return "manufacturing";
         }
+        if self.views.active.harness.is_some() {
+            return "harness";
+        }
         if self.views.active.library.is_some() {
             return "library";
         }
@@ -56,6 +59,7 @@ impl PcbApp {
         match key {
             "library" => self.place_library_workspace(ctx, placement)?,
             "manufacturing" => self.place_manufacturing(ctx, placement)?,
+            "harness" => self.place_harness(ctx, placement)?,
             #[cfg(not(target_arch = "wasm32"))]
             "render" => self.place_render(ctx, placement)?,
             #[cfg(not(target_arch = "wasm32"))]
@@ -121,6 +125,8 @@ impl PcbApp {
                 WorkspaceIcon::Render
             } else if view.manufacturing.is_some() {
                 WorkspaceIcon::Factory
+            } else if view.harness.is_some() {
+                WorkspaceIcon::Harness
             } else if view.library.is_some() || view.definition.is_some() {
                 WorkspaceIcon::Library
             } else if view.workspace == Workspace::Board {

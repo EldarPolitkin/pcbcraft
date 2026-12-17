@@ -310,9 +310,10 @@ fn matching_group_commands_share_live_and_headless_behavior() {
 }
 
 /// Model the real live adapter's ownership/refusal boundary without opening an OS window.
-struct OpenEditor {
-    session: Session,
-    blocked: bool,
+/// A live editor fixture over one shared session, optionally blocked by a modal dialog.
+pub(crate) struct OpenEditor {
+    pub(crate) session: Session,
+    pub(crate) blocked: bool,
 }
 impl Editor for OpenEditor {
     /// Live commands share this exact session and undo history.

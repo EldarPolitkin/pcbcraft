@@ -200,7 +200,19 @@ fn catalog_reads_succeed_and_authoring_commands_are_refused() {
             | crate::schematic::sheet_inspect::INSPECT_SHEET
             | crate::BOM
             | crate::CHECK_BOM
-            | crate::COMPARE_BOM => json!({}),
+            | crate::COMPARE_BOM
+            | crate::harness::commands::LIST => json!({}),
+            crate::harness::commands::INSPECT => {
+                // A read: this fixture has no harness, so both hosts must give the same lookup
+                // failure, never a scope refusal. The successful inspect is in harness::tests.
+                let params = json!({"harness":"absent"});
+                let expected = control.execute(id, &params).unwrap_err();
+                assert_eq!(expected.code(), ErrorCode::InvalidParams, "{id}: {expected}");
+                for error in [reader.execute(id, &params).unwrap_err(), reader.apply(id, &params).unwrap_err()] {
+                    assert_eq!((error.code(), error.to_string()), (expected.code(), expected.to_string()), "{id}");
+                }
+                continue;
+            }
             crate::EXPORT_BOM => json!({"format":"xlsx","grouped":true}),
             clipboard_text::LABELS => json!({"text":"N1","style":"local","spacing_nm":2_540_000,"expected_revision":revision}),
             clipboard_text::OUTLINE => json!({"text":"0,0\n10,0\n10,10","units":"mm","closed":true,"expected_revision":revision}),

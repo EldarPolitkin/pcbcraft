@@ -947,6 +947,15 @@ fn placement_cases(coverage: &mut Coverage) {
 
 /// Compare variant edits and BOM payloads from a schematic without a board. Seed the first
 /// variant before pairing so layout migration identities already belong to the shared fixture.
+/// Read one seeded harness on both hosts.
+fn harness_cases(coverage: &mut Coverage) {
+    let mut s = Session::default();
+    s.execute("project.new", &json!({})).unwrap();
+    let created = seed(&mut s, "harness.create", json!({"name":"Cable A"}));
+    let harness = created["harness"].as_str().unwrap().to_owned();
+    coverage.run(&s, &[("harness.list", Payload("harnesses"), json!({})), ("harness.inspect", Payload("harness"), json!({"harness":harness}))]);
+}
+
 fn assembly_cases(coverage: &mut Coverage) {
     let mut s = Session::default();
     s.execute("project.new", &json!({})).unwrap();
@@ -1088,6 +1097,10 @@ fn arc_cases(coverage: &mut Coverage) {
 // These commands remain outside the paired cases of this partial slice, not necessarily
 // unavailable. Keep the reasons attached to the IDs so gaps cannot go unreported.
 const EXCLUSIONS: &[(&str, &[&str])] = &[
+    (
+        "harness edits do not show in project inspection; live and headless parity, one undo step and stale revisions are in the MCP crate's harness_tests",
+        &["harness.create", "harness.delete", "harness.rename"],
+    ),
     (
         "desktop defers these commands through the copper edit, design check or reference check workers; this harness does not compare those paths",
         &[
@@ -1290,6 +1303,7 @@ fn command_parity_catalog_and_successful_cases() {
     placement_cases(&mut coverage);
     assembly_cases(&mut coverage);
     replication_cases(&mut coverage);
+    harness_cases(&mut coverage);
     for id in coverage.0 {
         assert!(uncovered.remove(id), "successful case {id} is not in the catalog");
     }

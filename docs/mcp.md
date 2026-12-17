@@ -718,6 +718,15 @@ optional `footprints` list limits it to airwires touching those parts, and
 flagged by `crossings_complete: false`. It is read-only, runs headless and live, and keeps its
 report with `inspect: false`. See [Placement report](pcb/board-ratsnest.md#placement-report).
 
+## Wire harnesses
+
+`harness.create`, `harness.rename` and `harness.delete` edit the project's wire
+harnesses. Each takes `expected_revision` and is one undo step, shared with the
+Harness workspace. `harness.create` returns the new harness UUID in `harness`.
+`harness.list` and `harness.inspect` are read-only. The `harness` parameter
+takes a UUID or a name. The commands run headless and live. See
+[harness storage](harness/storage.md).
+
 ## Desktop diagnostic logs
 
 Open **Report a bug → Local diagnostics** and set **Log file** to **INFO**

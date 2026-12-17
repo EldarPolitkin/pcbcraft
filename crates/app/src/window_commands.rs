@@ -785,6 +785,7 @@ mod live {
                         "footprint_editor",
                         "library",
                         "manufacturing",
+                        "harness",
                         "render",
                         "simulate",
                     ]),
@@ -2273,7 +2274,7 @@ mod live {
                     "window": window.0,
                     "focused": focused,
                     "primary": id == app.views.primary(),
-                    "workspace": if view.is_simulation() {"simulate"} else if view.render.is_some() {"render"} else if view.manufacturing.is_some() {"manufacturing"} else if view.library.is_some() {"library"} else {view.definition.and_then(|id|app.library_kind(id)).map(|kind|if kind==pcbcraft_engine::authoring::Kind::Symbol {"symbol_editor"} else {"footprint_editor"}).unwrap_or(match view.workspace {Workspace::Schematic=>"schematic",Workspace::Board=>"board"})},
+                    "workspace": if view.is_simulation() {"simulate"} else if view.render.is_some() {"render"} else if view.manufacturing.is_some() {"manufacturing"} else if view.harness.is_some() {"harness"} else if view.library.is_some() {"library"} else {view.definition.and_then(|id|app.library_kind(id)).map(|kind|if kind==pcbcraft_engine::authoring::Kind::Symbol {"symbol_editor"} else {"footprint_editor"}).unwrap_or(match view.workspace {Workspace::Schematic=>"schematic",Workspace::Board=>"board"})},
                     "definition":view.definition,
                     "library_view":app.inspect_library_view(id),
                     "manufacturing":view.manufacturing.as_ref().map(|state| state.inspect(&app.manufacturing_files, &app.manufacturing_checks, id)),
@@ -2317,6 +2318,7 @@ mod live {
                 });
                 // Added outside the literal above, which is at serde_json's macro recursion limit.
                 entry["grid_snap"] = json!(view.camera.snap_enabled());
+                entry["harness"] = json!(view.harness.as_ref().map(crate::harness_workspace::State::inspect));
                 if let Some(board) = entry["board"].as_object_mut() {
                     board.insert("dim_inactive_layers".into(), json!(view.board.dim_inactive_layers()));
                     board.insert("dimensions_visible".into(), json!(view.board.dimensions_visible()));

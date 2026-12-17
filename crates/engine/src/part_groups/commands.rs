@@ -25,7 +25,7 @@ fn membership(project: &Project, part_instance: PartInstanceKey) -> Value {
 impl Project {
     /// Prepare a candidate for group persistence, adopting the current folder and occurrence
     /// metadata when a legacy snapshot is edited. Undo restores the earlier representation.
-    fn group_candidate(&self) -> Result<Project, CommandError> {
+    pub(crate) fn group_candidate(&self) -> Result<Project, CommandError> {
         let mut candidate = if self.layout.is_none() { self.with_board_folders(".").map_err(CommandError::InvalidParams)? } else { self.clone() };
         if !candidate.has_sheet_occurrences() {
             candidate = candidate.with_sheet_occurrences().map_err(CommandError::InvalidParams)?;

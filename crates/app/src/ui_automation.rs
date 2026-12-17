@@ -354,10 +354,9 @@ impl PcbApp {
     /// they draw with cameras of their own and never paint the 2D one, so a screenshot or model
     /// point addressed to them is refused at once instead of waiting for a paint (#815).
     fn automation_camera(&self, view: ViewId) -> Option<&crate::canvas_camera::Camera> {
-        let pane = self
-            .views
-            .view(view)
-            .filter(|pane| pane.library.is_none() && pane.render.is_none() && pane.manufacturing.is_none() && !pane.unavailable())?;
+        let pane = self.views.view(view).filter(|pane| {
+            pane.library.is_none() && pane.render.is_none() && pane.manufacturing.is_none() && pane.harness.is_none() && !pane.unavailable()
+        })?;
         match pane.definition {
             Some(definition) => self.library_editors.view_camera(definition, view),
             None => Some(&pane.camera),
@@ -428,8 +427,8 @@ impl PcbApp {
             return Err("The addressed view's document is unavailable, so it has no model canvas".into());
         }
         // These panes never paint a 2D canvas, so waiting for one would never succeed (#815).
-        if pane.render.is_some() || pane.manufacturing.is_some() {
-            return Err("The addressed view is a 3D render or Manufacturing pane, which has no model canvas".into());
+        if pane.render.is_some() || pane.manufacturing.is_some() || pane.harness.is_some() {
+            return Err("The addressed view is a 3D render, Manufacturing or Harness pane, which has no model canvas".into());
         }
         let (&host, _) =
             self.views.hosts.iter().find(|(_, host)| host.layout.visible_views().contains(&view)).ok_or("The addressed view is not visible")?;

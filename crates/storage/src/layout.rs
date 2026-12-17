@@ -4,7 +4,7 @@ use pcbcraft_engine::{
     Project,
     persistence::{
         Documents, ENTRY_POINT, MAX_DOCUMENTS, SIMULATION_SETUP_PATH, is_document_path, layout, project_board_path, project_layout_root,
-        project_owns_variants,
+        project_owns_harnesses, project_owns_variants,
     },
 };
 use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path, sync::Arc};
@@ -75,6 +75,13 @@ pub(super) fn preflight_ownership(root: &Path, before: &Documents, after: &Docum
             return Err(
                 "The variants folder already contains unregistered variant paths. Move them or use Save As to save your assembly variants.".into()
             );
+        }
+    }
+    let owns_harnesses = |documents: &Documents| documents.get(ENTRY_POINT).is_some_and(|entry| project_owns_harnesses(entry));
+    if owns_harnesses(after) && !owns_harnesses(before) {
+        let occupied = names(&root.join("harnesses")).map_err(|error| format!("Cannot save harnesses: {error}"))?;
+        if occupied.iter().any(|name| is_document_path(&format!("harnesses/{}", name.to_ascii_lowercase()))) {
+            return Err("The harnesses folder already contains unregistered harness paths. Move them or use Save As to save your harnesses.".into());
         }
     }
     let prior = before.get(ENTRY_POINT).map(|entry| project_layout_root(entry)).transpose()?.flatten();

@@ -393,6 +393,48 @@ mod tests {
         assert!(!root.join(variant_files[0]).parent().unwrap().exists());
     }
 
+    /// Native folder Save/Open of a harness: `harnesses/<uuid>.json` is written and read back
+    /// byte for byte, a second save changes nothing, an unregistered harness document is refused
+    /// by name, a user file in the folder is kept, and deleting the last harness removes its file.
+    #[test]
+    fn harness_folder_save_reopen_and_delete() {
+        use pcbcraft_engine::harness::commands::{CREATE, DELETE};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("harness-project");
+        let mut session = Session::default();
+        session.apply("project.new", &json!({"name":"Harness project"})).unwrap();
+        let empty = encode_documents(session.snapshot().unwrap()).unwrap();
+        save(&root, None, &empty, &mut |_| Ok(())).unwrap();
+        let reply = session.execute_without_inspection(CREATE, &json!({"name":"Cable A","expected_revision":session.revision()})).unwrap();
+        let id = reply["harness"].as_str().unwrap().to_owned();
+        let authored = encode_documents(session.snapshot().unwrap()).unwrap();
+        save(&root, Some(&empty), &authored, &mut |_| Ok(())).unwrap();
+        let path = format!("harnesses/{id}.json");
+        assert_eq!(fs::read(root.join(&path)).unwrap(), authored[&path]);
+        let reopened = open(&root.join(ENTRY_POINT)).unwrap();
+        assert_eq!(reopened.harnesses().collect::<Vec<_>>(), session.project().unwrap().harnesses().collect::<Vec<_>>());
+        assert_eq!(encode_documents(reopened.clone()).unwrap(), authored);
+        save(&root, Some(&authored), &encode_documents(reopened).unwrap(), &mut |_| Ok(())).unwrap();
+        assert_eq!(load(&root).unwrap(), authored, "a no-op save changes nothing");
+
+        let stray = path.replace(&id, "00000000-0000-0000-0000-000000000085");
+        fs::write(root.join(&stray), &authored[&path]).unwrap();
+        for error in [open(&root).unwrap_err(), preview(&root).unwrap_err()] {
+            assert!(error.contains(&stray), "{error}");
+        }
+        fs::remove_file(root.join(&stray)).unwrap();
+        fs::write(root.join("harnesses/README.md"), "notes").unwrap();
+        assert_eq!(load(&root).unwrap(), authored);
+
+        session.apply(DELETE, &json!({"harness":id,"expected_revision":session.revision()})).unwrap();
+        let deleted = encode_documents(session.snapshot().unwrap()).unwrap();
+        save(&root, Some(&authored), &deleted, &mut |_| Ok(())).unwrap();
+        assert!(open(&root).unwrap().harnesses().next().is_none());
+        assert!(!root.join(&path).exists());
+        assert_eq!(fs::read(root.join("harnesses/README.md")).unwrap(), b"notes");
+    }
+
     /// Older entry points keep the variants namespace unowned. A first variant save may
     /// claim it only if the folder and its document paths are available.
     #[test]

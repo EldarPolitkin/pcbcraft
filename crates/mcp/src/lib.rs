@@ -27,6 +27,9 @@ pub use tools::{MAX_DESCRIBE_COMMANDS, call_tool, tool_definitions};
 
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
+mod harness_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod net_registry_tests;
 #[cfg(test)]
 mod tests;

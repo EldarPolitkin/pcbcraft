@@ -286,6 +286,8 @@ pub enum WorkspaceIcon {
     Factory,
     Render,
     Simulate,
+    /// Original art: two plug outlines joined by three curved wires.
+    Harness,
 }
 
 /// One row of the workspace picker. The app owns the list; the picker only draws it.
@@ -1873,6 +1875,20 @@ pub(crate) fn paint_workspace_glyph(p: &egui::Painter, icon: WorkspaceIcon, cent
                 if let [(x1, y1), (x2, y2)] = pair {
                     p.add(Shape::convex_polygon(vec![at(50.0, 14.0), at(*x1, *y1), at(*x2, *y2)], active_3, Stroke::NONE));
                 }
+            }
+        }
+        WorkspaceIcon::Harness => {
+            p.rect(rect(4.0, 18.0, 18.0, 46.0), 2, face_1, stroke(2.55, ink), egui::StrokeKind::Middle);
+            p.rect(rect(46.0, 18.0, 60.0, 46.0), 2, face_1, stroke(2.55, ink), egui::StrokeKind::Middle);
+            // Each wire is a quadratic curve that sags toward the middle row.
+            for (y, sag, color) in [(24.0, 10.0, active_1), (32.0, 0.0, active_2), (40.0, -10.0, active_3)] {
+                let wire: Vec<(f32, f32)> = (0..=12)
+                    .map(|k| {
+                        let u = k as f32 / 12.0;
+                        (18.0 + 28.0 * u, y + sag * 4.0 * u * (1.0 - u))
+                    })
+                    .collect();
+                line(&wire, stroke(3.0, color));
             }
         }
         WorkspaceIcon::Simulate => {

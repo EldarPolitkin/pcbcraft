@@ -1,0 +1,387 @@
+//! The harness document: plugs, wires, groups, splices, the node and segment topology and their
+//! dressing, stored as one pretty JSON document per harness. Every item has a stable UUID and,
+//! where people name it, a designator. References between items use the UUID. Lengths are
+//! integer micrometres, like board coordinates, so a save has no float noise. Every collection
+//! is optional in the stored document, so an empty harness stays a few lines and documents
+//! written before a feature existed still load.
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+/// A length or a coordinate in integer micrometres.
+pub type Um = i64;
+
+/// The native document format of one harness.
+pub const FORMAT: &str = "pcbcraft-harness/1";
+/// The most harnesses one project keeps.
+pub const MAX_HARNESSES: usize = 128;
+/// The revision letter a new harness starts at.
+pub const FIRST_REVISION: &str = "A";
+
+/// Whether a vector is empty, for `skip_serializing_if`.
+fn empty<T>(items: &[T]) -> bool {
+    items.is_empty()
+}
+
+/// One wire harness of the project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Harness {
+    /// Stable identity, also the document file name.
+    pub id: Uuid,
+    pub name: String,
+    /// The drawing revision letter, `A` for a new harness.
+    pub revision: String,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub releases: Vec<Release>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub plugs: Vec<Plug>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub wires: Vec<Wire>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub groups: Vec<Group>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub splices: Vec<Splice>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub nodes: Vec<Node>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub segments: Vec<Segment>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub clips: Vec<Clip>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub labels: Vec<Label>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub variants: Vec<HarnessVariant>,
+}
+
+/// What a harness item is bought as: an optional native part plus inline description,
+/// manufacturer and part number, so items without a footprint still list in the BOM.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemPart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<crate::netlist::DefinitionRef>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub manufacturer: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mpn: String,
+}
+
+/// A connector housing or a terminal at a wire end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plug {
+    pub id: Uuid,
+    pub designator: String,
+    pub kind: PlugKind,
+    #[serde(default)]
+    pub item: ItemPart,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub cavities: Vec<Cavity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mates: Option<Mate>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub accessories: Vec<Accessory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[Um; 2]>,
+}
+
+/// Whether a plug is a multi-cavity connector or a single terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlugKind {
+    Connector,
+    Terminal,
+}
+
+/// One cavity of a plug, by its pin name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cavity {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<ItemPart>,
+    /// A cavity plug seals an empty cavity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plugged: bool,
+}
+
+/// An item bought with a plug, such as a backshell or a seal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accessory {
+    pub item: ItemPart,
+    pub qty: Qty,
+    pub unit: String,
+}
+
+/// How many of an accessory a plug needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Qty {
+    Fixed(u32),
+    PerPopulated,
+    PerCavity,
+    PerEmpty,
+}
+
+/// The board header a plug mates with, and which pad each cavity meets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mate {
+    pub board: crate::board::view::BoardTarget,
+    pub footprint: Uuid,
+    pub reference: String,
+    #[serde(default)]
+    pub pin_map: BTreeMap<String, String>,
+}
+
+/// Where a wire end lands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum End {
+    Cavity { plug: Uuid, cavity: String },
+    Splice { splice: Uuid },
+    Open,
+}
+
+/// One conductor between two ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wire {
+    pub id: Uuid,
+    pub designator: String,
+    #[serde(default)]
+    pub spec: ItemPart,
+    pub gauge: Gauge,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    pub from: End,
+    pub to: End,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<Length>,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub path: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spare: bool,
+    #[serde(default)]
+    pub strip_um: [Um; 2],
+    #[serde(default)]
+    pub slack_um: [Um; 2],
+}
+
+/// A conductor size: AWG, or a cross-section in thousandths of a square millimetre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gauge {
+    Awg(u8),
+    Mm2Milli(u32),
+}
+
+/// A nominal length with its tolerance and where the nominal comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Length {
+    pub nominal_um: Um,
+    #[serde(default)]
+    pub plus_um: Um,
+    #[serde(default)]
+    pub minus_um: Um,
+    pub source: LengthSource,
+}
+
+/// A length typed by a person, or summed from the wire's segment path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LengthSource {
+    Typed,
+    Path,
+}
+
+/// Wires bought or handled together: a multicore cable, a twisted pair or a shield.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub id: Uuid,
+    pub designator: String,
+    pub kind: GroupKind,
+    #[serde(default)]
+    pub members: Vec<Uuid>,
+    #[serde(default)]
+    pub item: ItemPart,
+}
+
+/// The kind of a wire group and its own fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum GroupKind {
+    Cable { jacket_od_um: Um },
+    Pair { twist_per_m: u32 },
+    Shield { drain: Option<Uuid>, termination: End },
+}
+
+/// A joint of several wires.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Splice {
+    pub id: Uuid,
+    pub designator: String,
+    #[serde(default)]
+    pub item: ItemPart,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<Uuid>,
+}
+
+/// A point of the harness topology.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub id: Uuid,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub position: [Um; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<NodeAt>,
+}
+
+/// What sits at a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeAt {
+    Plug(Uuid),
+    Splice(Uuid),
+    Clip(Uuid),
+}
+
+/// A bundle section between two nodes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Segment {
+    pub id: Uuid,
+    pub from: Uuid,
+    pub to: Uuid,
+    pub length: Length,
+    #[serde(default, skip_serializing_if = "empty")]
+    pub coverings: Vec<Covering>,
+}
+
+/// A sleeve, tape or tube over part of a segment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Covering {
+    pub item: ItemPart,
+    pub inner_d_um: Um,
+    pub start_um: Um,
+    pub end_um: Um,
+}
+
+/// A clip or fixing on a segment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clip {
+    pub id: Uuid,
+    pub designator: String,
+    #[serde(default)]
+    pub item: ItemPart,
+    pub segment: Uuid,
+    pub at_um: Um,
+    pub bundle_range_um: [Um; 2],
+}
+
+/// A printed marker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Label {
+    pub id: Uuid,
+    pub designator: String,
+    pub text: String,
+    pub on: LabelOn,
+}
+
+/// What a label is fixed to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelOn {
+    Wire(Uuid),
+    Segment(Uuid, Um),
+    Plug(Uuid),
+}
+
+/// A build of the harness that omits or replaces items.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessVariant {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub omit: BTreeSet<Uuid>,
+    #[serde(default)]
+    pub replace: BTreeMap<Uuid, ItemPart>,
+}
+
+/// A frozen revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub revision: String,
+    pub digest: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// The stored document: its format tag and the harness.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    format: String,
+    harness: Harness,
+}
+
+impl Harness {
+    /// A new empty harness at revision A.
+    pub fn new(id: Uuid, name: String) -> Self {
+        Self { id, name, revision: FIRST_REVISION.into(), ..Self::default() }
+    }
+
+    /// The pretty JSON document, ending in a newline, so an unchanged harness saves the same bytes.
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
+        let mut bytes = serde_json::to_vec_pretty(&Stored { format: FORMAT.into(), harness: self.clone() }).map_err(|error| error.to_string())?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
+    /// Read a stored document. A different format tag, an unknown field or an invalid name is refused.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let stored: Stored = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        if stored.format != FORMAT {
+            return Err(format!("unsupported harness format {}", stored.format));
+        }
+        crate::named_catalog::validate_name("harness", &stored.harness.name)?;
+        Ok(stored.harness)
+    }
+}
+
+/// Check a project's harness set: bounded, non-nil IDs, and names unique without regard to case.
+pub(crate) fn validate<'a>(harnesses: impl ExactSizeIterator<Item = &'a Harness>) -> Result<(), String> {
+    if harnesses.len() > MAX_HARNESSES {
+        return Err(format!("A project keeps at most {MAX_HARNESSES} harnesses."));
+    }
+    let mut names = BTreeSet::new();
+    for harness in harnesses {
+        if harness.id.is_nil() {
+            return Err("A harness needs a non-nil ID.".into());
+        }
+        if !names.insert(harness.name.to_lowercase()) {
+            return Err(format!("Two harnesses are named {}.", harness.name));
+        }
+    }
+    Ok(())
+}

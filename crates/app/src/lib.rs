@@ -72,6 +72,7 @@ mod example_projects;
 mod external_clipboard;
 mod field_actions;
 mod footprint_assignment;
+mod harness_workspace;
 mod hierarchy;
 mod home;
 mod inline_text;
@@ -717,6 +718,15 @@ const WORKSPACES: workspace::Workspaces<'static> = workspace::Workspaces {
             description: "Inspect time-varying voltage and current on the schematic",
             tabs: if IN_BROWSER { None } else { Some("Run") },
             icon: workspace::WorkspaceIcon::Simulate,
+            current: false,
+        },
+        workspace::Workspace {
+            id: "harness",
+            title: "Harness",
+            description: "Design wire harnesses between the project's boards",
+            tabs: Some("Capture · Layout · Analyze · Outputs · View"),
+            icon: workspace::WorkspaceIcon::Harness,
+            multiple_views: true,
             current: false,
         },
     ],
@@ -4412,9 +4422,9 @@ impl PcbApp {
         let focus_after_drop = self.editor_pointer_focus(&ctx);
         self.sync_library_focus();
         self.pending_clipboard_response(&ctx);
-        // Manufacturing and the 3D render return before `shortcuts`, but their ribbon shows Ctrl+K.
+        // Manufacturing, Harness and the 3D render return before `shortcuts`, but their ribbon shows Ctrl+K.
         #[cfg(not(target_arch = "wasm32"))]
-        if (self.views.active.render.is_some() || self.views.active.manufacturing.is_some())
+        if (self.views.active.render.is_some() || self.views.active.manufacturing.is_some() || self.views.active.harness.is_some())
             && !(main && self.home)
             && matches!(self.dialog, Dialog::None)
             && !self.files.busy()
@@ -4431,6 +4441,9 @@ impl PcbApp {
         }
         if self.views.active.manufacturing.is_some() && !(main && self.home) {
             return self.manufacturing_frame(ui, integrated_titlebar);
+        }
+        if self.views.active.harness.is_some() && !(main && self.home) {
+            return self.harness_frame(ui, integrated_titlebar);
         }
         if self.views.active.library.is_some() && !(main && self.home) {
             return self.library_workspace_frame(ui, integrated_titlebar);

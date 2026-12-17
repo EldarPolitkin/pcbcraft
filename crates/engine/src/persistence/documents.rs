@@ -81,6 +81,10 @@ pub(crate) const ALTERNATES_PROJECT_FORMAT: &str = "pcbcraft-project/76";
 /// Project/76 with every one of its records optional, alternate parts included, plus the required
 /// `page_references` setting. Written only while page references are shown, so other projects keep their header.
 pub const PAGE_REFERENCE_PROJECT_FORMAT: &str = "pcbcraft-project/78";
+/// Project/78 with every one of its records optional, page references included, plus the required
+/// nonempty `harnesses` registry of `harnesses/<uuid>.json` documents. Written only while the
+/// project has a harness, so other projects keep their header and bytes.
+pub const HARNESS_PROJECT_FORMAT: &str = "pcbcraft-project/79";
 /// Project-relative file owned by an entry point with authored Simulation settings.
 pub const SIMULATION_SETUP_PATH: &str = "simulation.json";
 const SIMULATION_SETUP_FORMAT: &str = "pcbcraft-project-simulation/1";
@@ -422,12 +426,19 @@ pub fn project_owns_variants(entry: &[u8]) -> bool {
                     | CLASS_THERMAL_PROJECT_FORMAT
                     | ALTERNATES_PROJECT_FORMAT
                     | PAGE_REFERENCE_PROJECT_FORMAT
+                    | HARNESS_PROJECT_FORMAT
             ) && header.assembly_variants.is_some())
     })
 }
 
+/// Whether a native project entry point owns the top-level `harnesses` folder: only
+/// `pcbcraft-project/79` does, and it always registers at least one harness there.
+pub fn project_owns_harnesses(entry: &[u8]) -> bool {
+    document_format(entry).as_deref() == Some(HARNESS_PROJECT_FORMAT)
+}
+
 /// Whether this entry point claims the Simulation setup member of its folder or archive:
-/// `pcbcraft-project/74` always does, and `/75`, `/76` and `/78` do when their `simulation_setup`
+/// `pcbcraft-project/74` always does, and `/75`, `/76`, `/78` and `/79` do when their `simulation_setup`
 /// field is true.
 pub fn project_owns_simulation_setup(entry: &[u8]) -> bool {
     #[derive(Deserialize)]
@@ -438,8 +449,10 @@ pub fn project_owns_simulation_setup(entry: &[u8]) -> bool {
     }
     serde_json::from_slice::<Header>(entry).is_ok_and(|header| {
         header.format == SIMULATION_SETUP_PROJECT_FORMAT
-            || (matches!(header.format.as_str(), CLASS_THERMAL_PROJECT_FORMAT | ALTERNATES_PROJECT_FORMAT | PAGE_REFERENCE_PROJECT_FORMAT)
-                && header.simulation_setup == Some(true))
+            || (matches!(
+                header.format.as_str(),
+                CLASS_THERMAL_PROJECT_FORMAT | ALTERNATES_PROJECT_FORMAT | PAGE_REFERENCE_PROJECT_FORMAT | HARNESS_PROJECT_FORMAT
+            ) && header.simulation_setup == Some(true))
     })
 }
 
@@ -465,11 +478,14 @@ struct EnvelopeNeeds {
     class_thermal: bool,
     alternates: bool,
     page_references: bool,
+    harnesses: bool,
 }
 
 /// Select the oldest current envelope that represents all authored data.
 fn project_write_format_for(needs: &EnvelopeNeeds) -> &'static str {
-    if needs.page_references {
+    if needs.harnesses {
+        HARNESS_PROJECT_FORMAT
+    } else if needs.page_references {
         PAGE_REFERENCE_PROJECT_FORMAT
     } else if needs.alternates {
         ALTERNATES_PROJECT_FORMAT
@@ -514,7 +530,13 @@ fn project_write_format(project: &Project) -> &'static str {
         class_thermal: project.net_classes.has_thermal(),
         alternates: project.components.values().any(|part| !part.alternates.is_empty()),
         page_references: project.page_reference_settings.is_some(),
+        harnesses: project.harnesses().len() != 0,
     })
+}
+
+/// The registered document of one harness, in the project's `harnesses` folder.
+fn harness_path(id: Uuid) -> String {
+    format!("harnesses/{id}.json")
 }
 
 /// The registered document of one variant, in the project's `variants` folder.
@@ -611,6 +633,9 @@ struct ProjectDocument {
     /// Project/78 only, which requires it: how page references are shown.
     #[serde(default, deserialize_with = "present")]
     page_references: Option<crate::page_references::Settings>,
+    /// Project/79 only, which requires it: the registered harness IDs in ascending order.
+    #[serde(default, deserialize_with = "present")]
+    harnesses: Option<Vec<Uuid>>,
     /// Project/75 and later: true when the Simulation setup document exists, otherwise omitted.
     #[serde(default, deserialize_with = "present")]
     simulation_setup: Option<bool>,
@@ -714,7 +739,8 @@ impl ProjectDocument {
             | SIMULATION_SETUP_PROJECT_FORMAT
             | CLASS_THERMAL_PROJECT_FORMAT
             | ALTERNATES_PROJECT_FORMAT
-            | PAGE_REFERENCE_PROJECT_FORMAT => PIN_FUNCTION_LOCK_PROJECT_FORMAT,
+            | PAGE_REFERENCE_PROJECT_FORMAT
+            | HARNESS_PROJECT_FORMAT => PIN_FUNCTION_LOCK_PROJECT_FORMAT,
             OUTPUT_RECIPE_PROJECT_FORMAT => ASSEMBLY_PROFILE_PROJECT_FORMAT,
             RECIPE_LOCK_PROJECT_FORMAT => DESIGNATOR_LOCK_PROJECT_FORMAT,
             RECIPE_PIN_FUNCTION_PROJECT_FORMAT => PIN_FUNCTION_LOCK_PROJECT_FORMAT,
@@ -951,6 +977,7 @@ pub fn is_document_path(path: &str) -> bool {
         || layout::is_board_path(path)
         || layout::is_instances_path(path)
         || layout::is_variant_path(path)
+        || layout::is_harness_path(path)
         || super::assets::is_asset_path(path)
     {
         return true;
@@ -1045,10 +1072,32 @@ pub fn decode_documents(documents: &Documents) -> Result<Arc<Project>, String> {
     // Project/76 accepts every project/75 record, class thermal settings optional too, and requires
     // a component with alternate parts. Project/78 makes those optional as well and requires
     // `page_references`.
+    // Project/79 reads as project/78 with page references optional, plus its harness registry.
+    let harness_format = project.format == HARNESS_PROJECT_FORMAT;
+    let harness_ids = match (harness_format, project.harnesses.take()) {
+        (true, Some(ids)) if !ids.is_empty() => {
+            // Bound the registry before any harness document is decoded for it.
+            if ids.len() > crate::harness::model::MAX_HARNESSES || ids.windows(2).any(|pair| pair[0] >= pair[1]) {
+                return Err(format!(
+                    "{ENTRY_POINT}: harnesses lists at most {} distinct IDs in ascending order.",
+                    crate::harness::model::MAX_HARNESSES
+                ));
+            }
+            project.format = PAGE_REFERENCE_PROJECT_FORMAT.into();
+            ids
+        }
+        (false, None) => Vec::new(),
+        _ => {
+            return Err(format!(
+                "{ENTRY_POINT}: harnesses requires {HARNESS_PROJECT_FORMAT} and a nonempty list; {HARNESS_PROJECT_FORMAT} requires it."
+            ));
+        }
+    };
     let page_reference_format = project.format == PAGE_REFERENCE_PROJECT_FORMAT;
     let page_references = match (page_reference_format, project.page_references.take()) {
         (true, Some(settings)) => Some(settings.validate().map_err(|error| format!("{ENTRY_POINT}: {error}."))?),
         (false, None) => None,
+        (true, None) if harness_format => None,
         (required, _) => check_project_field(&project.format, "page_references", required, !required).map(|()| None)?,
     };
     let class_thermal_format = project.format == CLASS_THERMAL_PROJECT_FORMAT;
@@ -1413,6 +1462,19 @@ pub fn decode_documents(documents: &Documents) -> Result<Arc<Project>, String> {
         used.insert(path);
     }
     crate::board::assembly::variants::validate(&assembly_variants).map_err(|error| format!("{ENTRY_POINT}: {error}"))?;
+    let mut harnesses = BTreeMap::new();
+    for id in harness_ids {
+        let path = harness_path(id);
+        let bytes = documents.get(&path).ok_or_else(|| format!("{path}: missing harness document"))?;
+        refuse_newer_tag(&path, bytes, crate::harness::model::FORMAT)?;
+        let harness = crate::harness::Harness::decode(bytes).map_err(|error| format!("{path}: {error}"))?;
+        if harness.id != id {
+            return Err(format!("{path}: harness identity does not match {ENTRY_POINT}"));
+        }
+        harnesses.insert(id, Arc::new(harness));
+        used.insert(path);
+    }
+    crate::harness::model::validate(harnesses.values().map(Arc::as_ref)).map_err(|error| format!("{ENTRY_POINT}: {error}"))?;
     let instance_records = if occurrences {
         match (project_instances_path(&documents[ENTRY_POINT])?, project.schematic_instances.clone()) {
             (Some(path), None) => {
@@ -1793,6 +1855,7 @@ pub fn decode_documents(documents: &Documents) -> Result<Arc<Project>, String> {
         output_recipes: Arc::default(),
         simulation_setups: Arc::default(),
         assembly_variants: Arc::default(),
+        harnesses: Arc::default(),
         part_groups: Arc::default(),
         part_group_memberships: Arc::default(),
         prefer_compact_part_groups: compact_part_groups,
@@ -2961,6 +3024,7 @@ pub fn decode_documents(documents: &Documents) -> Result<Arc<Project>, String> {
     project_data.assembly_profiles = Arc::new(profile_catalog);
     project_data.output_recipes = Arc::new(output_recipes);
     project_data.assembly_variants = Arc::new(assembly_variants);
+    project_data.harnesses = Arc::new(harnesses);
     if let Some(records) = instance_records {
         project_data.install_sheet_instances(records)?;
     }
@@ -3171,7 +3235,7 @@ trait Versioned {
 }
 
 impl Versioned for ProjectDocument {
-    const NEWEST: &'static str = PAGE_REFERENCE_PROJECT_FORMAT;
+    const NEWEST: &'static str = HARNESS_PROJECT_FORMAT;
     fn format(&self) -> &str {
         &self.format
     }
@@ -3722,6 +3786,10 @@ impl DocumentsEncoder {
                     for variant in p.assembly_variants() {
                         self.documents.insert(variant_path(variant.id), variant.encode()?);
                     }
+                    crate::harness::model::validate(p.harnesses())?;
+                    for harness in p.harnesses() {
+                        self.documents.insert(harness_path(harness.id), harness.encode()?);
+                    }
                     self.header.has_pinned_models |= substitutes_pin_models(p);
                     if !p.simulation_setups.is_empty() {
                         p.validate_simulation_setups()?;
@@ -3744,6 +3812,7 @@ impl DocumentsEncoder {
                         class_thermal: p.net_classes.has_thermal(),
                         alternates: self.header.has_alternates,
                         page_references: p.page_reference_settings.is_some(),
+                        harnesses: p.harnesses().len() != 0,
                     });
                     write!(self.bytes, "{{\n  \"format\": \"{format}\",\n  \"id\": \"{}\",\n  \"name\": {},\n", p.id, json(&p.name)?)
                         .map_err(|e| e.to_string())?;
@@ -3811,14 +3880,18 @@ impl DocumentsEncoder {
                         let ids: Vec<_> = p.assembly_variants().iter().map(|variant| variant.id).collect();
                         writeln!(self.bytes, "  \"assembly_variants\": {},", json(&ids)?).map_err(|e| e.to_string())?;
                     }
+                    if p.harnesses().len() != 0 {
+                        let ids: Vec<_> = p.harnesses().map(|harness| harness.id).collect();
+                        writeln!(self.bytes, "  \"harnesses\": {},", json(&ids)?).map_err(|e| e.to_string())?;
+                    }
                     if !p.model_storage.is_default() {
                         writeln!(self.bytes, "  \"model_storage\": {},", p.model_storage.encode()?).map_err(|e| e.to_string())?;
                     }
                     if let Some(settings) = p.page_reference_settings {
                         writeln!(self.bytes, "  \"page_references\": {},", json(&settings)?).map_err(|e| e.to_string())?;
                     }
-                    // /75, /76 and /78 own the setup document only through this flag; /74 owns it implicitly.
-                    if (p.net_classes.has_thermal() || self.header.has_alternates || p.page_reference_settings.is_some())
+                    // /75, /76, /78 and /79 own the setup document only through this flag; /74 owns it implicitly.
+                    if (p.net_classes.has_thermal() || self.header.has_alternates || p.page_reference_settings.is_some() || p.harnesses().len() != 0)
                         && !p.simulation_setups.is_empty()
                     {
                         self.bytes.extend_from_slice(b"  \"simulation_setup\": true,\n");

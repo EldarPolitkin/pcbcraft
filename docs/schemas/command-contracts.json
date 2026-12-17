@@ -421,6 +421,95 @@
         "type": "object"
       }
     },
+    "harness.create": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.delete": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.inspect": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.list": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      }
+    },
+    "harness.rename": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
     "library.apply_adoption": {
       "params": {
         "additionalProperties": false,
@@ -36503,6 +36592,7 @@
               "footprint_editor",
               "library",
               "manufacturing",
+              "harness",
               "render",
               "simulate"
             ],

@@ -757,6 +757,8 @@ pub(super) struct EditorView {
     pub(super) library: Option<crate::library_workspace::State>,
     /// The review pane owns a read-only archive and an independent camera.
     pub(super) manufacturing: Option<crate::manufacturing::State>,
+    /// Project-scoped harness presentation; its harnesses are project data.
+    pub(super) harness: Option<crate::harness_workspace::State>,
     /// Project-scoped read-only 3D inspection.
     pub(super) render: Option<crate::render_workspace::State>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -783,7 +785,7 @@ impl Default for EditorView {
 impl EditorView {
     /// Service and definition panes own no project edit authority.
     pub(super) fn auxiliary(&self) -> bool {
-        self.definition.is_some() || self.library.is_some() || self.manufacturing.is_some() || self.render.is_some()
+        self.definition.is_some() || self.library.is_some() || self.manufacturing.is_some() || self.render.is_some() || self.harness.is_some()
     }
 
     /// Native schematic views can host Simulation. Auxiliary panes and browser views cannot.
@@ -1074,6 +1076,7 @@ impl EditorView {
             definition: None,
             library: None,
             manufacturing: None,
+            harness: None,
             render: None,
             #[cfg(not(target_arch = "wasm32"))]
             simulation: None,
@@ -1105,6 +1108,7 @@ impl EditorView {
             definition: self.definition,
             library: self.library.clone(),
             manufacturing: self.manufacturing.as_mut().map(crate::manufacturing::State::fork),
+            harness: self.harness.as_ref().map(crate::harness_workspace::State::fork),
             render: self.render.as_ref().map(crate::render_workspace::State::fork),
             camera: self.camera.fork_navigation(),
             parked_camera: self.parked_camera.fork_navigation(),
@@ -1149,7 +1153,8 @@ impl EditorView {
         let library = self.library.take().is_some();
         let manufacturing = self.manufacturing.take().is_some();
         let render = self.render.take().is_some();
-        if self.definition.take().is_some() || library || manufacturing || render {
+        let harness = self.harness.take().is_some();
+        if self.definition.take().is_some() || library || manufacturing || render || harness {
             self.release_input();
             self.inspection.clear();
         }
@@ -1248,7 +1253,7 @@ impl EditorView {
     /// Permit layout controls for definition and unavailable views without granting project edit
     /// authority. Definition tokens include runtime document identity and the view's input epoch.
     pub(super) fn control_input(&self, session: &Session) -> Option<ViewInput> {
-        if self.library.is_some() || self.manufacturing.is_some() || self.render.is_some() {
+        if self.library.is_some() || self.manufacturing.is_some() || self.render.is_some() || self.harness.is_some() {
             return Some(ViewInput { view: self.id, target: None, definition: None, input_epoch: self.input_epoch, revision: 0 });
         }
         if let Some(document) = self.definition {

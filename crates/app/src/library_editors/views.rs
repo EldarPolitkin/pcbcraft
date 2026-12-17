@@ -200,6 +200,9 @@ impl PcbApp {
         if self.views.view(view).is_some_and(|view| view.manufacturing.is_some()) {
             return "Manufacturing".into();
         }
+        if self.views.view(view).is_some_and(|view| view.harness.is_some()) {
+            return "Harness".into();
+        }
         if self.views.view(view).is_some_and(|view| view.library.is_some()) {
             return "Parts Library".into();
         }
@@ -376,6 +379,7 @@ impl PcbApp {
             target.definition = Some(document);
             target.library = None;
             target.manufacturing = None;
+            target.harness = None;
             target.render = None;
         }
         self.home = false;

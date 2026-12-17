@@ -93,6 +93,15 @@ pub(crate) fn is_variant_path(path: &str) -> bool {
         .is_some_and(|id| path == format!("variants/{id}.json"))
 }
 
+/// Classify portable harness document paths, `harnesses/<uuid>.json` beside the entry point,
+/// without granting ownership: only harnesses registered in the entry point are read.
+pub(crate) fn is_harness_path(path: &str) -> bool {
+    path.strip_prefix("harnesses/")
+        .and_then(|name| name.strip_suffix(".json"))
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .is_some_and(|id| path == format!("harnesses/{id}.json"))
+}
+
 impl Project {
     /// Instance records share the registered board folder; schematic-only records have no file.
     pub fn instances_document_path(&self) -> Option<String> {

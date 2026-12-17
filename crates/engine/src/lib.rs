@@ -20,6 +20,7 @@ pub mod edits;
 pub mod erc;
 pub mod error_codes;
 mod glob;
+pub mod harness;
 pub mod hierarchy;
 pub mod id_entropy;
 #[cfg(test)]
@@ -215,6 +216,8 @@ enum ParamKind {
     Relation(board::relations::commands::Parameter),
     /// A `pcb.import_artwork` parameter with its own bounds.
     Artwork(board::artwork_import::Parameter),
+    /// A `harness.*` parameter with its own bounds.
+    Harness(harness::commands::Parameter),
     PartTerminal,
     /// A bounded list of pin or wire-end no-connect targets for one bulk edit.
     NoConnectTargets,
@@ -644,6 +647,7 @@ impl ParamKind {
         match self {
             Self::Relation(kind) => kind.schema(),
             Self::Artwork(kind) => kind.schema(),
+            Self::Harness(kind) => kind.schema(),
             Self::Flag => json!({"type":"boolean"}),
             Self::ReferenceSides => board::reference_check::references_schema(),
             Self::ReferenceIntent => board::reference_intent::ReferenceIntent::schema(),
@@ -1155,6 +1159,7 @@ impl ParamKind {
         match self {
             Self::Relation(kind) => kind.validate(value),
             Self::Artwork(kind) => kind.validate(value),
+            Self::Harness(kind) => kind.validate(value),
             Self::ReferenceSides if value.is_object() => Ok(()),
             Self::ReferenceSides => Err("must contain an above or below layer/net pair"),
             Self::ReviewReferenceBindings if value.is_array() => Ok(()),
@@ -4205,6 +4210,11 @@ const CATALOG: &[Command] = &[
     library::sources::lifecycle::COMMANDS[0],
     library::sources::lifecycle::COMMANDS[1],
     library::sources::lifecycle::COMMANDS[2],
+    harness::commands::COMMANDS[0],
+    harness::commands::COMMANDS[1],
+    harness::commands::COMMANDS[2],
+    harness::commands::COMMANDS[3],
+    harness::commands::COMMANDS[4],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -6975,6 +6985,8 @@ pub struct Project {
     simulation_setups: Arc<simulation_setup::Configurations>,
     /// Authored assembly variants of the board, sorted by stable variant ID and shared by Undo.
     assembly_variants: Arc<Vec<board::assembly::variants::Variant>>,
+    /// Authored wire harnesses by stable ID; each is shared by Undo until it is edited.
+    harnesses: Arc<std::collections::BTreeMap<uuid::Uuid, Arc<harness::Harness>>>,
     /// Authored part groups, independent of membership.
     part_groups: Arc<part_groups::Catalog>,
     /// Explicit part-group memberships, sorted by part instance and group; stored with the instances.
@@ -7791,6 +7803,11 @@ impl Session {
             | part_groups::INSPECT
             | part_groups::SET_GROUPS
             | part_groups::INSPECT_GROUPS
+            | harness::commands::CREATE
+            | harness::commands::RENAME
+            | harness::commands::DELETE
+            | harness::commands::LIST
+            | harness::commands::INSPECT
             | nets::PROMOTE
             | nets::RESOLVE_AMBIGUITY
             | PLACE_RESISTOR
@@ -8471,6 +8488,10 @@ impl Session {
             self.validate_project_command(id, params)?;
             return self.part_group_query(id, params);
         }
+        if harness::commands::is_read(id) {
+            self.validate_project_command(id, params)?;
+            return self.harness_query(id, params);
+        }
         if id == board::matching_groups::INSPECT {
             self.validate_project_command(id, params)?;
             return self.inspect_matching_groups(params);
@@ -8568,6 +8589,13 @@ impl Session {
         }
         if reports_dragged_tracks(id, params) {
             return self.move_footprints_with_inspection(id, params, |_| Ok::<(), CommandError>(()), inspect);
+        }
+        if id == harness::commands::CREATE {
+            let before = self.harness_ids();
+            self.apply(id, params)?;
+            let mut result = self.inspect();
+            result["harness"] = json!(self.created_harness(&before));
+            return Ok(result);
         }
         if id == part_instances::PLACE_PART {
             let before = self.newest_part();
@@ -8682,6 +8710,11 @@ impl Session {
         if id == nets::CREATE_PAIR && params["dry_run"].as_bool() != Some(true) {
             let revision = self.apply(id, params)?;
             return Ok(json!({"revision":revision,"pair":self.created_pair_reply(params)?}));
+        }
+        if id == harness::commands::CREATE {
+            let before = self.harness_ids();
+            let revision = self.apply(id, params)?;
+            return Ok(json!({"revision":revision,"harness":self.created_harness(&before)}));
         }
         if id == part_instances::PLACE_PART {
             let before = self.newest_part();
@@ -9299,6 +9332,11 @@ impl Session {
                 | part_groups::INSPECT
                 | part_groups::SET_GROUPS
                 | part_groups::INSPECT_GROUPS
+                | harness::commands::CREATE
+                | harness::commands::RENAME
+                | harness::commands::DELETE
+                | harness::commands::LIST
+                | harness::commands::INSPECT
                 | board::matching_groups::CREATE
                 | board::matching_groups::UPDATE
                 | board::matching_groups::REMOVE
@@ -9426,6 +9464,7 @@ impl Session {
                     output_recipes: Arc::default(),
                     simulation_setups: Arc::default(),
                     assembly_variants: Arc::default(),
+                    harnesses: Arc::default(),
                     part_groups: Arc::default(),
                     part_group_memberships: Arc::default(),
                     prefer_compact_part_groups: false,
@@ -9482,6 +9521,10 @@ impl Session {
                 self.inspect_net_appearance(params)?;
             }
             part_groups::CREATE | part_groups::UPDATE | part_groups::REMOVE => self.edit_part_group(id, params)?,
+            harness::commands::CREATE | harness::commands::RENAME | harness::commands::DELETE => self.edit_harness(id, params)?,
+            harness::commands::LIST | harness::commands::INSPECT => {
+                self.harness_query(id, params)?;
+            }
             part_groups::SET_GROUPS => self.set_part_instance_groups(params)?,
             part_groups::INSPECT | part_groups::INSPECT_GROUPS => {
                 self.part_group_query(id, params)?;
