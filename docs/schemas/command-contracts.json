@@ -683,6 +683,29 @@
         "type": "object"
       }
     },
+    "harness.bom": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 200,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
     "harness.create": {
       "params": {
         "additionalProperties": false,
@@ -751,6 +774,46 @@
           "expected_revision",
           "harness",
           "items"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.export": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "csv",
+              "tsv",
+              "xlsx",
+              "html"
+            ],
+            "type": "string"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "bom"
+            ],
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 200,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "harness",
+          "kind",
+          "format"
         ],
         "type": "object"
       }

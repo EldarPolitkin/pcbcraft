@@ -31,6 +31,13 @@ pub const ADD_ACCESSORY: &str = "harness.add_accessory";
 pub const IMPORT_WIREVIZ: &str = "harness.import_wireviz";
 /// Add the wires of a from-to table to a harness.
 pub const IMPORT_FROMTO: &str = "harness.import_fromto";
+/// List the harness BOM rows.
+pub const BOM: &str = "harness.bom";
+/// Export one harness output file, such as the BOM.
+pub const EXPORT: &str = "harness.export";
+
+/// The outputs `harness.export` writes.
+pub const EXPORT_KINDS: [&str; 1] = ["bom"];
 
 /// The longest harness reference a parameter accepts: a UUID or a name.
 const MAX_REFERENCE: usize = 200;
@@ -69,6 +76,10 @@ pub(crate) enum Parameter {
     Separator,
     /// An accessory quantity: a count, or `populated`, `cavities` or `empty` for one per such cavity.
     Qty,
+    /// The output `harness.export` writes: `bom`.
+    ExportKind,
+    /// A harness variant name, or null for the full harness.
+    Variant,
 }
 
 /// Whether `value` is a native part reference with a library, an ID and a revision.
@@ -112,6 +123,8 @@ impl Parameter {
                 {"type":"integer","minimum":1,"maximum":1_000_000},
                 {"type":"string","enum":["populated","cavities","empty"]}
             ]}),
+            Self::ExportKind => json!({"type":"string","enum":EXPORT_KINDS}),
+            Self::Variant => json!({"type":["string","null"],"maxLength":MAX_TEXT}),
         }
     }
 
@@ -138,6 +151,8 @@ impl Parameter {
             Self::Document => value.as_str().is_some_and(|text| !text.is_empty() && text.len() <= MAX_TEXT_BYTES),
             Self::Separator => matches!(value.as_str(), Some("," | "\t")),
             Self::Qty => super::edit::qty(value).is_some(),
+            Self::ExportKind => value.as_str().is_some_and(|kind| EXPORT_KINDS.contains(&kind)),
+            Self::Variant => value.is_null() || value.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT),
         };
         if fits {
             return Ok(());
@@ -157,6 +172,8 @@ impl Parameter {
             Self::Document => "must be the file text, 1 byte to 1 MiB",
             Self::Separator => "must be , or a tab",
             Self::Qty => "must be a count 1-1000000, or populated, cavities or empty",
+            Self::ExportKind => "must be bom",
+            Self::Variant => "must be a variant name of up to 200 characters, or null",
         })
     }
 }
@@ -176,11 +193,19 @@ const MPN: Param = param("mpn", false, "Manufacturer part number, up to 200 char
 
 /// Whether `id` is a harness command that only reads.
 pub(crate) fn is_read(id: &str) -> bool {
-    matches!(id, LIST | INSPECT)
+    matches!(id, LIST | INSPECT | BOM | EXPORT)
 }
 
+/// The optional harness variant of a read.
+const VARIANT: Param = param(
+    "variant",
+    false,
+    "Harness variant name; absent or null is the full harness (variants come later and change nothing yet)",
+    Parameter::Variant,
+);
+
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 12] = [
+pub(crate) const COMMANDS: [Command; 14] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -291,6 +316,23 @@ pub(crate) const COMMANDS: [Command; 12] = [
             HARNESS,
             param("text", true, "The table text", Parameter::Document),
             param("separator", false, "Column separator: , (default) or a tab", Parameter::Separator),
+        ],
+    },
+    Command {
+        id: BOM,
+        title: "List Harness BOM",
+        summary: "List the harness BOM, WireViz compatible, without editing. Columns: Id, Description, Qty, Unit, Designators, Manufacturer, MPN. Equal items group into one row, ordered by description, unit, manufacturer and MPN: plugs (Connector, <type>, <n> pins; a terminal has no pin count) count one each, accessories count their quantity or one per populated, any or empty cavity, and wires (Wire, <gauge>, <color>) sum their lengths in m. Quantities have up to three decimals and no trailing zeros; designators join in natural order.",
+        params: &[HARNESS, VARIANT],
+    },
+    Command {
+        id: EXPORT,
+        title: "Export Harness Output",
+        summary: "Return one harness output as a file, without editing. Kind bom is the harness.bom table as csv (RFC 4180, CRLF), tsv (CRLF, the WireViz BOM layout), xlsx or html, named <harness>-bom.<format>. Returns the file name, its encoding (utf-8 text, or base64 for xlsx) and its contents; the caller writes the file.",
+        params: &[
+            HARNESS,
+            param("kind", true, "Output kind: bom", Parameter::ExportKind),
+            Param { name: "format", required: true, summary: "csv, tsv, xlsx or html", kind: ParamKind::BomFormat },
+            VARIANT,
         ],
     },
 ];

@@ -1,0 +1,7 @@
+Id	Description	Qty	Unit	Designators	Manufacturer	MPN
+1	Connector, Generic 8-way receptacle, 8 pins	1		X1	Example Connectors	EXC-8R-001
+2	Connector, Ring terminal M4	2		T1, T2	Example Terminals	EXT-R4-20
+3	Crimp contact	2	pcs	X1	Example Connectors	EXC-CT-22
+4	Heat shrink, adhesive, 12 mm	3	pcs	T1, T2, X1		
+5	Wire, 20 AWG, BK	1.2	m	W1	Example Wire	EXW-TXL-20
+6	Wire, 20 AWG, GN	6	m	W2	Example Wire	EXW-TXL-20

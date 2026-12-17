@@ -739,6 +739,10 @@ its UUID in `harness` and the keys it did not keep in `warnings`.
 harness. `harness.add_accessory` adds a contact, seal or other item to a plug.
 Each is one undo step; an import error starts with its reason and line.
 
+`harness.bom` lists a harness BOM in WireViz columns and `harness.export`
+(`kind: "bom"`, `format`: csv, tsv, xlsx or html) returns it as a file. Both
+only read.
+
 ## Desktop diagnostic logs
 
 Open **Report a bug → Local diagnostics** and set **Log file** to **INFO**

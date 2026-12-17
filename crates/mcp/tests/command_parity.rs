@@ -953,7 +953,15 @@ fn harness_cases(coverage: &mut Coverage) {
     s.execute("project.new", &json!({})).unwrap();
     let created = seed(&mut s, "harness.create", json!({"name":"Cable A"}));
     let harness = created["harness"].as_str().unwrap().to_owned();
-    coverage.run(&s, &[("harness.list", Payload("harnesses"), json!({})), ("harness.inspect", Payload("harness"), json!({"harness":harness}))]);
+    coverage.run(
+        &s,
+        &[
+            ("harness.list", Payload("harnesses"), json!({})),
+            ("harness.inspect", Payload("harness"), json!({"harness":harness})),
+            ("harness.bom", Payload("rows"), json!({"harness":harness})),
+            ("harness.export", Payload("file"), json!({"harness":harness,"kind":"bom","format":"tsv"})),
+        ],
+    );
 }
 
 fn assembly_cases(coverage: &mut Coverage) {

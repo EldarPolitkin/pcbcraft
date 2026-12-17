@@ -5,7 +5,7 @@ use crate::{live::call_editor, net_registry_tests::OpenEditor};
 use pcbcraft_engine::{
     Session,
     harness::commands::{
-        ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, CREATE, DELETE, DELETE_ITEMS, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, RENAME, SET_ITEM,
+        ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, RENAME, SET_ITEM,
     },
 };
 use serde_json::{Value, json};
@@ -171,4 +171,40 @@ fn harness_import_wireviz_share_live_and_headless_behavior() {
         call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
     }
     assert_eq!(live(&mut editor, LIST, json!({}))["harnesses"], json!([]), "one import is one undo step");
+}
+
+/// Both hosts list the BOM commands, return the same rows and the same export bytes of the
+/// imported look-alike in every format, and neither read moves the revision.
+#[test]
+fn harness_bom_share_live_and_headless_behavior() {
+    let yaml = include_str!("../../engine/tests/fixtures/harness/ant-lookalike.yml");
+    let golden = include_str!("../../engine/tests/fixtures/harness/ant-lookalike.bom.tsv");
+    let mut setup = Session::default();
+    setup.apply("project.new", &json!({})).unwrap();
+    setup.apply(IMPORT_WIREVIZ, &json!({"name":"Lead","yaml":yaml,"expected_revision":setup.revision()})).unwrap();
+    let snapshot = setup.snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    for catalog in
+        [backend.call("engine.commands", json!({})).unwrap(), call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        for command in [BOM, EXPORT] {
+            assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == command), "{command} missing");
+        }
+    }
+    let revision = editor.session.revision();
+    let live_rows = live(&mut editor, BOM, json!({"harness":"Lead"}));
+    assert_eq!(live_rows["rows"], headless(&mut backend, BOM, json!({"harness":"Lead"}))["rows"]);
+    assert_eq!(live_rows["rows"].as_array().unwrap().len(), 6);
+    for format in ["tsv", "csv", "html", "xlsx"] {
+        let params = json!({"harness":"Lead","kind":"bom","format":format});
+        let live_file = live(&mut editor, EXPORT, params.clone())["file"].clone();
+        assert_eq!(live_file, headless(&mut backend, EXPORT, params)["file"], "{format}");
+        if format == "tsv" {
+            assert_eq!(live_file["contents"], golden);
+        }
+    }
+    assert_eq!(editor.session.revision(), revision, "reads publish no history entry");
 }

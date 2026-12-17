@@ -1,12 +1,13 @@
 //! The Harness workspace: a project-scoped service pane for wire harnesses. Every action runs an
 //! engine `harness.*` command, so the GUI and MCP share one revision check and one undo history.
+mod bom;
 mod canvas;
 pub(crate) mod dialogs;
 mod tables;
 
 use crate::{Dialog, PcbApp, ViewId, editor_windows};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
-use pcbcraft_engine::harness::commands::{ADD_PLUG, ADD_WIRE, CREATE, DELETE_ITEMS, SET_ITEM};
+use pcbcraft_engine::harness::commands::{ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE_ITEMS, EXPORT, SET_ITEM};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -37,7 +38,10 @@ pub(super) enum Tool {
 
 /// The Harness workspace's ribbon tabs, in order.
 pub(super) const TABS: [&str; 5] = ["Capture", "Layout", "Analyze", "Outputs", "View"];
+const OUTPUTS_TAB: usize = 3;
 const VIEW_TAB: usize = 4;
+/// The BOM export format chosen before any other.
+const DEFAULT_BOM_FORMAT: &str = "tsv";
 
 /// One pane's harness presentation: the harness it shows and its ribbon tab.
 #[derive(Clone, Debug, Default)]
@@ -51,6 +55,10 @@ pub(super) struct State {
     selection: Option<Uuid>,
     /// The colour cell being typed in the from-to table.
     draft: tables::Draft,
+    /// Whether the pane shows the BOM preview instead of the canvas and the table.
+    bom: bool,
+    /// The chosen BOM export format; empty is [`DEFAULT_BOM_FORMAT`].
+    bom_format: &'static str,
 }
 
 impl State {
@@ -65,7 +73,12 @@ impl State {
             Tool::Select => "select",
             Tool::Wire => "wire",
         };
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "bom": self.bom, "bom_format": self.format()})
+    }
+
+    /// The chosen BOM export format.
+    fn format(&self) -> &'static str {
+        if self.bom_format.is_empty() { DEFAULT_BOM_FORMAT } else { self.bom_format }
     }
 }
 
@@ -162,8 +175,8 @@ impl PcbApp {
         area
     }
 
-    /// The Harness ribbon: Capture holds New harness and the WireViz and from-to imports; View
-    /// holds the pane layout tools. Layout, Analyze and Outputs have no tools yet.
+    /// The Harness ribbon: Capture holds New harness and the WireViz and from-to imports; Outputs
+    /// holds the BOM preview; View holds the pane layout tools. Layout and Analyze have no tools yet.
     fn harness_ribbon(&mut self, ui: &mut egui::Ui) {
         let entries = self.workspace_entries();
         let search = self.command_search_shortcut();
@@ -197,6 +210,8 @@ impl PcbApp {
             tool(ToolIcon::Wire, "Wire", "Click a cavity, then another, to add a wire", can_edit),
             tool(ToolIcon::Delete, "Delete", "Delete the selected plug or wire", can_edit && state.selection.is_some()),
         ];
+        let mut data = [tool(ToolIcon::Shared("table"), "BOM", "Show the harness BOM and export it as CSV, TSV, XLSX or HTML", can_edit)];
+        data[0].active = state.bom;
         connect[0].active = state.tool == Tool::Select;
         connect[1].active = state.tool == Tool::Wire;
         let layout = [
@@ -204,7 +219,7 @@ impl PcbApp {
             tool(ToolIcon::EditorWindow, if docked { "Detach" } else { "Dock" }, "Detach or dock Harness pane", !crate::IN_BROWSER),
             tool(ToolIcon::EditorWindow, "New window", "Open Harness in a new window", !crate::IN_BROWSER),
         ];
-        let (mut capture_action, mut layout_action, mut place_action, mut connect_action) = (None, None, None, None);
+        let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
         let response = workspace::ribbon(
             ui,
             "Harness",
@@ -218,12 +233,18 @@ impl PcbApp {
                     place_action = workspace::ribbon_group(ui, "Place", &place);
                     connect_action = workspace::ribbon_group(ui, "Connect", &connect);
                 }
+                if shown == OUTPUTS_TAB {
+                    data_action = workspace::ribbon_group(ui, "Data", &data);
+                }
                 if shown == VIEW_TAB {
                     layout_action = workspace::ribbon_group(ui, "Layout", &layout);
                 }
             },
         );
         state.tab = tab;
+        if data_action == Some(0) {
+            state.bom = !state.bom;
+        }
         match connect_action {
             Some(0) => (state.tool, state.pending) = (Tool::Select, None),
             Some(1) => state.tool = Tool::Wire,
@@ -269,6 +290,31 @@ impl PcbApp {
         }
     }
 
+    /// Save pane `id`'s harness BOM in the chosen format: the `harness.export` file goes to the
+    /// shared output save. A refusal shows in the status bar.
+    fn export_harness_bom(&mut self, ctx: &egui::Context, id: ViewId) {
+        let Some(state) = self.views.view(id).and_then(|view| view.harness.as_ref()) else { return };
+        let Some(harness) = state.harness else { return };
+        let params = json!({"harness": harness, "kind": "bom", "format": state.format()});
+        let saved = self.session.execute(EXPORT, &params).map_err(|error| error.to_string()).and_then(|reply| {
+            let file = &reply["file"];
+            let name = file["name"].as_str().unwrap_or("harness-bom").to_owned();
+            let contents = file["contents"].as_str().unwrap_or_default();
+            let bytes = if file["encoding"] == "base64" {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.decode(contents).map_err(|error| error.to_string())?
+            } else {
+                contents.as_bytes().to_vec()
+            };
+            let directory = self.files.project_directory(&self.session).map(std::path::Path::to_owned);
+            self.file_notice = None;
+            self.fabrication_exports.start_file(ctx, crate::board_outputs::Kind::Bom, name, bytes, directory)
+        });
+        if let Err(error) = saved {
+            self.message = Some(error);
+        }
+    }
+
     /// Delete the plug or wire selected in pane `id` with `harness.delete_items`.
     fn delete_harness_selection(&mut self, id: ViewId) {
         let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
@@ -310,7 +356,11 @@ impl PcbApp {
             state.pending = None;
         }
         let (selected, selection, pending, mut draft) = (state.harness, state.selection, state.pending.clone(), state.draft.take());
+        let (show_bom, format) = (state.bom, state.format());
         let shown = selected.and_then(|harness| self.session.project()?.harness(harness).cloned());
+        // shortcut: the read-only harness.bom runs on every painted frame; cache it by revision if large harnesses make it slow.
+        let bom = (show_bom && shown.is_some()).then(|| self.session.execute(BOM, &json!({"harness": selected})).map_err(|error| error.to_string()));
+        let mut bom_request = None;
         let mut clicked = None;
         let mut action = pcbcraft_chrome::empty_state::Action::None;
         let mut item_action = None;
@@ -336,6 +386,10 @@ impl PcbApp {
                 }
             });
             let Some(harness) = &shown else { return };
+            if let Some(bom) = &bom {
+                bom_request = bom::show(ui, bom, format);
+                return;
+            }
             let rest = ui.available_rect_before_wrap();
             let table_width = (rest.width() * 0.42).clamp(260.0, 520.0).min(rest.width() * 0.6);
             let canvas_rect = egui::Rect::from_min_max(rest.min, egui::pos2(rest.right() - table_width - 12.0, rest.bottom()));
@@ -368,6 +422,15 @@ impl PcbApp {
         }
         if let Some(item) = item_action {
             self.harness_action(id, item);
+        }
+        match bom_request {
+            Some(bom::Request::Format(format)) => {
+                if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+                    state.bom_format = format;
+                }
+            }
+            Some(bom::Request::Export) => self.export_harness_bom(ui.ctx(), id),
+            None => {}
         }
     }
 }

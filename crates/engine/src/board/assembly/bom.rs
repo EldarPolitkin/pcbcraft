@@ -58,7 +58,7 @@ pub struct BomFile {
 
 impl BomFile {
     /// The file as a command returns it: its name, encoding and contents (base64 for XLSX).
-    fn reply(&self) -> Value {
+    pub(crate) fn reply(&self) -> Value {
         let (encoding, contents) = if self.name.ends_with(".xlsx") {
             ("base64", base64::engine::general_purpose::STANDARD.encode(&self.bytes))
         } else {
@@ -100,7 +100,7 @@ impl Session {
 impl Grid {
     /// The table as a file named `title` in the format `params["format"]` names. XLSX writes the
     /// last `numbers` columns as numbers. An unknown format is refused.
-    fn file(&self, title: String, params: &Value, numbers: usize) -> Result<BomFile, CommandError> {
+    pub(crate) fn file(&self, title: String, params: &Value, numbers: usize) -> Result<BomFile, CommandError> {
         let format = params["format"].as_str().filter(|format| FORMATS.contains(format));
         let format = format.ok_or_else(|| CommandError::InvalidParams("`format` must be csv, tsv, xlsx or html.".into()))?;
         let bytes = match format {

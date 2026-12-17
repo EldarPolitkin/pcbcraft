@@ -1,6 +1,8 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
-    commands::{ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, CREATE, DELETE, DELETE_ITEMS, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, RENAME, SET_ITEM},
+    commands::{
+        ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, RENAME, SET_ITEM,
+    },
     model::{
         Accessory, Cavity, End, Gauge, Harness, ItemPart, MAX_CAVITIES, MAX_HARNESSES, MAX_ITEMS, Plug, PlugKind, Qty, Wire, next_designator,
         split_endpoint, valid_designator,
@@ -402,10 +404,20 @@ impl Session {
         self.change(next)
     }
 
-    /// Answer `harness.list` (ID, name, revision and item counts per harness) or `harness.inspect`
-    /// (one harness in full), with the session revision.
+    /// Answer `harness.list` (ID, name, revision and item counts per harness), `harness.inspect`
+    /// (one harness in full), `harness.bom` (its BOM rows) or `harness.export` (one output file),
+    /// with the session revision.
     pub(crate) fn harness_query(&self, command: &str, params: &Value) -> Result<Value, CommandError> {
         let project = self.open_project()?;
+        if matches!(command, BOM | EXPORT) {
+            let harness = project.harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
+            let grid = super::bom::grid(harness);
+            if command == EXPORT {
+                let title = format!("{}-bom", crate::board::assembly::stem(&harness.name, None));
+                return Ok(json!({"revision":self.revision(),"file":grid.file(title, params, 0)?.reply()}));
+            }
+            return Ok(json!({"revision":self.revision(),"columns":grid.header,"rows":grid.rows}));
+        }
         if command == INSPECT {
             let id = resolve(project, params)?;
             return Ok(json!({"revision":self.revision(),"harness":project.harness(id)}));

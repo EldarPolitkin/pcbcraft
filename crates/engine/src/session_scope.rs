@@ -147,6 +147,8 @@ pub fn is_read_command(id: &str) -> bool {
             | part_groups::INSPECT_GROUPS
             | crate::harness::commands::LIST
             | crate::harness::commands::INSPECT
+            | crate::harness::commands::BOM
+            | crate::harness::commands::EXPORT
             | board::matching_groups::INSPECT
             | board::matching_groups::report::REPORT
             | part_instances::INSPECT_FIELDS

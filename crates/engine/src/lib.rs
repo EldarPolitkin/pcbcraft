@@ -4222,6 +4222,8 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[9],
     harness::commands::COMMANDS[10],
     harness::commands::COMMANDS[11],
+    harness::commands::COMMANDS[12],
+    harness::commands::COMMANDS[13],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7822,6 +7824,8 @@ impl Session {
             | harness::commands::ADD_ACCESSORY
             | harness::commands::IMPORT_WIREVIZ
             | harness::commands::IMPORT_FROMTO
+            | harness::commands::BOM
+            | harness::commands::EXPORT
             | nets::PROMOTE
             | nets::RESOLVE_AMBIGUITY
             | PLACE_RESISTOR
@@ -9380,6 +9384,8 @@ impl Session {
                 | harness::commands::ADD_ACCESSORY
                 | harness::commands::IMPORT_WIREVIZ
                 | harness::commands::IMPORT_FROMTO
+                | harness::commands::BOM
+                | harness::commands::EXPORT
                 | board::matching_groups::CREATE
                 | board::matching_groups::UPDATE
                 | board::matching_groups::REMOVE
@@ -9574,7 +9580,7 @@ impl Session {
             | harness::commands::ADD_ACCESSORY
             | harness::commands::IMPORT_WIREVIZ
             | harness::commands::IMPORT_FROMTO => self.edit_harness(id, params)?,
-            harness::commands::LIST | harness::commands::INSPECT => {
+            harness::commands::LIST | harness::commands::INSPECT | harness::commands::BOM | harness::commands::EXPORT => {
                 self.harness_query(id, params)?;
             }
             part_groups::SET_GROUPS => self.set_part_instance_groups(params)?,

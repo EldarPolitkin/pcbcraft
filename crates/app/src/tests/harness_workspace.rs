@@ -211,3 +211,43 @@ fn import_button_runs_import_wireviz_with_file_text() {
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert_eq!(harness_count(&mut h), 0, "each import is one undo step");
 }
+
+/// The names of the handles under `prefix`, in paint order.
+fn handles(h: &mut Harness<'_, PcbApp>, prefix: &str) -> Vec<String> {
+    let found = command(h, "ui.handles", json!({"window":0,"prefix":prefix})).unwrap();
+    found["handles"].as_array().unwrap().iter().filter_map(|item| item["name"].as_str().map(str::to_owned)).collect()
+}
+
+#[test]
+fn bom_preview_lists_seven_rows_for_lookalike() {
+    let mut h = project();
+    enter(&mut h);
+    let yaml = std::fs::read_to_string(fixture("ant-lookalike.yml")).unwrap();
+    let revision = command(&mut h, LIST, json!({})).unwrap()["revision"].clone();
+    command(&mut h, "harness.import_wireviz", json!({"name":"Lead","yaml":yaml,"expected_revision":revision})).unwrap();
+    h.run();
+    live_click(&mut h, "tab:Outputs");
+    live_click(&mut h, "toolbar:Data:BOM");
+    h.run();
+    // The header and six item rows: seven table rows.
+    let rows = handles(&mut h, "harness.bom.row.");
+    assert_eq!(
+        rows,
+        [
+            "harness.bom.row.0",
+            "harness.bom.row.1",
+            "harness.bom.row.2",
+            "harness.bom.row.3",
+            "harness.bom.row.4",
+            "harness.bom.row.5",
+            "harness.bom.row.6"
+        ]
+    );
+    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(shown.contains(r#""bom":true"#), "{shown}");
+    // Export writes the harness.export bytes of the chosen format.
+    live_click(&mut h, "harness.bom.export");
+    let (name, bytes) = h.state().fabrication_exports.captured_file.clone().expect("the BOM was handed to the save worker");
+    assert_eq!(name, "Lead-bom.tsv");
+    assert_eq!(bytes, include_bytes!("../../../engine/tests/fixtures/harness/ant-lookalike.bom.tsv"));
+}

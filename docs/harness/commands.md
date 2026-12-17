@@ -18,6 +18,8 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.add_accessory` | yes | `harness`, `plug`, `description`, `manufacturer?`, `mpn?`, `qty`, `unit` | `revision` |
 | `harness.import_wireviz` | yes | `name`, `yaml` (the file text) | `harness` (UUID), `warnings` |
 | `harness.import_fromto` | yes | `harness`, `text`, `separator?` (`,` or a tab) | `revision` |
+| `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
+| `harness.export` | no | `harness`, `kind` (`bom`), `format` (`csv`, `tsv`, `xlsx`, `html`), `variant?` | `file` (`name`, `encoding`, `contents`) |
 
 ## References
 
@@ -90,6 +92,22 @@ are optional. A gauge is `20 AWG`, `20` (AWG) or `0.5 mm2`. A plug the harness l
 bare designator (`T1`) makes a one-cavity terminal, `X1:6` a connector with the cavities the table
 names. A repeated wire designator is refused with `harness.duplicate_designator` and its line.
 Excel files are not read: save the sheet as CSV or TSV.
+
+## BOM
+
+`harness.bom` lists the harness BOM and `harness.export` with `kind: "bom"` returns it as a `csv`,
+`tsv`, `xlsx` or `html` file named `<harness>-bom.<format>`. Both only read. The table follows
+WireViz, so a WireViz project's `.bom.tsv` compares line for line:
+
+- Columns: `Id`, `Description`, `Qty`, `Unit`, `Designators`, `Manufacturer`, `MPN`.
+- Equal items share a row, ordered by description, unit, manufacturer and MPN.
+- A plug counts one: `Connector, <type>, <n> pins`; a terminal has no pin count.
+- An accessory counts its quantity, or one per populated, any or empty cavity of its plug.
+- A wire row is `Wire, <gauge>, <color>` with the sum of the wire lengths in `m`.
+- Quantities have up to three decimals and no trailing zeros; designators join in natural order.
+
+The TSV has CRLF line ends. In the Harness workspace, **Outputs > Data > BOM** shows the table with
+a format choice and **Export...**.
 
 ## The harness-basics library
 
