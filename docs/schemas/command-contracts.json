@@ -484,6 +484,47 @@
         "type": "object"
       }
     },
+    "harness.add_node": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "position": {
+            "items": {
+              "maximum": 1000000000,
+              "minimum": -1000000000,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "position"
+        ],
+        "type": "object"
+      }
+    },
     "harness.add_plug": {
       "params": {
         "additionalProperties": false,
@@ -573,6 +614,55 @@
           "expected_revision",
           "harness",
           "kind"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.add_segment": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "length_um": {
+            "maximum": 1000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minus_um": {
+            "maximum": 1000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "plus_um": {
+            "maximum": 1000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "from",
+          "to",
+          "length_um"
         ],
         "type": "object"
       }
@@ -965,6 +1055,11 @@
             ],
             "type": "object"
           },
+          "take_up_permille": {
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          },
           "termination": {
             "maxLength": 200,
             "minLength": 1,
@@ -1163,6 +1258,42 @@
           "expected_revision",
           "harness",
           "name"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.route_wire": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 4096,
+            "type": "array"
+          },
+          "wire": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "wire"
         ],
         "type": "object"
       }

@@ -381,3 +381,73 @@ fn spare_button_and_cavity_menu_edit_in_one_step() {
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert!(x1_8(&mut h).get("plugged").is_none(), "one plug is one undo step");
 }
+
+/// Run one revision-checked harness edit on `Cable A` through live MCP.
+fn harness_edit(h: &mut Harness<'_, PcbApp>, id: &str, mut params: Value) {
+    params["harness"] = json!("Cable A");
+    params["expected_revision"] = json!(h.state().session.revision());
+    command(h, id, params).unwrap();
+}
+
+/// `Cable A` with W1 X1:6-T1, node N1 at X1 and node N2 at T1, shown on the Layout tab.
+fn two_nodes() -> Harness<'static, PcbApp> {
+    let mut h = x1_t1();
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:6","to":"T1","gauge":20}));
+    harness_edit(&mut h, "harness.add_node", json!({"position":[0,0],"at":"X1"}));
+    harness_edit(&mut h, "harness.add_node", json!({"position":[1_000_000,0],"at":"T1"}));
+    h.run();
+    live_click(&mut h, "tab:Layout");
+    h
+}
+
+/// Type `text` into the text field labelled `label`, replacing what it held.
+fn type_into(h: &mut Harness<'_, PcbApp>, label: &str, text: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).type_text(text);
+    h.run();
+    h.key_press(egui::Key::Tab);
+    h.run();
+}
+
+#[test]
+fn segment_tool_with_typed_length() {
+    let mut h = two_nodes();
+    type_into(&mut h, "Length mm", "300");
+    type_into(&mut h, "Plus mm", "5");
+    type_into(&mut h, "Minus mm", "2");
+    // Typing moved the UI; read the handles again before the next live click.
+    assert!(handles(&mut h, "toolbar:Topology:").contains(&"toolbar:Topology:Segment".to_owned()));
+    live_click(&mut h, "toolbar:Topology:Segment");
+    live_click(&mut h, "harness.layout.node.N1");
+    let pending = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(pending.contains(r#""pending":"N1""#), "{pending}");
+    live_click(&mut h, "harness.layout.node.N2");
+    let segment = inspected(&mut h)["segments"][0].clone();
+    assert_eq!(segment["length"], json!({"nominal_um":300_000,"plus_um":5_000,"minus_um":2_000,"source":"typed"}), "{segment}");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(inspected(&mut h).get("segments").is_none(), "one segment is one undo step");
+    h.run();
+    // The Node tool adds a node where the layout is clicked.
+    live_click(&mut h, "toolbar:Topology:Node");
+    live_click(&mut h, "harness.layout.canvas");
+    assert_eq!(inspected(&mut h)["nodes"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn measure_shows_path_length_for_w1() {
+    let mut h = two_nodes();
+    harness_edit(&mut h, "harness.add_segment", json!({"from":"N1","to":"N2","length_um":1_200_000,"plus_um":5_000,"minus_um":2_000}));
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"slack_um":[20_000,30_000]}}));
+    h.run();
+    live_click(&mut h, "harness.table.row.W1");
+    live_click(&mut h, "toolbar:Topology:Route");
+    let w1 = inspected(&mut h)["wires"][0].clone();
+    assert_eq!(w1["length"]["source"], "path", "{w1}");
+    h.run();
+    h.get_by_label_contains("W1: 1200 mm +5/-2 mm (path), cut 1250 mm");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(inspected(&mut h)["wires"][0].get("path").is_none(), "one route is one undo step");
+}

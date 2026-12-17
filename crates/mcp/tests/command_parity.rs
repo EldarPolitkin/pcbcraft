@@ -1109,7 +1109,9 @@ const EXCLUSIONS: &[(&str, &[&str])] = &[
         "harness edits do not show in project inspection; live and headless parity, one undo step and stale revisions are in the MCP crate's harness_tests",
         &[
             "harness.add_accessory",
+            "harness.add_node",
             "harness.add_plug",
+            "harness.add_segment",
             "harness.add_splice",
             "harness.add_wire",
             "harness.create",
@@ -1121,6 +1123,7 @@ const EXCLUSIONS: &[(&str, &[&str])] = &[
             "harness.mate",
             "harness.plug_from_board",
             "harness.rename",
+            "harness.route_wire",
             "harness.set_cavity",
             "harness.set_item",
         ],

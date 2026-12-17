@@ -4,4 +4,5 @@ mod bom;
 mod groups;
 mod import;
 mod storage;
+mod topology;
 mod wires;

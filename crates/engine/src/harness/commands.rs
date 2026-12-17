@@ -48,6 +48,13 @@ pub const ADD_SPLICE: &str = "harness.add_splice";
 /// Plug an empty cavity or set its contact.
 pub const SET_CAVITY: &str = "harness.set_cavity";
 
+/// Add a topology node: a plug, a splice or a breakout point of the harness layout.
+pub const ADD_NODE: &str = "harness.add_node";
+/// Join two nodes with a segment of typed length and tolerance.
+pub const ADD_SEGMENT: &str = "harness.add_segment";
+/// Route a wire along segments; its length becomes the path length.
+pub const ROUTE_WIRE: &str = "harness.route_wire";
+
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 1] = ["bom"];
 
@@ -104,10 +111,16 @@ pub(crate) enum Parameter {
     Twist,
     /// A cavity contact `{description?, manufacturer?, mpn?}`; `{}` clears it.
     Contact,
+    /// A drawing position `[x, y]` in micrometres.
+    Point,
+    /// A list of segment references (UUID or `N1-N2`), possibly empty.
+    Segments,
+    /// Thousandths, 0-1000.
+    Permille,
 }
 
 /// The longest length parameter, 1 km in micrometres.
-const MAX_UM: i64 = 1_000_000_000;
+pub(crate) const MAX_UM: i64 = 1_000_000_000;
 /// The most twists per metre a pair states.
 const MAX_TWIST: u64 = 10_000;
 
@@ -172,6 +185,9 @@ impl Parameter {
                 let text = json!({"type":"string","maxLength":MAX_TEXT});
                 json!({"type":"object","additionalProperties":false,"properties":{"description":text,"manufacturer":text,"mpn":text}})
             }
+            Self::Point => json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":-MAX_UM,"maximum":MAX_UM}}),
+            Self::Segments => json!({"type":"array","maxItems":MAX_ITEMS,"items":reference}),
+            Self::Permille => json!({"type":"integer","minimum":0,"maximum":1000}),
         }
     }
 
@@ -206,13 +222,18 @@ impl Parameter {
             Self::Micrometres => value.as_i64().is_some_and(|um| (0..=MAX_UM).contains(&um)),
             Self::Twist => value.as_u64().is_some_and(|twist| twist <= MAX_TWIST),
             Self::Contact => contact(value),
+            Self::Point => {
+                value.as_array().is_some_and(|point| point.len() == 2 && point.iter().all(|um| um.as_i64().is_some_and(|um| um.abs() <= MAX_UM)))
+            }
+            Self::Segments => value.as_array().is_some_and(|items| items.len() <= MAX_ITEMS && items.iter().all(reference)),
+            Self::Permille => value.as_u64().is_some_and(|permille| permille <= 1000),
         };
         if fits {
             return Ok(());
         }
         Err(match self {
             Self::Harness => "must be a harness UUID or name",
-            Self::Item => "must be a plug or wire UUID or designator",
+            Self::Item => "must be a plug, wire, segment or node UUID, designator or name",
             Self::Items => "must list 1-4096 plug or wire UUIDs or designators",
             Self::Endpoint => "must be a plug cavity such as X1:6, a one-cavity plug such as T1, a splice such as S1, or open",
             Self::PlugKind => "must be connector or terminal",
@@ -233,6 +254,9 @@ impl Parameter {
             Self::Micrometres => "must be a length in micrometres, 0 to 1000000000",
             Self::Twist => "must be a twist count per metre, 0 to 10000",
             Self::Contact => "must be an object with description, manufacturer or mpn texts of up to 200 characters; {} clears the contact",
+            Self::Point => "must be [x, y] in micrometres, each within 1000000000",
+            Self::Segments => "must list up to 4096 segment UUIDs or node-name pairs such as N1-N2; [] unroutes",
+            Self::Permille => "must be thousandths, 0 to 1000",
         })
     }
 }
@@ -264,7 +288,7 @@ const VARIANT: Param = param(
 );
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 19] = [
+pub(crate) const COMMANDS: [Command; 22] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -292,7 +316,7 @@ pub(crate) const COMMANDS: [Command; 19] = [
     Command {
         id: INSPECT,
         title: "Inspect Harness",
-        summary: "Read one harness in full, as stored, except that each board mate reports the footprint's current reference and a wire with no net of its own reports the net of the mated pad it ends on. Edits nothing.",
+        summary: "Read one harness in full, as stored, except that each board mate reports the footprint's current reference and a wire with no net of its own reports the net of the mated pad it ends on. `lengths` lists each wire with a length: nominal_um, plus_um, minus_um, source (typed or path) and cut_um (nominal + slack at both ends + pair take-up). Edits nothing.",
         params: &[HARNESS],
     },
     Command {
@@ -332,11 +356,11 @@ pub(crate) const COMMANDS: [Command; 19] = [
     Command {
         id: SET_ITEM,
         title: "Set Harness Item",
-        summary: "Change fields of one plug or wire in one undo step. Plug fields: designator, description, manufacturer, mpn, part, labels. Wire fields: designator, color, net, gauge, spec, spare, description, manufacturer, mpn. Any other field is refused with harness.unknown_field.",
+        summary: "Change fields of one plug, wire, segment or node in one undo step. Plug fields: designator, description, manufacturer, mpn, part, labels. Wire fields: designator, color, net, gauge, spec, spare, description, manufacturer, mpn, strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
-            param("item", true, "Plug or wire UUID or designator", Parameter::Item),
+            param("item", true, "Plug, wire or node UUID or designator, or a segment as N1-N2", Parameter::Item),
             param("fields", true, "Fields to change; null clears net, part or spec", Parameter::Fields),
         ],
     },
@@ -434,6 +458,12 @@ pub(crate) const COMMANDS: [Command; 19] = [
             param("designator", false, "Designator; default the next free C<n>, P<n> or SH<n>", Parameter::Text),
             param("jacket_od_um", false, "Cable jacket outer diameter in micrometres, default 0 (unknown)", Parameter::Micrometres),
             param("twist_per_m", false, "Pair twists per metre, default 0 (unknown)", Parameter::Twist),
+            param(
+                "take_up_permille",
+                false,
+                "Pair take-up: extra wire length in thousandths, such as 30 for 3 %; adds to the cut length",
+                Parameter::Permille,
+            ),
             param("drain", false, "Shield drain wire designator or UUID", Parameter::Item),
             param("termination", false, "Where the shield terminates: plug cavity such as X1:8, splice, or open (default)", Parameter::Endpoint),
             PART,
@@ -473,6 +503,43 @@ pub(crate) const COMMANDS: [Command; 19] = [
                 kind: ParamKind::Flag,
             },
             param("contact", false, "Contact {description, manufacturer, mpn}; {} clears it", Parameter::Contact),
+        ],
+    },
+    Command {
+        id: ADD_NODE,
+        title: "Add Harness Node",
+        summary: "Add a node of the harness layout in one undo step: a breakout point, or the node where a plug or a splice sits (one node each; else harness.node_in_use). The position is where the layout drawing shows it; only segment lengths are true lengths. Returns the new node's `id` and `designator` (N1, N2, ...) in `node`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("position", true, "Drawing position [x, y] in micrometres", Parameter::Point),
+            param("at", false, "Plug or splice designator or UUID that sits at the node", Parameter::Item),
+            param("name", false, "Node name; default the next free N<n>", Parameter::Text),
+        ],
+    },
+    Command {
+        id: ADD_SEGMENT,
+        title: "Add Harness Segment",
+        summary: "Join two nodes with a bundle segment of nominal length and tolerance, in one undo step. A harness is a tree: a segment from a node to itself, or between nodes already joined, is refused with harness.topology_cycle. Returns the new segment's `id` and `designator` (N1-N2) in `segment`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("from", true, "Node name or UUID", Parameter::Item),
+            param("to", true, "Node name or UUID", Parameter::Item),
+            param("length_um", true, "Nominal length in micrometres", Parameter::Micrometres),
+            param("plus_um", false, "Plus tolerance in micrometres, default 0", Parameter::Micrometres),
+            param("minus_um", false, "Minus tolerance in micrometres, default 0", Parameter::Micrometres),
+        ],
+    },
+    Command {
+        id: ROUTE_WIRE,
+        title: "Route Harness Wire",
+        summary: "Route a wire along segments in one undo step: its length becomes the sum of their lengths and tolerances (source path) and follows later segment edits. Without segments the route is the one tree path between the nodes at the wire's ends. The path may be given from either end; refusals name harness.path_gap (segments that do not join end to end) or harness.path_ends (a path that misses a wire end, or an end with no node). An empty list unroutes the wire and keeps its last length as typed. harness.inspect lists each wire's length and cut length (path + slack at both ends + pair take-up) in `lengths`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("wire", true, "Wire designator or UUID", Parameter::Item),
+            param("segments", false, "Segments in path order, as N1-N2 or UUIDs; absent routes on the tree path, [] unroutes", Parameter::Segments),
         ],
     },
 ];

@@ -4,6 +4,7 @@
 pub(crate) mod bom;
 pub mod commands;
 pub(crate) mod edit;
+pub mod geometry;
 pub mod import;
 pub mod library;
 pub mod model;

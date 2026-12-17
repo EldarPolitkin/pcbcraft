@@ -750,6 +750,13 @@ shield (with a drain and a termination); `harness.add_splice` joins wires in a
 splice; `harness.set_cavity` plugs an empty cavity or sets its contact. Each is
 one undo step. A wire end may be a splice (`S1`) or `open`.
 
+`harness.add_node` and `harness.add_segment` lay the harness out as a tree of
+nodes and segments with typed lengths and tolerances (a loop is refused with
+`harness.topology_cycle`); `harness.route_wire` puts a wire on segments (or on
+the tree path between its end nodes), and its length then follows the path.
+`harness.inspect` lists each wire's nominal and cut length in `lengths`. Each
+edit is one undo step.
+
 `harness.bom` lists a harness BOM in WireViz columns and `harness.export`
 (`kind: "bom"`, `format`: csv, tsv, xlsx or html) returns it as a file. Both
 only read.

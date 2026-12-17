@@ -20,9 +20,12 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.import_fromto` | yes | `harness`, `text`, `separator?` (`,` or a tab) | `revision` |
 | `harness.plug_from_board` | yes | `harness`, `footprint`, `designator?` | `plug` (`id`, `designator`) |
 | `harness.mate` | yes | `harness`, `plug`, `footprint`, `pin_map?` | `revision` |
-| `harness.group` | yes | `harness`, `kind` (`cable`, `pair`, `shield`), `members`, `designator?`, `jacket_od_um?`, `twist_per_m?`, `drain?`, `termination?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `group` (`id`, `designator`) |
+| `harness.group` | yes | `harness`, `kind` (`cable`, `pair`, `shield`), `members`, `designator?`, `jacket_od_um?`, `twist_per_m?`, `take_up_permille?`, `drain?`, `termination?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `group` (`id`, `designator`) |
 | `harness.add_splice` | yes | `harness`, `wires`, `designator?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `splice` (`id`, `designator`) |
 | `harness.set_cavity` | yes | `harness`, `plug`, `cavity`, `plugged?`, `contact?` | `revision` |
+| `harness.add_node` | yes | `harness`, `position` (`[x, y]` µm), `at?` (plug or splice), `name?` | `node` (`id`, `designator`) |
+| `harness.add_segment` | yes | `harness`, `from`, `to` (nodes), `length_um`, `plus_um?`, `minus_um?` | `segment` (`id`, `designator` such as `N1-N2`) |
+| `harness.route_wire` | yes | `harness`, `wire`, `segments?` (absent: tree path; `[]`: unroute) | `revision` |
 | `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
 | `harness.export` | no | `harness`, `kind` (`bom`), `format` (`csv`, `tsv`, `xlsx`, `html`), `variant?` | `file` (`name`, `encoding`, `contents`) |
 
@@ -92,6 +95,36 @@ A WireViz cable that is not a `bundle` imports as a cable group with members `W1
 In the Harness workspace, **Capture > Harness > Cable / Twisted pair / Shield** group the wires
 selected in the table (Ctrl or Shift click adds a row), **Connect > Splice** joins them,
 **Modify > Spare** toggles the selected wire, and a right click on a cavity plugs or unplugs it.
+
+## Layout: nodes, segments and lengths
+
+The layout is a tree. A node is a breakout point, or the place a plug or a splice sits
+(`harness.add_node` with `at`, one node each, else `harness.node_in_use`). Nodes get `N1`, `N2`,
+...; a segment is named by its nodes, such as `N1-N2`, in either order. The node position is only
+where the drawing shows it; the segment lengths are the true lengths.
+
+- `harness.add_segment` joins two nodes with a nominal `length_um` and `plus_um` / `minus_um`
+  tolerances. A segment from a node to itself, or between nodes already joined, is refused with
+  `harness.topology_cycle`.
+- `harness.route_wire` puts a wire on segments. With no `segments` it takes the one tree path
+  between the nodes at the wire's ends. A given path may run from either end; segments that do not
+  join end to end are refused with `harness.path_gap`, a path that misses a wire end (or an end
+  with no node) with `harness.path_ends`. `segments: []` unroutes the wire.
+- A routed wire's length is the sum of its segments, tolerances included, with `source: path`;
+  `harness.set_item` on a segment (`length_um`, `plus_um`, `minus_um`) changes every wire on it in
+  the same undo step. A wire with no path keeps its typed length (`source: typed`), such as the
+  `length` of a WireViz cable, and `set_item` edits it with `length_um`, `plus_um`, `minus_um`; on a
+  routed wire these are refused with `harness.length_from_path`.
+- `strip_um` and `slack_um` are `[from end, to end]` in µm. The cut length is the nominal length
+  plus the slack at both ends plus the take-up of each twisted pair the wire is in
+  (`take_up_permille` on `harness.group`, 30 = 3 %). `harness.inspect` lists it in `lengths`
+  (`wire`, `nominal_um`, `plus_um`, `minus_um`, `source`, `cut_um`).
+- The BOM wire quantity is the nominal length, so a routed wire counts its path length.
+
+In the Harness workspace, **Layout > Topology** has **Node** (click the layout to add a node),
+**Segment** (click two nodes; the length and tolerances come from the fields above the layout,
+in mm) and **Route** (routes the selected wire on its tree path). **Layout > Measure** shows the
+selected wire's length, tolerance and cut length.
 
 ## Accessories
 

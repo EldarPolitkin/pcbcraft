@@ -5,8 +5,8 @@ use crate::{live::call_editor, net_registry_tests::OpenEditor};
 use pcbcraft_engine::{
     Session,
     harness::commands::{
-        ADD_ACCESSORY, ADD_PLUG, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT,
-        LIST, MATE, PLUG_FROM_BOARD, RENAME, SET_CAVITY, SET_ITEM,
+        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE, DELETE_ITEMS, EXPORT, GROUP, IMPORT_FROMTO,
+        IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RENAME, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
     },
 };
 use serde_json::{Value, json};
@@ -326,4 +326,65 @@ fn harness_groups_and_splices_share_live_and_headless_behavior() {
     call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
     call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
     assert!(live(&mut editor, INSPECT, json!({"harness":"Cable A"}))["harness"].get("splices").is_none(), "one splice is one undo step");
+}
+
+/// Both hosts list the topology commands, build the Y layout N1-N4 with three segments, route W1
+/// and change a segment with the same replies, inspect equal harnesses and lengths, refuse the
+/// same loop, and undo the segment change in one step.
+#[test]
+fn harness_topology_share_live_and_headless_behavior() {
+    let mut setup = Session::default();
+    setup.apply("project.new", &json!({})).unwrap();
+    edit(&mut setup, CREATE, json!({"name":"Cable A"}));
+    edit(&mut setup, ADD_PLUG, json!({"harness":"Cable A","kind":"connector","cavities":8}));
+    edit(&mut setup, ADD_PLUG, json!({"harness":"Cable A","kind":"terminal"}));
+    edit(&mut setup, ADD_PLUG, json!({"harness":"Cable A","kind":"terminal"}));
+    edit(&mut setup, ADD_WIRE, json!({"harness":"Cable A","from":"X1:6","to":"T1","gauge":20}));
+    let snapshot = setup.snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    for catalog in
+        [backend.call("engine.commands", json!({})).unwrap(), call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        for command in [ADD_NODE, ADD_SEGMENT, ROUTE_WIRE] {
+            assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == command), "{command} missing");
+        }
+    }
+    let steps = [
+        (ADD_NODE, json!({"harness":"Cable A","position":[0,0],"at":"X1"}), "node", "N1"),
+        (ADD_NODE, json!({"harness":"Cable A","position":[300_000,0]}), "node", "N2"),
+        (ADD_NODE, json!({"harness":"Cable A","position":[900_000,-300_000],"at":"T1"}), "node", "N3"),
+        (ADD_NODE, json!({"harness":"Cable A","position":[900_000,300_000],"at":"T2"}), "node", "N4"),
+        (ADD_SEGMENT, json!({"harness":"Cable A","from":"N1","to":"N2","length_um":300_000}), "segment", "N1-N2"),
+        (ADD_SEGMENT, json!({"harness":"Cable A","from":"N2","to":"N3","length_um":900_000,"plus_um":5_000}), "segment", "N2-N3"),
+        (ADD_SEGMENT, json!({"harness":"Cable A","from":"N2","to":"N4","length_um":5_700_000}), "segment", "N2-N4"),
+        (ROUTE_WIRE, json!({"harness":"Cable A","wire":"W1"}), "revision", ""),
+        (SET_ITEM, json!({"harness":"Cable A","item":"N2-N3","fields":{"length_um":1_000_000}}), "revision", ""),
+    ];
+    for (command, params, field, designator) in steps {
+        let mut params = params;
+        params["expected_revision"] = json!(editor.session.revision());
+        let live_reply = live(&mut editor, command, params.clone());
+        let headless_reply = headless(&mut backend, command, params);
+        assert_eq!(live_reply["revision"], headless_reply["revision"], "{command}");
+        if !designator.is_empty() {
+            assert_eq!(
+                (live_reply[field]["designator"].as_str(), headless_reply[field]["designator"].as_str()),
+                (Some(designator), Some(designator))
+            );
+        }
+    }
+    let inspected = live(&mut editor, INSPECT, json!({"harness":"Cable A"}));
+    let mirrored = headless(&mut backend, INSPECT, json!({"harness":"Cable A"}));
+    assert_eq!(inspected["lengths"], mirrored["lengths"]);
+    assert_eq!(inspected["harness"]["nodes"].as_array().map(Vec::len), mirrored["harness"]["nodes"].as_array().map(Vec::len));
+    assert_eq!(inspected["lengths"][0]["nominal_um"], 1_300_000, "{}", inspected["lengths"]);
+    assert_eq!(inspected["lengths"][0]["source"], "path");
+    let lap = json!({"command":ADD_SEGMENT,"inspect":false,"params":{"harness":"Cable A","from":"N3","to":"N4","length_um":1,"expected_revision":editor.session.revision()}});
+    let refusal = call_editor(&mut editor, &json!({"method":"engine.execute","params":lap})).unwrap_err().to_string();
+    assert!(refusal.contains("harness.topology_cycle"), "{refusal}");
+    call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
+    assert_eq!(live(&mut editor, INSPECT, json!({"harness":"Cable A"}))["lengths"][0]["nominal_um"], 1_200_000, "one segment edit is one undo step");
 }

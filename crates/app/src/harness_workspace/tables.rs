@@ -1,4 +1,4 @@
-//! The from-to table: one row per wire (designator, from, to, gauge, colour, net, and the cable,
+//! The from-to table: one row per wire (designator, from, to, gauge, colour, length, net, and the cable,
 //! pair or shield it is in). A row click selects the wire on the canvas too, and a Ctrl or Shift
 //! click adds it to the selection; the colour cell edits the wire through `harness.set_item`.
 use super::Action;
@@ -16,8 +16,8 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, chosen: &[Uuid], draft: &mut 
     let mut action = None;
     ui.label(pcbcraft_chrome::shell::dim(format!("Wires ({})", harness.wires.len())));
     egui::ScrollArea::vertical().id_salt("harness_from_to").show(ui, |ui| {
-        egui::Grid::new("harness_from_to_grid").striped(true).num_columns(7).spacing([12.0, 4.0]).show(ui, |ui| {
-            for heading in ["Wire", "From", "To", "Gauge", "Color", "Net", "Group"] {
+        egui::Grid::new("harness_from_to_grid").striped(true).num_columns(8).spacing([12.0, 4.0]).show(ui, |ui| {
+            for heading in ["Wire", "From", "To", "Gauge", "Color", "Length", "Net", "Group"] {
                 ui.label(RichText::new(heading).strong());
             }
             ui.end_row();
@@ -51,6 +51,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, chosen: &[Uuid], draft: &mut 
                         }
                     }
                 });
+                ui.label(wire.length.as_ref().map(super::layout::with_tolerance).unwrap_or_default());
                 ui.label(wire.net.as_deref().unwrap_or(""));
                 let groups: Vec<&str> =
                     harness.groups.iter().filter(|group| group.members.contains(&wire.id)).map(|group| group.designator.as_str()).collect();

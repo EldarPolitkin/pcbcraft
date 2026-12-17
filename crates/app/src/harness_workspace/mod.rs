@@ -4,12 +4,14 @@ mod board_pick;
 mod bom;
 mod canvas;
 pub(crate) mod dialogs;
+mod layout;
 mod tables;
 
 use crate::{Dialog, PcbApp, ViewId, editor_windows};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
-    ADD_PLUG, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE_ITEMS, EXPORT, GROUP, PLUG_FROM_BOARD, SET_CAVITY, SET_ITEM,
+    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CREATE, DELETE_ITEMS, EXPORT, GROUP, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY,
+    SET_ITEM,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -32,6 +34,10 @@ pub(super) enum Action {
     Cavity(String),
     /// Set a wire's colour.
     SetColor(Uuid, String),
+    /// A layout node was clicked, by its name.
+    Node(String),
+    /// The layout background was clicked, at this drawing position in micrometres.
+    Layout([i64; 2]),
 }
 
 /// The pointer tool of the canvas.
@@ -41,10 +47,15 @@ pub(super) enum Tool {
     Select,
     /// Click a cavity, then another, to add a wire.
     Wire,
+    /// Click the layout to add a node there.
+    Node,
+    /// Click a node, then another, to join them with a segment of the typed length.
+    Segment,
 }
 
 /// The Harness workspace's ribbon tabs, in order.
 pub(super) const TABS: [&str; 5] = ["Capture", "Layout", "Analyze", "Outputs", "View"];
+const LAYOUT_TAB: usize = 1;
 const OUTPUTS_TAB: usize = 3;
 const VIEW_TAB: usize = 4;
 /// The BOM export format chosen before any other.
@@ -70,6 +81,8 @@ pub(super) struct State {
     bom_format: &'static str,
     /// Whether the pane lists the board's connectors for Plug from board.
     board_pick: bool,
+    /// The length, plus and minus tolerance in mm the Segment tool gives a new segment, as typed.
+    segment_mm: [String; 3],
 }
 
 impl State {
@@ -83,6 +96,8 @@ impl State {
         let tool = match self.tool {
             Tool::Select => "select",
             Tool::Wire => "wire",
+            Tool::Node => "node",
+            Tool::Segment => "segment",
         };
         json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.bom, "bom_format": self.format(), "board_pick": self.board_pick})
     }
@@ -194,7 +209,8 @@ impl PcbApp {
     /// The Harness ribbon: Capture holds New harness, the WireViz and from-to imports, Cable,
     /// Twisted pair and Shield (on the selected wires), Place with Plug, Terminal and Plug from
     /// board (which lists the board's connectors), Connect with Splice, and Modify with Spare; Outputs
-    /// holds the BOM preview; View holds the pane layout tools. Layout and Analyze have no tools yet.
+    /// holds the BOM preview; View holds the pane layout tools. Layout holds Topology with Node,
+    /// Segment and Route (the selected wire on its tree path). Analyze has no tools yet.
     fn harness_ribbon(&mut self, ui: &mut egui::Ui) {
         let entries = self.workspace_entries();
         let search = self.command_search_shortcut();
@@ -250,13 +266,21 @@ impl PcbApp {
         data[0].active = state.bom;
         connect[0].active = state.tool == Tool::Select;
         connect[1].active = state.tool == Tool::Wire;
+        let selected_wire = shown.as_ref().is_some_and(|harness| harness.wires.iter().any(|wire| Some(wire.id) == state.selection));
+        let mut topology = [
+            tool(ToolIcon::Pin, "Node", "Click the layout to add a node", can_edit),
+            tool(ToolIcon::Wire, "Segment", "Click a node, then another, to join them with a segment of the typed length", can_edit),
+            tool(ToolIcon::Wire, "Route", "Route the selected wire on the segments between its end nodes", can_edit && selected_wire),
+        ];
+        topology[0].active = state.tool == Tool::Node;
+        topology[1].active = state.tool == Tool::Segment;
         let layout = [
             tool(ToolIcon::SplitView, "Split", "Split Harness workspace", true),
             tool(ToolIcon::EditorWindow, if docked { "Detach" } else { "Dock" }, "Detach or dock Harness pane", !crate::IN_BROWSER),
             tool(ToolIcon::EditorWindow, "New window", "Open Harness in a new window", !crate::IN_BROWSER),
         ];
         let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
-        let mut modify_action = None;
+        let (mut modify_action, mut topology_action) = (None, None);
         let response = workspace::ribbon(
             ui,
             "Harness",
@@ -270,6 +294,9 @@ impl PcbApp {
                     place_action = workspace::ribbon_group(ui, "Place", &place);
                     connect_action = workspace::ribbon_group(ui, "Connect", &connect);
                     modify_action = workspace::ribbon_group(ui, "Modify", &modify);
+                }
+                if shown == LAYOUT_TAB {
+                    topology_action = workspace::ribbon_group(ui, "Topology", &topology);
                 }
                 if shown == OUTPUTS_TAB {
                     data_action = workspace::ribbon_group(ui, "Data", &data);
@@ -288,7 +315,17 @@ impl PcbApp {
         }
         match connect_action {
             Some(0) => (state.tool, state.pending) = (Tool::Select, None),
-            Some(1) => state.tool = Tool::Wire,
+            Some(1) => (state.tool, state.pending) = (Tool::Wire, None),
+            _ => {}
+        }
+        match topology_action {
+            Some(0) => (state.tool, state.pending) = (if state.tool == Tool::Node { Tool::Select } else { Tool::Node }, None),
+            Some(1) => (state.tool, state.pending) = (if state.tool == Tool::Segment { Tool::Select } else { Tool::Segment }, None),
+            Some(2) => {
+                if let Some(wire) = state.selection {
+                    self.harness_command(id, ROUTE_WIRE, json!({"wire":wire}));
+                }
+            }
             _ => {}
         }
         match capture_action {
@@ -404,11 +441,26 @@ impl PcbApp {
             },
             Action::Cavity(_) => {}
             Action::SetColor(wire, color) => self.harness_command(id, SET_ITEM, json!({"item":wire,"fields":{"color":color}})),
+            Action::Layout(position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":position})),
+            Action::Layout(_) => (state.selection, state.marked) = (None, Vec::new()),
+            Action::Node(node) if state.tool == Tool::Segment => match state.pending.take() {
+                None => state.pending = Some(node),
+                Some(from) if from == node => {}
+                Some(from) => match segment_um(&state.segment_mm) {
+                    Ok([length, plus, minus]) => {
+                        let params = json!({"from":from,"to":node,"length_um":length,"plus_um":plus,"minus_um":minus});
+                        self.harness_command(id, ADD_SEGMENT, params);
+                    }
+                    Err(error) => self.message = Some(error),
+                },
+            },
+            Action::Node(_) => {}
         }
     }
 
-    /// Paint one Harness pane: the harness picker, then the wiring canvas beside the from-to
-    /// table, or the empty-state introduction when the project has no harness.
+    /// Paint one Harness pane: the harness picker, then the wiring canvas (on the Layout tab the
+    /// segment fields, Measure and the layout canvas) beside the from-to table, or the empty-state
+    /// introduction when the project has no harness.
     pub(crate) fn harness_pane(&mut self, ui: &mut egui::Ui, id: ViewId) {
         self.poll_harness_import();
         ui.painter().rect_filled(ui.max_rect(), 0, pcbcraft_chrome::Tokens::get().backdrop);
@@ -426,6 +478,8 @@ impl PcbApp {
         let (selected, pending, mut draft) = (state.harness, state.pending.clone(), state.draft.take());
         let chosen = state.chosen();
         let (show_bom, format, board_pick) = (state.bom, state.format(), state.board_pick);
+        let laying_out = state.tab == LAYOUT_TAB;
+        let mut segment_mm = state.segment_mm.clone();
         let shown = selected.and_then(|harness| self.session.project()?.inspected_harness(harness));
         let connectors = if board_pick { self.session.project().map(board_pick::connectors).unwrap_or_default() } else { Vec::new() };
         let mut picked = None;
@@ -464,11 +518,18 @@ impl PcbApp {
                 bom_request = bom::show(ui, bom, format);
                 return;
             }
+            if laying_out {
+                layout_bar(ui, harness, &chosen, &mut segment_mm);
+            }
             let rest = ui.available_rect_before_wrap();
             let table_width = (rest.width() * 0.42).clamp(260.0, 520.0).min(rest.width() * 0.6);
             let canvas_rect = egui::Rect::from_min_max(rest.min, egui::pos2(rest.right() - table_width - 12.0, rest.bottom()));
             let table_rect = egui::Rect::from_min_max(egui::pos2(rest.right() - table_width, rest.top()), rest.max);
-            let canvas_action = canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref());
+            let canvas_action = if laying_out {
+                layout::show(ui, harness, canvas_rect, &chosen, pending.as_deref())
+            } else {
+                canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref())
+            };
             let table = ui
                 .scope_builder(egui::UiBuilder::new().id_salt("harness_table").max_rect(table_rect), |ui| {
                     tables::show(ui, harness, &chosen, &mut draft)
@@ -478,7 +539,8 @@ impl PcbApp {
         });
         if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
             state.draft = draft;
-            if state.tool == Tool::Wire && state.pending.is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            state.segment_mm = segment_mm;
+            if matches!(state.tool, Tool::Wire | Tool::Segment) && state.pending.is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                 state.pending = None;
             }
         }
@@ -514,6 +576,56 @@ impl PcbApp {
             None => {}
         }
     }
+}
+
+/// The Segment tool's typed length, plus and minus tolerance (mm text) in micrometres. The length
+/// must be a positive number; an empty tolerance is zero.
+fn segment_um(typed: &[String; 3]) -> Result<[i64; 3], String> {
+    let mut um = [0; 3];
+    for (index, (text, name)) in typed.iter().zip(["length", "plus tolerance", "minus tolerance"]).enumerate() {
+        let text = text.trim();
+        if text.is_empty() && index > 0 {
+            continue;
+        }
+        let mm: f64 = text.parse().map_err(|_| format!("Type the segment {name} in mm."))?;
+        if !mm.is_finite() || mm < 0.0 || mm > 1_000_000.0 || (index == 0 && mm <= 0.0) {
+            return Err(format!("The segment {name} must be 0 to 1000000 mm."));
+        }
+        um[index] = (mm * 1000.0).round() as i64;
+    }
+    Ok(um)
+}
+
+/// The Layout tab's bar: the Segment tool's length and tolerance fields, then Measure, which shows
+/// the selected wire's length, tolerance, source and cut length.
+fn layout_bar(ui: &mut egui::Ui, harness: &pcbcraft_engine::harness::Harness, chosen: &[Uuid], segment_mm: &mut [String; 3]) {
+    ui.horizontal_wrapped(|ui| {
+        for (text, (label, handle)) in segment_mm.iter_mut().zip([("Length mm", "length"), ("Plus mm", "plus"), ("Minus mm", "minus")]) {
+            let label = ui.label(label);
+            let response = ui.add_sized([64.0, 18.0], egui::TextEdit::singleline(text)).labelled_by(label.id);
+            pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.segment_{handle}"));
+        }
+        ui.separator();
+        ui.label(pcbcraft_chrome::shell::dim("Measure"));
+        let wire = harness.wires.iter().find(|wire| chosen.first() == Some(&wire.id));
+        let text = match wire {
+            None => "Select a wire".to_owned(),
+            Some(wire) => match wire.length {
+                None => format!("{}: no length", wire.designator),
+                Some(length) => {
+                    let source = match length.source {
+                        pcbcraft_engine::harness::model::LengthSource::Path => "path",
+                        pcbcraft_engine::harness::model::LengthSource::Typed => "typed",
+                    };
+                    let cut = pcbcraft_engine::harness::geometry::cut_um(harness, wire).unwrap_or(length.nominal_um);
+                    format!("{}: {} ({source}), cut {}", wire.designator, layout::with_tolerance(&length), layout::mm(cut))
+                }
+            },
+        };
+        let response = ui.label(text);
+        pcbcraft_chrome::automation::publish(ui, &response, "harness.layout.measure");
+    });
+    ui.add_space(6.0);
 }
 
 fn tool<'a>(icon: ToolIcon, label: &'a str, description: &'static str, enabled: bool) -> RibbonTool<'a> {

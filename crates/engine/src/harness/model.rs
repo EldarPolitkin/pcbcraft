@@ -23,6 +23,11 @@ fn empty<T>(items: &[T]) -> bool {
     items.is_empty()
 }
 
+/// Whether a count is zero, for `skip_serializing_if`.
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 /// One wire harness of the project.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -228,9 +233,19 @@ pub struct Group {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum GroupKind {
-    Cable { jacket_od_um: Um },
-    Pair { twist_per_m: u32 },
-    Shield { drain: Option<Uuid>, termination: End },
+    Cable {
+        jacket_od_um: Um,
+    },
+    Pair {
+        twist_per_m: u32,
+        /// Extra length the twist takes, in thousandths of the pair's length (30 = 3 %).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        take_up_permille: u32,
+    },
+    Shield {
+        drain: Option<Uuid>,
+        termination: End,
+    },
 }
 
 /// A joint of several wires.
@@ -407,10 +422,34 @@ impl Harness {
         self.wires.iter().find(|wire| Some(wire.id) == id || wire.designator.eq_ignore_ascii_case(reference))
     }
 
+    /// The node a reference names: its UUID or its name, without regard to case.
+    pub fn node(&self, reference: &str) -> Option<&Node> {
+        let id = Uuid::parse_str(reference).ok();
+        self.nodes.iter().find(|node| Some(node.id) == id || node.name.eq_ignore_ascii_case(reference))
+    }
+
+    /// The segment a reference names: its UUID, or `N1-N2` by its node names in either order.
+    pub fn segment(&self, reference: &str) -> Option<&Segment> {
+        if let Ok(id) = Uuid::parse_str(reference) {
+            return self.segments.iter().find(|segment| segment.id == id);
+        }
+        // Node names may hold `-` themselves, so try every split.
+        reference.match_indices('-').find_map(|(at, _)| {
+            let (a, b) = (self.node(&reference[..at])?.id, self.node(&reference[at + 1..])?.id);
+            self.segments.iter().find(|segment| (segment.from, segment.to) == (a, b) || (segment.from, segment.to) == (b, a))
+        })
+    }
+
     /// The wire that ends on `plug`'s cavity `cavity`, other than `except`.
     pub fn wire_on(&self, plug: Uuid, cavity: &str, except: Option<Uuid>) -> Option<&Wire> {
         let on = |end: &End| matches!(end, End::Cavity { plug: p, cavity: c } if *p == plug && c == cavity);
         self.wires.iter().find(|wire| Some(wire.id) != except && (on(&wire.from) || on(&wire.to)))
+    }
+
+    /// The `N1-N2` name of a segment, from its two node names.
+    pub fn segment_name(&self, segment: &Segment) -> String {
+        let name = |id: Uuid| self.nodes.iter().find(|node| node.id == id).map_or("?", |node| node.name.as_str());
+        format!("{}-{}", name(segment.from), name(segment.to))
     }
 
     /// The `X1:6` text of a wire end, for messages and tables.
@@ -427,12 +466,17 @@ impl Harness {
         }
     }
 
-    /// Sort plugs, wires, groups and splices by designator then UUID, so the stored document is stable.
+    /// Sort plugs, wires, groups, splices and nodes by designator then UUID, and segments by their
+    /// node order, so the stored document is stable.
     pub(crate) fn sort(&mut self) {
         self.plugs.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.wires.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.groups.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.splices.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
+        self.nodes.sort_by(|a, b| natural(&a.name, &b.name).then(a.id.cmp(&b.id)));
+        let order: BTreeMap<Uuid, usize> = self.nodes.iter().enumerate().map(|(index, node)| (node.id, index)).collect();
+        let key = |segment: &Segment| (order.get(&segment.from).copied(), order.get(&segment.to).copied(), segment.id);
+        self.segments.sort_by_key(key);
     }
 }
 

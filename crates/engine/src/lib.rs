@@ -4229,6 +4229,9 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[16],
     harness::commands::COMMANDS[17],
     harness::commands::COMMANDS[18],
+    harness::commands::COMMANDS[19],
+    harness::commands::COMMANDS[20],
+    harness::commands::COMMANDS[21],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7834,6 +7837,9 @@ impl Session {
             | harness::commands::GROUP
             | harness::commands::ADD_SPLICE
             | harness::commands::SET_CAVITY
+            | harness::commands::ADD_NODE
+            | harness::commands::ADD_SEGMENT
+            | harness::commands::ROUTE_WIRE
             | harness::commands::BOM
             | harness::commands::EXPORT
             | nets::PROMOTE
@@ -8635,6 +8641,8 @@ impl Session {
                 | harness::commands::PLUG_FROM_BOARD
                 | harness::commands::GROUP
                 | harness::commands::ADD_SPLICE
+                | harness::commands::ADD_NODE
+                | harness::commands::ADD_SEGMENT
         ) {
             let before = self.harness_item_ids();
             self.apply(id, params)?;
@@ -8774,6 +8782,8 @@ impl Session {
                 | harness::commands::PLUG_FROM_BOARD
                 | harness::commands::GROUP
                 | harness::commands::ADD_SPLICE
+                | harness::commands::ADD_NODE
+                | harness::commands::ADD_SEGMENT
         ) {
             let before = self.harness_item_ids();
             let revision = self.apply(id, params)?;
@@ -9413,6 +9423,9 @@ impl Session {
                 | harness::commands::GROUP
                 | harness::commands::ADD_SPLICE
                 | harness::commands::SET_CAVITY
+                | harness::commands::ADD_NODE
+                | harness::commands::ADD_SEGMENT
+                | harness::commands::ROUTE_WIRE
                 | harness::commands::BOM
                 | harness::commands::EXPORT
                 | board::matching_groups::CREATE
@@ -9613,7 +9626,10 @@ impl Session {
             | harness::commands::MATE
             | harness::commands::GROUP
             | harness::commands::ADD_SPLICE
-            | harness::commands::SET_CAVITY => self.edit_harness(id, params)?,
+            | harness::commands::SET_CAVITY
+            | harness::commands::ADD_NODE
+            | harness::commands::ADD_SEGMENT
+            | harness::commands::ROUTE_WIRE => self.edit_harness(id, params)?,
             harness::commands::LIST | harness::commands::INSPECT | harness::commands::BOM | harness::commands::EXPORT => {
                 self.harness_query(id, params)?;
             }
