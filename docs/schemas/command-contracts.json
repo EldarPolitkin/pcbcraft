@@ -421,6 +421,69 @@
         "type": "object"
       }
     },
+    "harness.add_accessory": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "manufacturer": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "mpn": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "plug": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "qty": {
+            "oneOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "enum": [
+                  "populated",
+                  "cavities",
+                  "empty"
+                ],
+                "type": "string"
+              }
+            ]
+          },
+          "unit": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "plug",
+          "description",
+          "qty",
+          "unit"
+        ],
+        "type": "object"
+      }
+    },
     "harness.add_plug": {
       "params": {
         "additionalProperties": false,
@@ -688,6 +751,65 @@
           "expected_revision",
           "harness",
           "items"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.import_fromto": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "separator": {
+            "enum": [
+              ",",
+              "\t"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 1048576,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.import_wireviz": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "yaml": {
+            "maxLength": 1048576,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "name",
+          "yaml"
         ],
         "type": "object"
       }

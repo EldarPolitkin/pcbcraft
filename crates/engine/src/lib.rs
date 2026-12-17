@@ -4219,6 +4219,9 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[6],
     harness::commands::COMMANDS[7],
     harness::commands::COMMANDS[8],
+    harness::commands::COMMANDS[9],
+    harness::commands::COMMANDS[10],
+    harness::commands::COMMANDS[11],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7816,6 +7819,9 @@ impl Session {
             | harness::commands::ADD_WIRE
             | harness::commands::SET_ITEM
             | harness::commands::DELETE_ITEMS
+            | harness::commands::ADD_ACCESSORY
+            | harness::commands::IMPORT_WIREVIZ
+            | harness::commands::IMPORT_FROMTO
             | nets::PROMOTE
             | nets::RESOLVE_AMBIGUITY
             | PLACE_RESISTOR
@@ -8598,11 +8604,14 @@ impl Session {
         if reports_dragged_tracks(id, params) {
             return self.move_footprints_with_inspection(id, params, |_| Ok::<(), CommandError>(()), inspect);
         }
-        if id == harness::commands::CREATE {
+        if matches!(id, harness::commands::CREATE | harness::commands::IMPORT_WIREVIZ) {
             let before = self.harness_ids();
             self.apply(id, params)?;
             let mut result = self.inspect();
             result["harness"] = json!(self.created_harness(&before));
+            if id == harness::commands::IMPORT_WIREVIZ {
+                result["warnings"] = harness::import::wireviz::warnings(params);
+            }
             return Ok(result);
         }
         if matches!(id, harness::commands::ADD_PLUG | harness::commands::ADD_WIRE) {
@@ -8731,6 +8740,11 @@ impl Session {
             let before = self.harness_ids();
             let revision = self.apply(id, params)?;
             return Ok(json!({"revision":revision,"harness":self.created_harness(&before)}));
+        }
+        if id == harness::commands::IMPORT_WIREVIZ {
+            let before = self.harness_ids();
+            let revision = self.apply(id, params)?;
+            return Ok(json!({"revision":revision,"harness":self.created_harness(&before),"warnings":harness::import::wireviz::warnings(params)}));
         }
         if matches!(id, harness::commands::ADD_PLUG | harness::commands::ADD_WIRE) {
             let before = self.harness_item_ids();
@@ -9363,6 +9377,9 @@ impl Session {
                 | harness::commands::ADD_WIRE
                 | harness::commands::SET_ITEM
                 | harness::commands::DELETE_ITEMS
+                | harness::commands::ADD_ACCESSORY
+                | harness::commands::IMPORT_WIREVIZ
+                | harness::commands::IMPORT_FROMTO
                 | board::matching_groups::CREATE
                 | board::matching_groups::UPDATE
                 | board::matching_groups::REMOVE
@@ -9553,7 +9570,10 @@ impl Session {
             | harness::commands::ADD_PLUG
             | harness::commands::ADD_WIRE
             | harness::commands::SET_ITEM
-            | harness::commands::DELETE_ITEMS => self.edit_harness(id, params)?,
+            | harness::commands::DELETE_ITEMS
+            | harness::commands::ADD_ACCESSORY
+            | harness::commands::IMPORT_WIREVIZ
+            | harness::commands::IMPORT_FROMTO => self.edit_harness(id, params)?,
             harness::commands::LIST | harness::commands::INSPECT => {
                 self.harness_query(id, params)?;
             }

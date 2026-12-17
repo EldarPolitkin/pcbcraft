@@ -1,9 +1,9 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
-    commands::{ADD_PLUG, ADD_WIRE, CREATE, DELETE, DELETE_ITEMS, INSPECT, RENAME, SET_ITEM},
+    commands::{ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, CREATE, DELETE, DELETE_ITEMS, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, RENAME, SET_ITEM},
     model::{
-        Cavity, End, Gauge, Harness, ItemPart, MAX_CAVITIES, MAX_HARNESSES, MAX_ITEMS, Plug, PlugKind, Wire, next_designator, split_endpoint,
-        valid_designator,
+        Accessory, Cavity, End, Gauge, Harness, ItemPart, MAX_CAVITIES, MAX_HARNESSES, MAX_ITEMS, Plug, PlugKind, Qty, Wire, next_designator,
+        split_endpoint, valid_designator,
     },
 };
 use crate::{CommandError, Project, Session, library::sources::Catalog, netlist::DefinitionRef};
@@ -26,6 +26,33 @@ pub(crate) fn gauge(value: &Value) -> Option<Gauge> {
         Gauge::Mm2Milli(milli) if (1..=1_000_000).contains(&milli) => Some(Gauge::Mm2Milli(milli)),
         _ => None,
     }
+}
+
+/// Read an accessory quantity: a count 1-1000000, or `populated`, `cavities` or `empty`.
+pub(crate) fn qty(value: &Value) -> Option<Qty> {
+    match value {
+        Value::String(word) => match word.as_str() {
+            "populated" => Some(Qty::PerPopulated),
+            "cavities" => Some(Qty::PerCavity),
+            "empty" => Some(Qty::PerEmpty),
+            _ => None,
+        },
+        count => count.as_u64().filter(|count| (1..=1_000_000).contains(count)).and_then(|count| u32::try_from(count).ok()).map(Qty::Fixed),
+    }
+}
+
+/// The harness after `harness.add_accessory`.
+fn add_accessory(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
+    let reference = params["plug"].as_str().unwrap_or_default();
+    let plug = harness.plug(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No plug {reference} in this harness.")))?;
+    let qty = qty(&params["qty"]).ok_or_else(|| CommandError::InvalidParams("`qty` must be a count, or populated, cavities or empty.".into()))?;
+    let item =
+        ItemPart { part: None, description: text(params, "description"), manufacturer: text(params, "manufacturer"), mpn: text(params, "mpn") };
+    let mut next = harness.clone();
+    if let Some(slot) = next.plugs.iter_mut().find(|item| item.id == plug.id) {
+        slot.accessories.push(Accessory { item, qty, unit: text(params, "unit") });
+    }
+    Ok(next)
 }
 
 /// Read an optional bounded text parameter, trimmed.
@@ -310,7 +337,7 @@ fn new_name(project: &Project, params: &Value, renamed: Option<Uuid>) -> Result<
 
 impl Session {
     /// Run a harness edit (`create`, `rename`, `delete`, `add_plug`, `add_wire`, `set_item`,
-    /// `delete_items`) as one undo step. An edit that changes nothing publishes nothing. The
+    /// `delete_items`, `add_accessory`, `import_wireviz`, `import_fromto`) as one undo step. An edit that changes nothing publishes nothing. The
     /// project adopts the folder layout on its first harness.
     pub(crate) fn edit_harness(&mut self, command: &str, params: &Value) -> Result<(), CommandError> {
         self.check_revision(params)?;
@@ -333,7 +360,15 @@ impl Session {
                 original.with_harness(Harness { name, ..previous.clone() })
             }
             DELETE => original.without_harness(resolve(original, params)?),
-            ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS => {
+            IMPORT_WIREVIZ => {
+                if original.harnesses().len() >= MAX_HARNESSES {
+                    return Err(CommandError::CapExceeded(format!("A project keeps at most {MAX_HARNESSES} harnesses.")));
+                }
+                let name = new_name(original, params, None)?;
+                let (harness, _) = super::import::wireviz::parse(params["yaml"].as_str().unwrap_or_default(), &name)?;
+                original.group_candidate()?.with_harness(harness)
+            }
+            ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS | ADD_ACCESSORY | IMPORT_FROMTO => {
                 let id = resolve(original, params)?;
                 let Some(harness) = original.harness(id) else { return Err(CommandError::InvalidParams("Unknown harness.".into())) };
                 let mut next = match command {
@@ -348,6 +383,11 @@ impl Session {
                         next
                     }
                     SET_ITEM => set_item(harness, &self.libraries, params)?,
+                    ADD_ACCESSORY => add_accessory(harness, params)?,
+                    IMPORT_FROMTO => {
+                        let separator = if params["separator"].as_str() == Some("\t") { b'\t' } else { b',' };
+                        super::import::fromto::apply(harness, params["text"].as_str().unwrap_or_default(), separator)?
+                    }
                     _ => delete_items(harness, params)?,
                 };
                 next.sort();

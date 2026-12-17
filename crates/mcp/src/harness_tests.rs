@@ -4,7 +4,9 @@ use super::{Backend, Headless};
 use crate::{live::call_editor, net_registry_tests::OpenEditor};
 use pcbcraft_engine::{
     Session,
-    harness::commands::{ADD_PLUG, ADD_WIRE, CREATE, DELETE, DELETE_ITEMS, INSPECT, LIST, RENAME, SET_ITEM},
+    harness::commands::{
+        ADD_ACCESSORY, ADD_PLUG, ADD_WIRE, CREATE, DELETE, DELETE_ITEMS, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, RENAME, SET_ITEM,
+    },
 };
 use serde_json::{Value, json};
 
@@ -119,4 +121,54 @@ fn harness_add_plug_and_wire_share_live_and_headless_behavior() {
     assert!(refusal.contains("harness.cavity_in_use"), "{refusal}");
     call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
     assert!(live(&mut editor, INSPECT, json!({"harness":"Cable A"}))["harness"]["wires"][0].get("net").is_none(), "one set_item is one undo step");
+}
+
+/// Both hosts list the import commands, import the look-alike WireViz file with zero warnings
+/// into equal harnesses, add the same from-to wires and accessory, and undo the import in one step.
+#[test]
+fn harness_import_wireviz_share_live_and_headless_behavior() {
+    let yaml = include_str!("../../engine/tests/fixtures/harness/ant-lookalike.yml");
+    let mut setup = Session::default();
+    setup.apply("project.new", &json!({})).unwrap();
+    let snapshot = setup.snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    for catalog in
+        [backend.call("engine.commands", json!({})).unwrap(), call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        for command in [IMPORT_WIREVIZ, IMPORT_FROMTO, ADD_ACCESSORY] {
+            assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == command), "{command} missing");
+        }
+    }
+    let steps = [
+        (IMPORT_WIREVIZ, json!({"name":"Lead","yaml":yaml})),
+        (IMPORT_FROMTO, json!({"harness":"Lead","text":"Wire,From,To,Gauge,Color\nW3,X1:1,T3,20,RD\n"})),
+        (ADD_ACCESSORY, json!({"harness":"Lead","plug":"T3","description":"Heat shrink","qty":1,"unit":"pcs"})),
+    ];
+    for (command, params) in steps {
+        let mut params = params;
+        params["expected_revision"] = json!(editor.session.revision());
+        let live_reply = live(&mut editor, command, params.clone());
+        let headless_reply = headless(&mut backend, command, params);
+        assert_eq!(live_reply["revision"], headless_reply["revision"], "{command}");
+        assert_eq!(live_reply["warnings"], headless_reply["warnings"], "{command}");
+    }
+    let inspected = live(&mut editor, INSPECT, json!({"harness":"Lead"}));
+    // Each host imported its own harness, so its ID is fresh too.
+    let without_id = |mut inspected: Value| {
+        inspected["harness"]["id"] = Value::Null;
+        match_items(inspected)
+    };
+    assert_eq!(without_id(inspected.clone()), without_id(headless(&mut backend, INSPECT, json!({"harness":"Lead"}))));
+    assert_eq!(inspected["harness"]["plugs"].as_array().unwrap().len(), 4);
+    assert_eq!(inspected["harness"]["wires"].as_array().unwrap().len(), 3);
+    let bad = json!({"command":IMPORT_WIREVIZ,"inspect":false,"params":{"name":"Bad","yaml":"connections:\n  - [X9: [1]]\n","expected_revision":editor.session.revision()}});
+    let refusal = call_editor(&mut editor, &json!({"method":"engine.execute","params":bad})).unwrap_err().to_string();
+    assert!(refusal.contains("harness.import_unknown_designator: line 2"), "{refusal}");
+    for _ in 0..3 {
+        call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
+    }
+    assert_eq!(live(&mut editor, LIST, json!({}))["harnesses"], json!([]), "one import is one undo step");
 }

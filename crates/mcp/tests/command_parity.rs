@@ -1099,7 +1099,18 @@ fn arc_cases(coverage: &mut Coverage) {
 const EXCLUSIONS: &[(&str, &[&str])] = &[
     (
         "harness edits do not show in project inspection; live and headless parity, one undo step and stale revisions are in the MCP crate's harness_tests",
-        &["harness.add_plug", "harness.add_wire", "harness.create", "harness.delete", "harness.delete_items", "harness.rename", "harness.set_item"],
+        &[
+            "harness.add_accessory",
+            "harness.add_plug",
+            "harness.add_wire",
+            "harness.create",
+            "harness.delete",
+            "harness.delete_items",
+            "harness.import_fromto",
+            "harness.import_wireviz",
+            "harness.rename",
+            "harness.set_item",
+        ],
     ),
     (
         "desktop defers these commands through the copper edit, design check or reference check workers; this harness does not compare those paths",

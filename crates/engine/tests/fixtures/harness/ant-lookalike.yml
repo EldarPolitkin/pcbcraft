@@ -1,0 +1,44 @@
+# A generic two-wire antenna lead: an 8-way receptacle to two ring terminals.
+# Sanitized look-alike for the harness import tests; every name and part number is made up.
+connectors:
+  X1:
+    type: Generic 8-way receptacle
+    manufacturer: Example Connectors
+    mpn: EXC-8R-001
+    pincount: 8
+    pinlabels: [NC, NC, NC, NC, NC, SIG-, SIG+, NC]
+    additional_components:
+      - type: Crimp contact
+        manufacturer: Example Connectors
+        mpn: EXC-CT-22
+        qty_multiplier: populated
+        unit: pcs
+      - type: Heat shrink, adhesive, 12 mm
+        qty: 1
+        unit: pcs
+  T1: &ring
+    style: simple
+    type: Ring terminal M4
+    manufacturer: Example Terminals
+    mpn: EXT-R4-20
+    additional_components:
+      - type: Heat shrink, adhesive, 12 mm
+        qty: 1
+        unit: pcs
+  T2: *ring
+cables:
+  W1: {gauge: 20 AWG, length: 1.2, colors: [BK], manufacturer: Example Wire, mpn: EXW-TXL-20}
+  W2:
+    category: bundle
+    manufacturer: Example Wire
+    mpn: EXW-TXL-20
+    gauge: 20 AWG
+    length: 6 m
+    wirecount: 1
+    colors: [GN]
+connections:
+  - [X1: [6], W1: [1], T1]
+  -
+    - X1: 7
+    - W2: 1
+    - T2: 1

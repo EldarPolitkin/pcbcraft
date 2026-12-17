@@ -1,6 +1,7 @@
 //! The Harness workspace: a project-scoped service pane for wire harnesses. Every action runs an
 //! engine `harness.*` command, so the GUI and MCP share one revision check and one undo history.
 mod canvas;
+pub(crate) mod dialogs;
 mod tables;
 
 use crate::{Dialog, PcbApp, ViewId, editor_windows};
@@ -161,8 +162,8 @@ impl PcbApp {
         area
     }
 
-    /// The Harness ribbon: Capture holds New harness; View holds the pane layout tools. Layout,
-    /// Analyze and Outputs have no tools yet.
+    /// The Harness ribbon: Capture holds New harness and the WireViz and from-to imports; View
+    /// holds the pane layout tools. Layout, Analyze and Outputs have no tools yet.
     fn harness_ribbon(&mut self, ui: &mut egui::Ui) {
         let entries = self.workspace_entries();
         let search = self.command_search_shortcut();
@@ -172,7 +173,21 @@ impl PcbApp {
         let can_edit = can_create && self.views.active.harness.as_ref().is_some_and(|state| state.harness.is_some());
         let Some(state) = self.views.active.harness.as_mut() else { return };
         let mut tab = state.tab;
-        let capture = [tool(ToolIcon::Shared("plus"), "New harness", "Create an empty harness in the project", can_create)];
+        let capture = [
+            tool(ToolIcon::Shared("plus"), "New harness", "Create an empty harness in the project", can_create),
+            tool(
+                ToolIcon::Shared("import"),
+                "Import WireViz",
+                "Create a harness from a WireViz YAML file",
+                can_create && self.harness_import.is_none(),
+            ),
+            tool(
+                ToolIcon::Shared("import"),
+                "Import from-to",
+                "Add the wires of a CSV or TSV from-to table to this harness",
+                can_edit && self.harness_import.is_none(),
+            ),
+        ];
         let place = [
             tool(ToolIcon::Symbol, "Plug", "Add a 4-cavity connector to the harness", can_edit),
             tool(ToolIcon::Pin, "Terminal", "Add a one-cavity terminal to the harness", can_edit),
@@ -214,8 +229,11 @@ impl PcbApp {
             Some(1) => state.tool = Tool::Wire,
             _ => {}
         }
-        if capture_action == Some(0) {
-            self.new_harness(id);
+        match capture_action {
+            Some(0) => self.new_harness(id),
+            Some(1) => self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::WireViz).err(),
+            Some(2) => self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::FromTo).err(),
+            _ => {}
         }
         match place_action {
             Some(0) => self.harness_command(id, ADD_PLUG, json!({"kind":"connector","cavities":NEW_PLUG_CAVITIES})),
@@ -279,6 +297,7 @@ impl PcbApp {
     /// Paint one Harness pane: the harness picker, then the wiring canvas beside the from-to
     /// table, or the empty-state introduction when the project has no harness.
     pub(crate) fn harness_pane(&mut self, ui: &mut egui::Ui, id: ViewId) {
+        self.poll_harness_import();
         ui.painter().rect_filled(ui.max_rect(), 0, pcbcraft_chrome::Tokens::get().backdrop);
         let mut rows: Vec<(Uuid, String)> =
             self.session.project().map(|project| project.harnesses().map(|harness| (harness.id, harness.name.clone())).collect()).unwrap_or_default();

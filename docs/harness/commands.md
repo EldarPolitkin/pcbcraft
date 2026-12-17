@@ -15,6 +15,9 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.add_wire` | yes | `harness`, `from`, `to`, `spec?`, `gauge?`, `color?`, `net?`, `designator?`, `spare?` | `wire` (`id`, `designator`) |
 | `harness.set_item` | yes | `harness`, `item`, `fields` | `revision` |
 | `harness.delete_items` | yes | `harness`, `items` | `revision` |
+| `harness.add_accessory` | yes | `harness`, `plug`, `description`, `manufacturer?`, `mpn?`, `qty`, `unit` | `revision` |
+| `harness.import_wireviz` | yes | `name`, `yaml` (the file text) | `harness` (UUID), `warnings` |
+| `harness.import_fromto` | yes | `harness`, `text`, `separator?` (`,` or a tab) | `revision` |
 
 ## References
 
@@ -53,6 +56,40 @@ Any other field is refused with `harness.unknown_field`.
 
 `harness.delete_items` refuses a plug that a remaining wire ends on (`harness.item_in_use`).
 List the wire in `items` too to delete both in one step.
+
+## Accessories
+
+`harness.add_accessory` adds an item bought with a plug. `qty` is a count, or `populated`,
+`cavities` or `empty` for one per populated cavity, per cavity or per empty cavity.
+
+## WireViz import
+
+`harness.import_wireviz` reads a WireViz YAML document into a new harness:
+
+| WireViz | Harness |
+|---|---|
+| `connectors.X1` with `type`, `manufacturer`, `mpn` | Plug `X1` and its part fields |
+| `pincount`, `pins`, `pinlabels` | Cavities and their labels |
+| `style: simple` | A terminal with one cavity `1` |
+| `additional_components` (`type`, `manufacturer`, `mpn`, `qty`, `qty_multiplier`, `unit`) | Plug accessories (`populated` and `pincount` multipliers map to per populated cavity and per cavity) |
+| `cables.W1` with `gauge` (`20 AWG`, `0.5 mm2`), `length` (`1.2` in m, `120 cm`, `1200 mm`), `colors`, `color_code` (DIN, IEC), `wirecount` | Wires `W1`, or `W1.1`, `W1.2`, ... for several |
+| A cable of several wires that is not `category: bundle` | Also a cable group `W1` that holds the part fields |
+| `connections` such as `[X1: [6], W1: [1], T1]` or `X1: 6` items, with ranges `1-4` | The wire ends |
+
+Anchors, aliases and `<<` merge keys resolve. Any other key, such as `metadata`, `image` or
+`notes`, is listed in `warnings` with its path and line (`connectors.T1.notes`, line 12); the
+import still runs. An error stops the import and names its line, for example
+`harness.import_unknown_designator: line 14: No connector or cable X9 in this file.` A pin
+reference may be the pin name or a unique pin label.
+
+## From-to import
+
+`harness.import_fromto` adds wires from a table with a header row. Columns are found by name,
+without regard to case: `From`, `To` and `Gauge` are required; `Wire`, `Color` and `Length_mm`
+are optional. A gauge is `20 AWG`, `20` (AWG) or `0.5 mm2`. A plug the harness lacks is added: a
+bare designator (`T1`) makes a one-cavity terminal, `X1:6` a connector with the cavities the table
+names. A repeated wire designator is refused with `harness.duplicate_designator` and its line.
+Excel files are not read: save the sheet as CSV or TSV.
 
 ## The harness-basics library
 

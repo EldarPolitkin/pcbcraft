@@ -174,3 +174,40 @@ fn table_row_selects_the_wire_on_the_canvas() {
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert_eq!(wires(&mut h).len(), 1);
 }
+
+/// The fixtures the engine import tests read, by file name.
+fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/tests/fixtures/harness").join(name)
+}
+
+#[test]
+fn import_button_runs_import_wireviz_with_file_text() {
+    let mut h = project();
+    enter(&mut h);
+    let tools = command(&mut h, "ui.handles", json!({"window":0,"prefix":"toolbar:Harness:Import"})).unwrap();
+    let enabled: Vec<_> = tools["handles"].as_array().unwrap().iter().map(|item| (item["name"].as_str().unwrap(), item["enabled"] == true)).collect();
+    assert_eq!(enabled, [("toolbar:Harness:Import WireViz", true), ("toolbar:Harness:Import from-to", false)], "{tools}");
+    // The chooser answers with the fixture, as a person picking it would.
+    let view = h.state().views.active.id();
+    let picked = crate::harness_workspace::dialogs::read_import_file(&fixture("ant-lookalike.yml"));
+    h.state_mut().harness_import =
+        Some(crate::harness_workspace::dialogs::ImportJob::ready(view, crate::harness_workspace::dialogs::Import::WireViz, picked));
+    h.run();
+    let listed = command(&mut h, LIST, json!({})).unwrap();
+    assert_eq!(listed["harnesses"][0]["name"], "ant-lookalike");
+    assert_eq!((listed["harnesses"][0]["plugs"].as_u64(), listed["harnesses"][0]["wires"].as_u64()), (Some(3), Some(2)));
+    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(shown.contains(&format!(r#""harness":"{}""#, listed["harnesses"][0]["id"].as_str().unwrap())), "{shown}");
+    // From-to into the shown harness: a new terminal and wire.
+    let csv = std::env::temp_dir().join(format!("harness-fromto-{}.csv", std::process::id()));
+    std::fs::write(&csv, "Wire,From,To,Gauge,Color\nW3,X1:1,T3,20,RD\n").unwrap();
+    let picked = crate::harness_workspace::dialogs::read_import_file(&csv);
+    std::fs::remove_file(&csv).unwrap();
+    h.state_mut().harness_import =
+        Some(crate::harness_workspace::dialogs::ImportJob::ready(view, crate::harness_workspace::dialogs::Import::FromTo, picked));
+    h.run();
+    assert_eq!(command(&mut h, LIST, json!({})).unwrap()["harnesses"][0]["wires"], 3);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(harness_count(&mut h), 0, "each import is one undo step");
+}

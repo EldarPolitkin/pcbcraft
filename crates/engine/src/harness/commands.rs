@@ -1,6 +1,9 @@
 //! The `harness.*` command descriptors. GUI and MCP run the same commands through the
 //! ordinary engine catalog; edits take `expected_revision` and are one undo step each.
-use super::model::{MAX_CAVITIES, MAX_DESIGNATOR, MAX_ITEMS};
+use super::{
+    import::MAX_TEXT_BYTES,
+    model::{MAX_CAVITIES, MAX_DESIGNATOR, MAX_ITEMS},
+};
 use crate::{Command, EXPECTED_REVISION, Param, ParamKind};
 use serde_json::{Value, json};
 
@@ -22,6 +25,12 @@ pub const ADD_WIRE: &str = "harness.add_wire";
 pub const SET_ITEM: &str = "harness.set_item";
 /// Delete plugs and wires.
 pub const DELETE_ITEMS: &str = "harness.delete_items";
+/// Add an accessory, such as a contact or a heat shrink, to a plug.
+pub const ADD_ACCESSORY: &str = "harness.add_accessory";
+/// Create a harness from a WireViz YAML document.
+pub const IMPORT_WIREVIZ: &str = "harness.import_wireviz";
+/// Add the wires of a from-to table to a harness.
+pub const IMPORT_FROMTO: &str = "harness.import_fromto";
 
 /// The longest harness reference a parameter accepts: a UUID or a name.
 const MAX_REFERENCE: usize = 200;
@@ -54,6 +63,12 @@ pub(crate) enum Parameter {
     Gauge,
     /// The fields `harness.set_item` changes.
     Fields,
+    /// A whole import file as text, up to 1 MiB.
+    Document,
+    /// The from-to table separator: `,` or a tab.
+    Separator,
+    /// An accessory quantity: a count, or `populated`, `cavities` or `empty` for one per such cavity.
+    Qty,
 }
 
 /// Whether `value` is a native part reference with a library, an ID and a revision.
@@ -91,6 +106,12 @@ impl Parameter {
                 {"type":"object","required":["mm2_milli"],"additionalProperties":false,"properties":{"mm2_milli":{"type":"integer","minimum":1,"maximum":1_000_000}}}
             ]}),
             Self::Fields => json!({"type":"object","minProperties":1,"maxProperties":16}),
+            Self::Document => json!({"type":"string","minLength":1,"maxLength":MAX_TEXT_BYTES}),
+            Self::Separator => json!({"type":"string","enum":[",","\t"]}),
+            Self::Qty => json!({"oneOf":[
+                {"type":"integer","minimum":1,"maximum":1_000_000},
+                {"type":"string","enum":["populated","cavities","empty"]}
+            ]}),
         }
     }
 
@@ -114,6 +135,9 @@ impl Parameter {
             Self::Part => part_reference(value),
             Self::Gauge => super::edit::gauge(value).is_some(),
             Self::Fields => value.as_object().is_some_and(|fields| (1..=16).contains(&fields.len())),
+            Self::Document => value.as_str().is_some_and(|text| !text.is_empty() && text.len() <= MAX_TEXT_BYTES),
+            Self::Separator => matches!(value.as_str(), Some("," | "\t")),
+            Self::Qty => super::edit::qty(value).is_some(),
         };
         if fits {
             return Ok(());
@@ -130,6 +154,9 @@ impl Parameter {
             Self::Part => "must be a native part reference {library, id, revision}",
             Self::Gauge => "must be an AWG number 0-50, {\"awg\":N} or {\"mm2_milli\":N}",
             Self::Fields => "must be an object with 1-16 fields",
+            Self::Document => "must be the file text, 1 byte to 1 MiB",
+            Self::Separator => "must be , or a tab",
+            Self::Qty => "must be a count 1-1000000, or populated, cavities or empty",
         })
     }
 }
@@ -153,7 +180,7 @@ pub(crate) fn is_read(id: &str) -> bool {
 }
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 9] = [
+pub(crate) const COMMANDS: [Command; 12] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -229,5 +256,41 @@ pub(crate) const COMMANDS: [Command; 9] = [
         title: "Delete Harness Items",
         summary: "Delete plugs and wires in one undo step. A plug with a wire on it is refused with harness.item_in_use unless the wire is deleted too.",
         params: &[EXPECTED_REVISION, HARNESS, param("items", true, "Plug or wire UUIDs or designators", Parameter::Items)],
+    },
+    Command {
+        id: ADD_ACCESSORY,
+        title: "Add Harness Accessory",
+        summary: "Add an item bought with a plug, such as a crimp contact, a seal or a heat shrink, in one undo step. The quantity is a count, or one per populated cavity, per cavity or per empty cavity.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("plug", true, "Plug UUID or designator", Parameter::Item),
+            param("description", true, "Description, up to 200 characters", Parameter::Text),
+            MANUFACTURER,
+            MPN,
+            param("qty", true, "Count, or populated, cavities or empty for one per such cavity", Parameter::Qty),
+            param("unit", true, "Unit, such as pcs or m", Parameter::Text),
+        ],
+    },
+    Command {
+        id: IMPORT_WIREVIZ,
+        title: "Import WireViz Harness",
+        summary: "Create a harness from a WireViz YAML document, in one undo step: connectors become plugs (style simple makes a terminal) with their additional components, cables become wires (a multicore cable that is not a bundle also becomes a cable group), and connections set the wire ends. Anchors, aliases and << merges resolve. Keys the harness does not keep, such as image or notes, are listed in `warnings` with their path and line; errors start with their reason and line, such as harness.import_unknown_designator: line 14. Returns the new harness ID in `harness`.",
+        params: &[
+            EXPECTED_REVISION,
+            Param { name: "name", required: true, summary: "Name of the new harness", kind: ParamKind::Text },
+            param("yaml", true, "The WireViz YAML text", Parameter::Document),
+        ],
+    },
+    Command {
+        id: IMPORT_FROMTO,
+        title: "Import Harness From-To Table",
+        summary: "Add the wires of a from-to table (CSV or TSV with a header row) to a harness, in one undo step. Columns by header: From and To (X1:6, or T1 for a one-cavity plug) and Gauge (20 AWG, 20 or 0.5 mm2) are required; Wire, Color and Length_mm are optional. Plugs the harness lacks are added. Errors start with their reason and line, such as harness.duplicate_designator: line 3.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("text", true, "The table text", Parameter::Document),
+            param("separator", false, "Column separator: , (default) or a tab", Parameter::Separator),
+        ],
     },
 ];

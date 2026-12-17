@@ -28,6 +28,8 @@ roxmltree = "=0.20.0"
 rust_xlsxwriter = { version = "=0.105.0", default-features = false }
 uuid = { version = "=1.29.0", features = ["serde"] }
 web-time = "=1.1.0"
+# Reads WireViz harness YAML for harness.import_wireviz (MIT OR Apache-2.0, pure Rust, wasm-safe).
+saphyr = { version = "=0.4.1", default-features = false }
 # Encodes QR code drawings; no dependencies.
 qrcodegen = "=1.8.0"
 # Immutable packed index selected by the #244 bounds comparison.

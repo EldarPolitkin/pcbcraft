@@ -564,6 +564,8 @@ pub struct PcbApp {
     bom_table: assembly_export::Table,
     /// A BOM file being chosen for the table's comparison.
     bom_file: Option<assembly_export::FileJob>,
+    /// A harness file being chosen for import.
+    harness_import: Option<harness_workspace::dialogs::ImportJob>,
     #[cfg(not(target_arch = "wasm32"))]
     updater: desktop_update::Updater,
     /// Whether the Home page replaces the ribbon and canvas. The project stays open behind it.

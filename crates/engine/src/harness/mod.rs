@@ -3,6 +3,7 @@
 //! the shared session, so the GUI and MCP share one revision check and one undo history.
 pub mod commands;
 pub(crate) mod edit;
+pub mod import;
 pub mod library;
 pub mod model;
 #[cfg(test)]

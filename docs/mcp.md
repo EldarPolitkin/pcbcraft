@@ -733,6 +733,12 @@ UUID or a designator (`X1`, `W1`); a wire end is `X1:6`. `add_plug` and
 `add_wire` return the new item's `id` and `designator`. See
 [harness commands](harness/commands.md).
 
+`harness.import_wireviz` creates a harness from WireViz YAML text and returns
+its UUID in `harness` and the keys it did not keep in `warnings`.
+`harness.import_fromto` adds the wires of a CSV or TSV from-to table to a
+harness. `harness.add_accessory` adds a contact, seal or other item to a plug.
+Each is one undo step; an import error starts with its reason and line.
+
 ## Desktop diagnostic logs
 
 Open **Report a bug → Local diagnostics** and set **Log file** to **INFO**

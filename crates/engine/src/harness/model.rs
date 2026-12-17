@@ -413,7 +413,7 @@ impl Harness {
 }
 
 /// Order designators so `X2` comes before `X10`: by letters, then by the trailing number.
-fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     let split = |text: &str| {
         let digits = text.len() - text.bytes().rev().take_while(u8::is_ascii_digit).count();
         (text[..digits].to_lowercase(), text[digits..].parse::<u64>().unwrap_or(0))
