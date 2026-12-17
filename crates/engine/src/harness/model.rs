@@ -357,12 +357,15 @@ pub struct HarnessVariant {
     pub replace: BTreeMap<Uuid, ItemPart>,
 }
 
-/// A frozen revision.
+/// A frozen revision: its letter, the SHA-256 of the harness document without its releases,
+/// the release date `YYYY-MM-DD` and a note.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Release {
     pub revision: String,
     pub digest: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub date: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
 }
@@ -479,7 +482,7 @@ impl Harness {
         }
     }
 
-    /// Sort plugs, wires, groups, splices, clips, labels and nodes by designator then UUID, and segments by their
+    /// Sort plugs, wires, groups, splices, clips, labels, nodes and variants by designator or name then UUID, and segments by their
     /// node order, so the stored document is stable.
     pub(crate) fn sort(&mut self) {
         self.plugs.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
@@ -489,6 +492,7 @@ impl Harness {
         self.clips.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.labels.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.nodes.sort_by(|a, b| natural(&a.name, &b.name).then(a.id.cmp(&b.id)));
+        self.variants.sort_by(|a, b| natural(&a.name, &b.name).then(a.id.cmp(&b.id)));
         let order: BTreeMap<Uuid, usize> = self.nodes.iter().enumerate().map(|(index, node)| (node.id, index)).collect();
         let key = |segment: &Segment| (order.get(&segment.from).copied(), order.get(&segment.to).copied(), segment.id);
         self.segments.sort_by_key(key);

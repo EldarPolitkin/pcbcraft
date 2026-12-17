@@ -736,6 +736,84 @@
         "type": "object"
       }
     },
+    "harness.add_variant": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "omit": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 4096,
+            "type": "array"
+          },
+          "replace": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "properties": {
+                "description": {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "manufacturer": {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "mpn": {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "part": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "library": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "library",
+                    "id",
+                    "revision"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "maxProperties": 4096,
+            "type": "object"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
     "harness.add_wire": {
       "params": {
         "additionalProperties": false,
@@ -1216,6 +1294,36 @@
         "type": "object"
       }
     },
+    "harness.follow_signal": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "endpoint": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "net": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "wire": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
     "harness.group": {
       "params": {
         "additionalProperties": false,
@@ -1386,6 +1494,13 @@
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
+          },
+          "variant": {
+            "maxLength": 200,
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1472,6 +1587,35 @@
           "expected_revision",
           "harness",
           "footprint"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.release": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness"
         ],
         "type": "object"
       }
@@ -1660,6 +1804,92 @@
         "type": "object"
       }
     },
+    "harness.set_variant": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "delete": {
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "omit": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 4096,
+            "type": "array"
+          },
+          "replace": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "properties": {
+                "description": {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "manufacturer": {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "mpn": {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "part": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "library": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "library",
+                    "id",
+                    "revision"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "maxProperties": 4096,
+            "type": "object"
+          },
+          "variant": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "variant"
+        ],
+        "type": "object"
+      }
+    },
     "harness.sync_boards": {
       "params": {
         "additionalProperties": false,
@@ -1676,36 +1906,6 @@
         },
         "required": [
           "expected_revision",
-          "harness"
-        ],
-        "type": "object"
-      }
-    },
-    "harness.follow_signal": {
-      "params": {
-        "additionalProperties": false,
-        "properties": {
-          "endpoint": {
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
-          },
-          "harness": {
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
-          },
-          "net": {
-            "maxLength": 200,
-            "type": "string"
-          },
-          "wire": {
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "required": [
           "harness"
         ],
         "type": "object"

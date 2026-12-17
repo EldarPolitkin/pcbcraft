@@ -5,9 +5,9 @@ use crate::{live::call_editor, net_registry_tests::OpenEditor};
 use pcbcraft_engine::{
     Session,
     harness::commands::{
-        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT, GROUP,
-        IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SYNC_BOARDS,
-        TRACE,
+        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT,
+        GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
+        SET_VARIANT, SYNC_BOARDS, TRACE,
     },
 };
 use serde_json::{Value, json};
@@ -565,4 +565,83 @@ fn harness_trace_and_sync_share_live_and_headless_behavior() {
     call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
     assert_eq!(editor.session.revision(), revision + 2, "undo is one more revision");
     assert_eq!(live(&mut editor, REVIEW_BOARDS, json!({"harness":"Cable A"}))["changes"][0]["detail"], "OLD->B", "one undo restores the label");
+}
+
+/// Both hosts list the variant and release commands, add and rename the same variant, give equal
+/// variant BOMs, refuse the same unknown item, release revision A with the same output set, and
+/// undo each edit in one step.
+#[test]
+fn harness_variants_and_release_share_live_and_headless_behavior() {
+    let yaml = include_str!("../../engine/tests/fixtures/harness/ant-lookalike.yml");
+    let mut setup = Session::default();
+    setup.apply("project.new", &json!({})).unwrap();
+    setup.apply(IMPORT_WIREVIZ, &json!({"name":"Lead","yaml":yaml,"expected_revision":setup.revision()})).unwrap();
+    let snapshot = setup.snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    for catalog in
+        [backend.call("engine.commands", json!({})).unwrap(), call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        for id in [ADD_VARIANT, SET_VARIANT, RELEASE] {
+            assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == id), "{id} missing");
+        }
+    }
+    let steps = [
+        (ADD_VARIANT, json!({"name":"Short","omit":["W2"]})),
+        (SET_VARIANT, json!({"variant":"Short","name":"Short lead"})),
+        (RELEASE, json!({"note":"first","date":"2026-12-17"})),
+    ];
+    for (command, params) in steps {
+        let mut params = params;
+        params["harness"] = json!("Lead");
+        params["expected_revision"] = json!(editor.session.revision());
+        let before = editor.session.revision();
+        let live_reply = live(&mut editor, command, params.clone());
+        let headless_reply = headless(&mut backend, command, params);
+        assert_eq!(live_reply["revision"], headless_reply["revision"], "{command}");
+        assert_eq!(editor.session.revision(), before + 1, "{command} is one revision");
+        if command == RELEASE {
+            // Each side mints its own variant id, so the digests differ; the rest matches.
+            let without_digest = |reply: &Value| {
+                let mut release = reply["release"].clone();
+                release.as_object_mut().unwrap().remove("digest").map(|digest| digest.as_str().unwrap().len()).zip(Some(release))
+            };
+            assert_eq!(without_digest(&live_reply), without_digest(&headless_reply));
+            assert_eq!(live_reply["files"], headless_reply["files"]);
+            let names: Vec<_> = live_reply["files"].as_array().unwrap().iter().map(|file| file["name"].as_str().unwrap()).collect();
+            assert_eq!(
+                names,
+                [
+                    "Lead-rev-A-bom.tsv",
+                    "Lead-rev-A-loading-tables.pdf",
+                    "Lead-rev-A-formboard.pdf",
+                    "Lead-rev-A-test-netlist.csv",
+                    "Lead-rev-A-cut-list.csv",
+                    "Lead-rev-A-labels.pdf"
+                ]
+            );
+        }
+    }
+    let variant = json!({"harness":"Lead","variant":"Short lead"});
+    let bom = live(&mut editor, BOM, variant.clone());
+    assert_eq!(bom["rows"], headless(&mut backend, BOM, variant)["rows"]);
+    assert!(!bom["rows"].to_string().contains("GN"), "{bom}");
+    let inspected = live(&mut editor, INSPECT, json!({"harness":"Lead"}));
+    assert_eq!(inspected["harness"]["revision"], "B", "{inspected}");
+    assert_eq!(inspected["harness"]["releases"][0]["date"], "2026-12-17", "{inspected}");
+    let unknown = json!({"command":ADD_VARIANT,"inspect":false,"params":{"harness":"Lead","name":"Bad","omit":["W99"],"expected_revision":editor.session.revision()}});
+    let refusal = call_editor(&mut editor, &json!({"method":"engine.execute","params":unknown})).unwrap_err().to_string();
+    let other = backend.call("engine.execute", unknown).unwrap_err().to_string();
+    assert!(refusal.contains("harness.unknown_item") && other.contains("harness.unknown_item"), "{refusal} / {other}");
+    let undo =
+        |editor: &mut OpenEditor| call_editor(editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
+    undo(&mut editor);
+    let undone = live(&mut editor, INSPECT, json!({"harness":"Lead"}));
+    assert!(undone["harness"].get("releases").is_none() && undone["harness"]["revision"] == "A", "one release is one undo step: {undone}");
+    undo(&mut editor);
+    assert_eq!(live(&mut editor, INSPECT, json!({"harness":"Lead"}))["harness"]["variants"][0]["name"], "Short", "one rename is one undo step");
+    undo(&mut editor);
+    assert!(live(&mut editor, INSPECT, json!({"harness":"Lead"}))["harness"].get("variants").is_none(), "one variant is one undo step");
 }

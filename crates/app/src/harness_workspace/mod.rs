@@ -11,8 +11,8 @@ mod tables;
 use crate::{Dialog, PcbApp, ViewId, editor_windows};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
-    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, CHECK, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, PLUG_FROM_BOARD, ROUTE_WIRE,
-    SET_CAVITY, SET_ITEM, TRACE,
+    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CHECK, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, PLUG_FROM_BOARD,
+    ROUTE_WIRE, SET_CAVITY, SET_ITEM, TRACE,
 };
 use pcbcraft_engine::harness::{Harness, model::End};
 use serde_json::json;
@@ -112,6 +112,8 @@ pub(super) struct State {
     focus: Vec<Uuid>,
     /// The hops of the last `harness.follow_signal` of the Trace tool, highlighted on the canvas.
     trace: Vec<serde_json::Value>,
+    /// The variant the pane shows, checks and exports; `None` is the full harness.
+    variant: Option<String>,
 }
 
 impl State {
@@ -133,7 +135,7 @@ impl State {
             Tool::Trace => "trace",
         };
         let trace: Vec<_> = self.trace.iter().map(|hop| hop["designator"].clone()).collect();
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant})
     }
 
     /// Every selected item: the selection, then the marked wires.
@@ -332,13 +334,16 @@ impl PcbApp {
         check[1].active = state.tool == Tool::Trace;
         let mut fit = [tool(ToolIcon::Shared("table"), "Fit", "Show the bundle diameter of each segment and the fill of each covering", can_edit)];
         fit[0].active = state.fit;
+        let release =
+            [tool(ToolIcon::Shared("table"), "Release revision", "Check the harness and release its revision with the full output set", can_edit)];
+        let variant = [tool(ToolIcon::Shared("plus"), "New variant", "Add a variant of the harness that omits the selected items", can_edit)];
         let layout = [
             tool(ToolIcon::SplitView, "Split", "Split Harness workspace", true),
             tool(ToolIcon::EditorWindow, if docked { "Detach" } else { "Dock" }, "Detach or dock Harness pane", !crate::IN_BROWSER),
             tool(ToolIcon::EditorWindow, "New window", "Open Harness in a new window", !crate::IN_BROWSER),
         ];
         let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
-        let mut drawings_action = None;
+        let (mut drawings_action, mut release_action, mut variant_action) = (None, None, None);
         let (mut modify_action, mut topology_action, mut dress_action, mut fit_action, mut check_action) = (None, None, None, None, None);
         let response = workspace::ribbon(
             ui,
@@ -365,8 +370,10 @@ impl PcbApp {
                 if shown == OUTPUTS_TAB {
                     drawings_action = workspace::ribbon_group(ui, "Drawings", drawings);
                     data_action = workspace::ribbon_group(ui, "Data", data).map(|index| index + outputs::DRAWINGS);
+                    release_action = workspace::ribbon_group(ui, "Release", &release);
                 }
                 if shown == VIEW_TAB {
+                    variant_action = workspace::ribbon_group(ui, "Variant", &variant);
                     layout_action = workspace::ribbon_group(ui, "Layout", &layout);
                 }
             },
@@ -438,6 +445,12 @@ impl PcbApp {
             Some(2) => self.dialog = Dialog::HarnessBoardChanges(Box::new(dialogs::BoardChanges::new(id))),
             _ => {}
         }
+        if release_action == Some(0) {
+            self.dialog = Dialog::HarnessRelease(Box::new(dialogs::Release::new(id)));
+        }
+        if variant_action == Some(0) {
+            self.new_harness_variant(id);
+        }
         if let Some(action) = layout_action {
             match action {
                 0 => self.split_editors(ui.ctx(), !self.views.is_split()),
@@ -464,11 +477,29 @@ impl PcbApp {
         }
     }
 
+    /// Run `harness.add_variant` on pane `id`'s harness: the next free `Variant N`, omitting the
+    /// selected items, as one undo step; the pane then shows it. A refusal shows in the status bar.
+    fn new_harness_variant(&mut self, id: ViewId) {
+        let Some(state) = self.views.view(id).and_then(|view| view.harness.as_ref()) else { return };
+        let Some(harness) = state.harness.and_then(|harness| self.session.project()?.harness(harness)) else { return };
+        let taken: std::collections::BTreeSet<String> = harness.variants.iter().map(|variant| variant.name.to_lowercase()).collect();
+        let name = (1..).map(|n| format!("Variant {n}")).find(|name| !taken.contains(&name.to_lowercase())).unwrap_or_default();
+        let omit = state.chosen();
+        self.harness_command(id, ADD_VARIANT, json!({"name": name, "omit": omit}));
+        if self.message.is_none()
+            && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
+        {
+            (state.variant, state.selection, state.check) = (Some(name), None, None);
+            state.marked.clear();
+        }
+    }
+
     /// Run `harness.check` on pane `id`'s harness and keep the report for the check pane. It only
     /// reads; a refusal shows in the status bar.
     fn run_harness_check(&mut self, id: ViewId) {
-        let Some(harness) = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness) else { return };
-        match self.session.execute(CHECK, &json!({"harness": harness})) {
+        let Some(state) = self.views.view(id).and_then(|view| view.harness.as_ref()) else { return };
+        let Some(harness) = state.harness else { return };
+        match self.session.execute(CHECK, &json!({"harness": harness, "variant": state.variant})) {
             Ok(report) => {
                 if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
                     (state.check, state.finding, state.focus) = (Some(report), None, Vec::new());
@@ -503,7 +534,7 @@ impl PcbApp {
     fn export_harness_output(&mut self, ctx: &egui::Context, id: ViewId) {
         let Some(state) = self.views.view(id).and_then(|view| view.harness.as_ref()) else { return };
         let (Some(harness), Some(kind)) = (state.harness, state.output) else { return };
-        let params = json!({"harness": harness, "kind": kind, "format": state.format()});
+        let params = json!({"harness": harness, "kind": kind, "format": state.format(), "variant": state.variant});
         let saved = self.session.execute(EXPORT, &params).map_err(|error| error.to_string()).and_then(|reply| {
             let file = &reply["file"];
             let name = file["name"].as_str().unwrap_or("harness-bom").to_owned();
@@ -657,6 +688,17 @@ impl PcbApp {
             state.marked.clear();
             state.pending = None;
         }
+        let variants: Vec<String> = state
+            .harness
+            .and_then(|harness| {
+                self.session.project()?.harness(harness).map(|found| found.variants.iter().map(|variant| variant.name.clone()).collect())
+            })
+            .unwrap_or_default();
+        // A deleted or renamed variant falls back to the full harness.
+        if state.variant.as_ref().is_some_and(|variant| !variants.contains(variant)) {
+            state.variant = None;
+        }
+        let variant = state.variant.clone();
         let (selected, pending, mut draft) = (state.harness, state.pending.clone(), state.draft.take());
         let chosen = state.chosen();
         let (output, format, board_pick) = (state.output, state.format(), state.board_pick);
@@ -679,11 +721,18 @@ impl PcbApp {
         let mut segment_mm = state.segment_mm.clone();
         let mut label_text = state.label_text.clone();
         let shown = selected.and_then(|harness| self.session.project()?.inspected_harness(harness));
+        let shown = match &variant {
+            Some(name) => shown.and_then(|harness| harness.for_variant(name)),
+            None => shown,
+        };
+        let mut picked_variant = None;
         let connectors = if board_pick { self.session.project().map(board_pick::connectors).unwrap_or_default() } else { Vec::new() };
         let mut picked = None;
         // shortcut: the read-only preview export runs on every painted frame; cache it by revision if large harnesses make it slow.
-        let preview =
-            output.zip(selected).filter(|_| shown.is_some()).map(|(kind, harness)| (kind, outputs::preview(&mut self.session, harness, kind)));
+        let preview = output
+            .zip(selected)
+            .filter(|_| shown.is_some())
+            .map(|(kind, harness)| (kind, outputs::preview(&mut self.session, harness, kind, variant.as_deref())));
         let mut output_request = None;
         let mut clicked = None;
         let mut action = pcbcraft_chrome::empty_state::Action::None;
@@ -708,6 +757,7 @@ impl PcbApp {
                         clicked = Some(*harness);
                     }
                 }
+                picked_variant = variant_choice(ui, &variants, variant.as_deref());
             });
             let Some(harness) = &shown else { return };
             if board_pick && preview.is_none() {
@@ -784,6 +834,13 @@ impl PcbApp {
             state.trace.clear();
             state.focus.clear();
         }
+        if let Some(choice) = picked_variant
+            && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
+        {
+            (state.variant, state.selection, state.pending, state.check, state.finding) = (choice, None, None, None, None);
+            state.marked.clear();
+            state.focus.clear();
+        }
         if let Some(item) = item_action.or(finding_clicked.map(Action::Finding)) {
             self.harness_action(id, item);
         }
@@ -803,6 +860,33 @@ impl PcbApp {
             None => {}
         }
     }
+}
+
+/// The variant dropdown of the pane header: Full harness, then each variant. Returns the choice
+/// when it changes (`Some(None)` for the full harness). Hidden while the harness has no variant.
+fn variant_choice(ui: &mut egui::Ui, variants: &[String], shown: Option<&str>) -> Option<Option<String>> {
+    if variants.is_empty() {
+        return None;
+    }
+    let mut choice = None;
+    ui.separator();
+    let label = ui.label(pcbcraft_chrome::shell::dim("Variant"));
+    let combo = egui::ComboBox::from_id_salt("harness_variant").selected_text(shown.unwrap_or("Full harness")).show_ui(ui, |ui| {
+        if ui.selectable_label(shown.is_none(), "Full harness").clicked() && shown.is_some() {
+            choice = Some(None);
+        }
+        for name in variants {
+            let option = ui.selectable_label(shown == Some(name.as_str()), name);
+            pcbcraft_chrome::automation::publish(ui, &option, format!("harness.variant.{name}"));
+            if option.clicked() && shown != Some(name.as_str()) {
+                choice = Some(Some(name.clone()));
+            }
+        }
+    });
+    combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Variant"));
+    let _ = combo.response.clone().labelled_by(label.id);
+    pcbcraft_chrome::automation::publish(ui, &combo.response, "harness.variant");
+    choice
 }
 
 /// The part of `harness` a check finding's `focus` items zoom to, and whether it is the layout

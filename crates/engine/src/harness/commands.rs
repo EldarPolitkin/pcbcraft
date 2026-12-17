@@ -64,6 +64,12 @@ pub const TRACE: &str = "harness.follow_signal";
 pub const REVIEW_BOARDS: &str = "harness.review_boards";
 /// Bring the mated plugs up to date with their board headers.
 pub const SYNC_BOARDS: &str = "harness.sync_boards";
+/// Add a variant: a build of the harness that omits items or swaps their parts.
+pub const ADD_VARIANT: &str = "harness.add_variant";
+/// Rename, change or delete a variant.
+pub const SET_VARIANT: &str = "harness.set_variant";
+/// Release the current revision: freeze it with its digest and move to the next letter.
+pub const RELEASE: &str = "harness.release";
 
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 6] = ["bom", "loading_tables", "formboard", "test_netlist", "cut_list", "labels"];
@@ -136,6 +142,12 @@ pub(crate) enum Parameter {
     Clip,
     /// A label of `harness.dress`.
     Label,
+    /// The items a variant omits: plug, wire, group, splice, clip, label or covering references, possibly none.
+    Omit,
+    /// The parts a variant swaps: item reference to `{part?, description?, manufacturer?, mpn?}`.
+    Replace,
+    /// A calendar date `YYYY-MM-DD`.
+    Date,
 }
 
 /// The fields of a `harness.dress` covering, clip and label object, and the ones each needs.
@@ -253,6 +265,13 @@ impl Parameter {
             Self::Covering => dress_schema(&COVERING_FIELDS, &["start_um", "end_um"], &part),
             Self::Clip => dress_schema(&CLIP_FIELDS, &["at_um"], &part),
             Self::Label => dress_schema(&LABEL_FIELDS, &["text"], &part),
+            Self::Omit => json!({"type":"array","maxItems":MAX_ITEMS,"items":reference}),
+            Self::Replace => {
+                let text = json!({"type":"string","maxLength":MAX_TEXT});
+                let contact = json!({"type":"object","additionalProperties":false,"properties":{"part":part,"description":text,"manufacturer":text,"mpn":text}});
+                json!({"type":"object","maxProperties":MAX_ITEMS,"additionalProperties":contact})
+            }
+            Self::Date => json!({"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}),
         }
     }
 
@@ -296,6 +315,11 @@ impl Parameter {
             Self::Covering => dress_object(value, &COVERING_FIELDS, &["start_um", "end_um"]),
             Self::Clip => dress_object(value, &CLIP_FIELDS, &["at_um"]),
             Self::Label => dress_object(value, &LABEL_FIELDS, &["text"]),
+            Self::Omit => value.as_array().is_some_and(|items| items.len() <= MAX_ITEMS && items.iter().all(reference)),
+            Self::Replace => {
+                value.as_object().is_some_and(|map| map.len() <= MAX_ITEMS && map.iter().all(|(item, part)| reference(&json!(item)) && contact(part)))
+            }
+            Self::Date => value.as_str().is_some_and(super::release::valid_date),
         };
         if fits {
             return Ok(());
@@ -336,6 +360,9 @@ impl Parameter {
             Self::Label => {
                 "must be {text} with on (a wire or plug) or at_um (on the segment), and optional part, description, manufacturer, mpn and designator"
             }
+            Self::Omit => "must list up to 4096 plug, wire, group, splice, clip, label or covering UUIDs or designators",
+            Self::Replace => "must map item UUIDs or designators to {part?, description?, manufacturer?, mpn?}",
+            Self::Date => "must be a date YYYY-MM-DD",
         })
     }
 }
@@ -362,12 +389,17 @@ pub(crate) fn is_read(id: &str) -> bool {
 const VARIANT: Param = param(
     "variant",
     false,
-    "Harness variant name; absent or null is the full harness (variants come later and change nothing yet)",
+    "Harness variant name; absent or null is the full harness. An unknown name is refused with harness.unknown_variant",
     Parameter::Variant,
 );
 
+const OMIT: Param =
+    param("omit", false, "Items the variant omits: plug, wire, group, splice, clip, label or covering UUIDs or designators", Parameter::Omit);
+const REPLACE: Param =
+    param("replace", false, "Parts the variant swaps: item UUID or designator to {part?, description?, manufacturer?, mpn?}", Parameter::Replace);
+
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 27] = [
+pub(crate) const COMMANDS: [Command; 30] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -396,7 +428,7 @@ pub(crate) const COMMANDS: [Command; 27] = [
         id: INSPECT,
         title: "Inspect Harness",
         summary: "Read one harness in full, as stored, except that each board mate reports the footprint's current reference and a wire with no net of its own reports the net of the mated pad it ends on. `lengths` lists each wire with a length: nominal_um, plus_um, minus_um, source (typed or path) and cut_um (nominal + slack at both ends + pair take-up). Edits nothing.",
-        params: &[HARNESS],
+        params: &[HARNESS, VARIANT],
     },
     Command {
         id: ADD_PLUG,
@@ -682,5 +714,36 @@ pub(crate) const COMMANDS: [Command; 27] = [
         title: "Sync Harness With Boards",
         summary: "Apply the harness.review_boards changes in one undo step: a renamed net relabels its cavity, an added pad gets a cavity named by its pad number (labelled by its net, mapped in the pin map; skipped when that name is taken), and a removed pad's empty cavity leaves the plug and the pin map. A wired cavity is never deleted: it stays as pad_removed_wired and harness.check keeps flagging its pin_map. A sync with nothing to change publishes nothing.",
         params: &[EXPECTED_REVISION, HARNESS],
+    },
+    Command {
+        id: ADD_VARIANT,
+        title: "Add Harness Variant",
+        summary: "Add a variant of the harness in one undo step: a build that omits items and swaps parts. Reads with `variant` (harness.inspect, harness.bom, harness.export, harness.check) see the variant: omitted items leave, a wire end on an omitted plug or splice is open, groups lose omitted members, and a replaced item takes the variant's part. Names are 1-200 characters, unique in the harness without regard to case (else harness.duplicate_variant). An unknown item is refused with harness.unknown_item.",
+        params: &[EXPECTED_REVISION, HARNESS, param("name", true, "Variant name", Parameter::Text), OMIT, REPLACE],
+    },
+    Command {
+        id: SET_VARIANT,
+        title: "Change Harness Variant",
+        summary: "Rename a variant, replace its omit list or its replace map, or delete it, in one undo step. A given omit or replace replaces the variant's whole set. An unknown variant is refused with harness.unknown_variant.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("variant", true, "Variant UUID or name", Parameter::Item),
+            param("name", false, "New variant name", Parameter::Text),
+            OMIT,
+            REPLACE,
+            Param { name: "delete", required: false, summary: "Delete the variant", kind: ParamKind::Flag },
+        ],
+    },
+    Command {
+        id: RELEASE,
+        title: "Release Harness Revision",
+        summary: "Release the harness's current revision in one undo step: append {revision, digest, date, note} to its releases and move it to the next revision letter (A..Z, then AA). The digest is the SHA-256 of the stored harness document without its releases. Refused with harness.release_blocked, naming the error codes, while harness.check reports an error on the full harness or on any variant. Returns `release` and `files`: the full output set of the released revision (bom tsv, loading_tables pdf, formboard pdf, test_netlist csv, cut_list csv, labels pdf), named <harness>-rev-<revision>-<kind>.<format>, the formboard title block reading Rev <revision> - released <date>; the caller writes them.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("note", false, "Release note, up to 200 characters", Parameter::Text),
+            param("date", false, "Release date YYYY-MM-DD; default today (UTC)", Parameter::Date),
+        ],
     },
 ];

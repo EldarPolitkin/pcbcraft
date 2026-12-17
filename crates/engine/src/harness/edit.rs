@@ -1,9 +1,9 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
     commands::{
-        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT, GROUP,
-        IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, PLUG_FROM_BOARD, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SYNC_BOARDS,
-        TRACE,
+        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT,
+        GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY,
+        SET_ITEM, SET_VARIANT, SYNC_BOARDS, TRACE,
     },
     model::{
         Accessory, Cavity, Clip, Covering, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource, MAX_CAVITIES,
@@ -493,15 +493,8 @@ fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Ha
 /// groups lose deleted members and go when they have none left.
 fn delete_items(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
     let mut items = BTreeSet::new();
-    let coverings: BTreeSet<Uuid> = harness.segments.iter().flat_map(|segment| segment.coverings.iter().map(|covering| covering.id)).collect();
     for reference in params["items"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        let id = Uuid::parse_str(reference).ok();
-        let found =
-            harness.designated().find(|(item, designator)| id == Some(*item) || designator.eq_ignore_ascii_case(reference)).map(|(item, _)| item);
-        let found = found.or(id.filter(|id| coverings.contains(id))).ok_or_else(|| {
-            refuse("harness.unknown_item", format!("No plug, wire, group, splice, clip, label or covering {reference} in this harness."))
-        })?;
-        items.insert(found);
+        items.insert(item_id(harness, reference)?);
     }
     let ends_on = |end: &End| match end {
         End::Cavity { plug, .. } => items.contains(plug),
@@ -523,13 +516,24 @@ fn delete_items(harness: &Harness, params: &Value) -> Result<Harness, CommandErr
         segment.coverings.retain(|covering| !items.contains(&covering.id));
     }
     prune(&mut next);
+    super::variant::prune_variants(&mut next);
     Ok(next)
+}
+
+/// The plug, wire, group, splice, clip, label or covering a reference names: its UUID or its
+/// designator without regard to case. Else refused with `harness.unknown_item`.
+pub(super) fn item_id(harness: &Harness, reference: &str) -> Result<Uuid, CommandError> {
+    let id = Uuid::parse_str(reference).ok();
+    let found = harness.designated().find(|(item, designator)| id == Some(*item) || designator.eq_ignore_ascii_case(reference)).map(|(item, _)| item);
+    found
+        .or(id.filter(|id| harness.variant_items().contains(id)))
+        .ok_or_else(|| refuse("harness.unknown_item", format!("No plug, wire, group, splice, clip, label or covering {reference} in this harness.")))
 }
 
 /// Drop references to deleted items: group members, a wire's cable, a shield's drain and
 /// termination. A group left with no members goes too, and so on up, so a shield over a deleted
 /// cable goes with it.
-fn prune(harness: &mut Harness) {
+pub(super) fn prune(harness: &mut Harness) {
     loop {
         let wires: BTreeSet<Uuid> = harness.wires.iter().map(|wire| wire.id).collect();
         let groups: BTreeSet<Uuid> = harness.groups.iter().map(|group| group.id).collect();
@@ -695,7 +699,7 @@ fn wire_ids(harness: &Harness, references: &Value) -> Result<Vec<Uuid>, CommandE
 }
 
 /// The sourcing record of an item from its `part`, `description`, `manufacturer` and `mpn` parameters.
-fn item_part(params: &Value) -> Result<ItemPart, CommandError> {
+pub(super) fn item_part(params: &Value) -> Result<ItemPart, CommandError> {
     Ok(ItemPart {
         part: if params["part"].is_null() { None } else { Some(part(&params["part"])?) },
         description: text(params, "description"),
@@ -995,7 +999,8 @@ fn new_name(project: &Project, params: &Value, renamed: Option<Uuid>) -> Result<
 impl Session {
     /// Run a harness edit (`create`, `rename`, `delete`, `add_plug`, `add_wire`, `set_item`,
     /// `delete_items`, `add_accessory`, `import_wireviz`, `import_fromto`, `plug_from_board`, `mate`,
-    /// `group`, `add_splice`, `set_cavity`, `add_node`, `add_segment`, `route_wire`, `dress`, `sync_boards`) as one undo step. An edit that changes nothing publishes nothing. The
+    /// `group`, `add_splice`, `set_cavity`, `add_node`, `add_segment`, `route_wire`, `dress`, `sync_boards`, `add_variant`,
+    /// `set_variant`, `release`) as one undo step. An edit that changes nothing publishes nothing. The
     /// project adopts the folder layout on its first harness.
     pub(crate) fn edit_harness(&mut self, command: &str, params: &Value) -> Result<(), CommandError> {
         self.check_revision(params)?;
@@ -1027,7 +1032,7 @@ impl Session {
                 original.group_candidate()?.with_harness(harness)
             }
             ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS | ADD_ACCESSORY | IMPORT_FROMTO | PLUG_FROM_BOARD | MATE | GROUP | ADD_SPLICE
-            | SET_CAVITY | ADD_NODE | ADD_SEGMENT | ROUTE_WIRE | DRESS | SYNC_BOARDS => {
+            | SET_CAVITY | ADD_NODE | ADD_SEGMENT | ROUTE_WIRE | DRESS | SYNC_BOARDS | ADD_VARIANT | SET_VARIANT | RELEASE => {
                 let id = resolve(original, params)?;
                 let Some(harness) = original.harness(id) else { return Err(CommandError::InvalidParams("Unknown harness.".into())) };
                 let mut next = match command {
@@ -1053,6 +1058,9 @@ impl Session {
                     ROUTE_WIRE => route_wire(harness, params)?,
                     DRESS => dress(harness, &self.libraries, params)?,
                     SYNC_BOARDS => super::sync::apply(original, harness),
+                    ADD_VARIANT => super::variant::add(harness, params)?,
+                    SET_VARIANT => super::variant::set(harness, params)?,
+                    RELEASE => super::release::run(original, harness, &self.libraries, params)?,
                     IMPORT_FROMTO => {
                         let separator = if params["separator"].as_str() == Some("\t") { b'\t' } else { b',' };
                         super::import::fromto::apply(harness, params["text"].as_str().unwrap_or_default(), separator)?
@@ -1088,7 +1096,8 @@ impl Session {
         }
         if command == CHECK {
             let harness = project.harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
-            let mut reply = super::check::reply(&super::check::run(project, harness, &self.libraries));
+            let harness = super::variant::chosen(harness.clone(), params)?;
+            let mut reply = super::check::reply(&super::check::run(project, &harness, &self.libraries));
             reply["revision"] = json!(self.revision());
             return Ok(reply);
         }
@@ -1097,6 +1106,7 @@ impl Session {
             if command == EXPORT {
                 let kind = params["kind"].as_str().unwrap_or_default();
                 let harness = project.inspected_harness(harness.id).unwrap_or_else(|| harness.clone());
+                let harness = super::variant::chosen(harness, params)?;
                 let output = super::outputs::export(&harness, &self.libraries, kind, params)?;
                 let mut reply = json!({"revision":self.revision(),"file":output.file.reply()});
                 if let Some(pages) = output.pages {
@@ -1104,12 +1114,12 @@ impl Session {
                 }
                 return Ok(reply);
             }
-            let grid = super::bom::grid(harness, &self.libraries);
+            let grid = super::bom::grid(&super::variant::chosen(harness.clone(), params)?, &self.libraries);
             return Ok(json!({"revision":self.revision(),"columns":grid.header,"rows":grid.rows}));
         }
         if command == INSPECT {
             let id = resolve(project, params)?;
-            let harness = project.inspected_harness(id);
+            let harness = project.inspected_harness(id).map(|harness| super::variant::chosen(harness, params)).transpose()?;
             let lengths = harness.as_ref().map(super::geometry::lengths);
             let segments = harness.as_ref().map(super::geometry::fit);
             return Ok(json!({"revision":self.revision(),"harness":harness,"lengths":lengths,"segments":segments}));
@@ -1121,6 +1131,22 @@ impl Session {
             })
             .collect();
         Ok(json!({"revision":self.revision(),"harnesses":harnesses}))
+    }
+
+    /// The `release` and `files` of the last release of the harness `params["harness"]` names,
+    /// for the `harness.release` reply.
+    pub fn release_reply(&self, params: &Value) -> Result<Value, CommandError> {
+        let project = self.open_project()?;
+        let harness = project.inspected_harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
+        super::release::reply(&harness, &self.libraries)
+    }
+
+    /// The output set of the last release of the harness `params["harness"]` names, as one ZIP:
+    /// its file name and bytes, for the app's save. `None` before the first release.
+    pub fn release_archive(&self, params: &Value) -> Result<Option<(String, Vec<u8>)>, CommandError> {
+        let project = self.open_project()?;
+        let harness = project.inspected_harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
+        Ok(super::release::archive(&harness, &self.libraries)?.map(|file| (file.name, file.bytes)))
     }
 
     /// The ID of the one harness in this project that `before` lacks, for the `harness.create` reply.

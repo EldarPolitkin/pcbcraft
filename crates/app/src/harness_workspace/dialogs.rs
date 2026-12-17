@@ -1,11 +1,13 @@
 //! Harness imports from a file. The file chooser runs off the editor loop; the chosen text then
 //! runs `harness.import_wireviz` (a new harness named after the file) or `harness.import_fromto`
 //! (into the pane's harness), one undo step each, like the same commands over MCP. The Board
-//! change review lists `harness.review_boards` and applies it with `harness.sync_boards`.
+//! change review lists `harness.review_boards` and applies it with `harness.sync_boards`. The
+//! Release revision dialog shows the `harness.check` errors of the harness and its variants and
+//! runs `harness.release`, then saves the released output set as one ZIP.
 use crate::{Dialog, PcbApp, ViewId};
 use pcbcraft_chrome::{controls, shell};
 use pcbcraft_engine::harness::{
-    commands::{IMPORT_FROMTO, IMPORT_WIREVIZ, REVIEW_BOARDS, SYNC_BOARDS},
+    commands::{CHECK, IMPORT_FROMTO, IMPORT_WIREVIZ, RELEASE, REVIEW_BOARDS, SYNC_BOARDS},
     import::wireviz,
 };
 use serde_json::json;
@@ -212,5 +214,110 @@ impl PcbApp {
         if !close && !closing {
             self.dialog = Dialog::HarnessBoardChanges(review);
         }
+    }
+}
+
+/// The Release revision dialog of harness pane `view`, with the note being typed. The check runs
+/// again each frame, so the dialog always matches the project.
+#[derive(Debug)]
+pub(crate) struct Release {
+    view: ViewId,
+    note: String,
+}
+
+impl Release {
+    /// The dialog for harness pane `view`, with an empty note.
+    pub(crate) fn new(view: ViewId) -> Self {
+        Self { view, note: String::new() }
+    }
+}
+
+/// The check errors of the harness `harness` and of each of its variants, as `(build, message)`
+/// rows; `build` is empty for the full harness. A refused check is one row with its reason.
+fn release_errors(session: &mut pcbcraft_engine::Session, harness: uuid::Uuid) -> Vec<(String, String)> {
+    let variants: Vec<String> = session
+        .project()
+        .and_then(|project| project.harness(harness))
+        .map(|found| found.variants.iter().map(|variant| variant.name.clone()).collect())
+        .unwrap_or_default();
+    let mut rows = Vec::new();
+    for variant in std::iter::once(None).chain(variants.into_iter().map(Some)) {
+        match session.execute(CHECK, &json!({"harness":harness,"variant":variant})) {
+            Ok(report) => rows.extend(
+                report["findings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|finding| finding["severity"] == "error")
+                    .map(|finding| (variant.clone().unwrap_or_default(), finding["message"].as_str().unwrap_or_default().to_owned())),
+            ),
+            Err(error) => rows.push((variant.clone().unwrap_or_default(), error.to_string())),
+        }
+    }
+    rows
+}
+
+impl PcbApp {
+    /// Draw the Release revision dialog: the harness and the revision it releases, the check
+    /// errors of the harness and each variant (Release stays disabled while there are any), the
+    /// note, then Release, which runs `harness.release` as one undo step and saves the released
+    /// output set as one ZIP, and Close.
+    pub(crate) fn harness_release_dialog(&mut self, ctx: &egui::Context, mut release: Box<Release>) {
+        let harness = self.views.view(release.view).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness);
+        let found = harness.and_then(|harness| self.session.project()?.harness(harness).cloned());
+        let errors = harness.map(|harness| release_errors(&mut self.session, harness)).unwrap_or_default();
+        let (mut confirm, mut close) = (false, false);
+        let closing = shell::dialog_width(ctx, "harness_release", "Release revision", 520., |ui| {
+            let Some(found) = &found else {
+                ui.label(shell::error("The harness pane closed."));
+                close = controls::named_button(ui, true, "Close", crate::dialog_target!("harness_release", "close")).clicked();
+                return;
+            };
+            let next = pcbcraft_engine::harness::release::next_revision(&found.revision);
+            ui.label(format!("Release {} revision {}; the harness then moves to revision {next}.", found.name, found.revision));
+            let summary = if errors.is_empty() {
+                ui.label("Check: no errors. The release saves the BOM, loading tables, formboard, test netlist, cut list and labels.")
+            } else {
+                ui.label(shell::error(format!("Check: {} error(s). Fix them, then release.", errors.len())))
+            };
+            pcbcraft_chrome::automation::publish(ui, &summary, "harness.release.check");
+            egui::ScrollArea::vertical().max_height(180.).show(ui, |ui| {
+                egui::Grid::new("harness_release_errors").striped(true).show(ui, |ui| {
+                    for (build, message) in &errors {
+                        ui.label(if build.is_empty() { "Full harness" } else { build.as_str() });
+                        ui.label(message);
+                        ui.end_row();
+                    }
+                });
+            });
+            pcbcraft_chrome::properties::named_text(ui, "Note", &mut release.note, crate::dialog_target!("harness_release", "note"));
+            ui.horizontal(|ui| {
+                confirm = controls::named_button(ui, errors.is_empty(), "Release", crate::dialog_target!("harness_release", "release")).clicked();
+                close = controls::named_button(ui, true, "Close", crate::dialog_target!("harness_release", "close")).clicked();
+            });
+        });
+        if confirm && let Some(harness) = harness {
+            let params = json!({"harness":harness,"note":release.note.trim(),"expected_revision":self.session.revision()});
+            if self.run_project_command(RELEASE, &params, None).is_some() {
+                self.dialog = Dialog::HarnessRelease(release);
+                return;
+            }
+            self.save_harness_release(ctx, harness);
+            return;
+        }
+        if !close && !closing {
+            self.dialog = Dialog::HarnessRelease(release);
+        }
+    }
+
+    /// Save the output set of the last release of `harness` as one ZIP through the shared output
+    /// save. A failure shows in the status bar; the release itself stays.
+    fn save_harness_release(&mut self, ctx: &egui::Context, harness: uuid::Uuid) {
+        let saved = self.session.release_archive(&json!({"harness":harness})).map_err(|error| error.to_string()).and_then(|archive| {
+            let (name, bytes) = archive.ok_or("The harness has no release.")?;
+            let directory = self.files.project_directory(&self.session).map(std::path::Path::to_owned);
+            self.fabrication_exports.start_file(ctx, crate::board_outputs::Kind::HarnessRelease, name, bytes, directory)
+        });
+        self.message = saved.err();
     }
 }

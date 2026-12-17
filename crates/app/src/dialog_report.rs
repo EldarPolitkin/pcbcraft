@@ -170,6 +170,7 @@ fn describe(dialog: &Dialog) -> Option<Description> {
         Dialog::HarnessBoardChanges(_) => {
             ("harness_board_changes", Some("Board change review"), fixed(dialog_target!("harness_board_changes", "close")))
         }
+        Dialog::HarnessRelease(_) => ("harness_release", Some("Release revision"), fixed(dialog_target!("harness_release", "close"))),
         Dialog::AddLibrary(_) => (ADD_LIBRARY, None, None),
         Dialog::ViaZoneNet(_) => (VIA_ZONE_NET, None, None),
         Dialog::CommandSearch(_) => (COMMAND_SEARCH, Some("Search commands"), None),
@@ -425,7 +426,8 @@ mod tests {
             | Dialog::LibraryLandPattern(_)
             | Dialog::LibraryPublish(_)
             | Dialog::PartReference(_)
-            | Dialog::HarnessBoardChanges(_) => Checked::Source,
+            | Dialog::HarnessBoardChanges(_)
+            | Dialog::HarnessRelease(_) => Checked::Source,
             #[cfg(not(target_arch = "wasm32"))]
             Dialog::DeleteLibraryItem(_) | Dialog::BrowseRenderBoard(_) | Dialog::Agent { .. } | Dialog::ModelImport(_) => Checked::Source,
         }

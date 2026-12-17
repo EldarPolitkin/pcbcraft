@@ -49,11 +49,18 @@ fn pdf(title: String, pages: Result<Vec<Page>, PdfError>) -> Result<Output, Comm
     Ok(Output { file: BomFile { name: format!("{title}.pdf"), bytes }, pages: Some(count) })
 }
 
-/// The `harness.export` output `kind` of `harness` in `params["format"]`. A kind is refused with
-/// `harness.unknown_output` and a format the kind does not take with `harness.unsupported_format`.
+/// The `harness.export` output `kind` of `harness` in `params["format"]`, named
+/// `<harness>[-<variant>]-<kind>.<format>`. A kind is refused with `harness.unknown_output` and a
+/// format the kind does not take with `harness.unsupported_format`.
 pub(crate) fn export(harness: &Harness, libraries: &Catalog, kind: &str, params: &Value) -> Result<Output, CommandError> {
+    export_tagged(harness, libraries, kind, params, params["variant"].as_str())
+}
+
+/// [`export`] with the file name `<harness>[-<tag>]-<kind>.<format>`, such as a variant name or a
+/// released revision `rev-A`.
+pub(crate) fn export_tagged(harness: &Harness, libraries: &Catalog, kind: &str, params: &Value, tag: Option<&str>) -> Result<Output, CommandError> {
     let format = params["format"].as_str().unwrap_or_default();
-    let stem = crate::board::assembly::stem(&harness.name, None);
+    let stem = crate::board::assembly::stem(&harness.name, tag);
     let title = format!("{stem}-{}", kind.replace('_', "-"));
     let formats: &[&str] = match kind {
         "bom" | "cut_list" => &TABLE_FORMATS,

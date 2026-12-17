@@ -32,19 +32,19 @@ pub(super) enum Request {
     Export,
 }
 
-/// The preview of `kind` for `harness`: the BOM rows, a table output's rows (read from its TSV
+/// The preview of `kind` for `harness`, or its `variant`: the BOM rows, a table output's rows (read from its TSV
 /// export), the test netlist's CSV text, or a drawing's page count.
-pub(super) fn preview(session: &mut pcbcraft_engine::Session, harness: uuid::Uuid, kind: &str) -> Result<Value, String> {
+pub(super) fn preview(session: &mut pcbcraft_engine::Session, harness: uuid::Uuid, kind: &str, variant: Option<&str>) -> Result<Value, String> {
     let error = |error: pcbcraft_engine::CommandError| error.to_string();
     if kind == "bom" {
-        return session.execute(BOM, &json!({"harness": harness})).map_err(error);
+        return session.execute(BOM, &json!({"harness": harness, "variant": variant})).map_err(error);
     }
     let format = match kind {
         "loading_tables" | "cut_list" => "tsv",
         "test_netlist" => "csv",
         _ => "pdf",
     };
-    let reply = session.execute(EXPORT, &json!({"harness": harness, "kind": kind, "format": format})).map_err(error)?;
+    let reply = session.execute(EXPORT, &json!({"harness": harness, "kind": kind, "format": format, "variant": variant})).map_err(error)?;
     let contents = reply["file"]["contents"].as_str().unwrap_or_default();
     Ok(match format {
         "tsv" => {

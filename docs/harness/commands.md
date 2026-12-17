@@ -10,7 +10,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.rename` | yes | `harness`, `name` | `revision` |
 | `harness.delete` | yes | `harness` | `revision` |
 | `harness.list` | no | none | `harnesses` |
-| `harness.inspect` | no | `harness` | `harness` (the stored document) |
+| `harness.inspect` | no | `harness`, `variant?` | `harness` (the stored document, or the variant's filtered harness) |
 | `harness.add_plug` | yes | `harness`, `kind` (`connector` or `terminal`), `cavities?` (count or names), `designator?`, `labels?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `plug` (`id`, `designator`) |
 | `harness.add_wire` | yes | `harness`, `from`, `to`, `spec?`, `gauge?`, `color?`, `net?`, `designator?`, `spare?` | `wire` (`id`, `designator`) |
 | `harness.set_item` | yes | `harness`, `item`, `fields` | `revision` |
@@ -33,6 +33,9 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.follow_signal` | no | `harness`, one of `net`, `endpoint` (`X1:6`, `S1`), `wire` | `hops` (`kind`, `designator`, `id`, `parent`) |
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
 | `harness.sync_boards` | yes | `harness` | `revision` |
+| `harness.add_variant` | yes | `harness`, `name`, `omit?` (items), `replace?` (item to part) | `revision` |
+| `harness.set_variant` | yes | `harness`, `variant`, `name?`, `omit?`, `replace?`, `delete?` | `revision` |
+| `harness.release` | yes | `harness`, `note?`, `date?` (`YYYY-MM-DD`, default today UTC) | `release` (`revision`, `date`, `digest`, `note`), `files`, `revision` |
 
 ## References
 
@@ -301,7 +304,7 @@ base64, and a PDF reply adds `pages`.
   below, one per row, so a WireViz import without topology still has a formboard. Plugs, coverings,
   clips and labels sit where they are. Every page has crop marks, join marks with the number of
   the page that continues on each inner edge, a 100 mm scale bar and a title block (name, revision,
-  `released` or `draft`, page n of m). Print at 100 % and check the bar measures 100 mm.
+  `released <date>` or `draft`, page n of m). Print at 100 % and check the bar measures 100 mm.
 - **Test netlist**: wires joined at splices form one net, named by the first wire with a net, else
   the first cavity label, else the first wire. Each net's first endpoint pairs with every other.
 - **Cut list**: cut length = nominal + both slacks + pair take-up, strip lengths from `strip_um`,
@@ -322,6 +325,30 @@ sorted by severity, then location, so the report is the same each run.
 A contact set with `harness.set_cavity` `contact.part` (such as `contact-sealed-20`) gives the
 wire and seal ranges. In the Harness workspace, **Analyze > Check > Run check** lists the
 findings under the canvas; a row click selects the item and zooms the canvas to it.
+
+## Variants
+
+A variant is a named build of the harness. `omit` drops plugs, wires, groups, splices, clips,
+labels and coverings; a wire end on an omitted plug or splice becomes open. `replace` maps an
+item to another part (`{"X1":{"library":"harness-basics","id":"housing-sealed-4","revision":1}}`).
+`harness.bom`, `harness.export`, `harness.check` and `harness.inspect` take `variant` (UUID or
+name) and work on the filtered harness; export file names carry the variant (`Lead-Short-bom.tsv`).
+An unknown item is refused with `harness.unknown_item`, an unknown variant with
+`harness.unknown_variant`, a used name with `harness.duplicate_variant`. Deleting an item drops
+it from every variant. In the Harness workspace, **View > Variant > New variant** adds a variant
+that omits the selected items, and the **Variant** list in the pane header picks the build shown.
+
+## Release
+
+`harness.release` freezes the current revision. It is refused with `harness.release_blocked`
+while `harness.check` finds an error on the full harness or on any variant. The release record
+keeps the revision, the date, the note and `digest`: the SHA-256 of the canonical harness
+document without its release list. The harness then moves to the next revision (`A` to `B`, `Z`
+to `AA`). The reply `files` hold the full output set stamped with the released revision:
+`Lead-rev-A-bom.tsv`, `-loading-tables.pdf`, `-formboard.pdf`, `-test-netlist.csv`,
+`-cut-list.csv` and `-labels.pdf`; the formboard title block reads `Rev A - released <date>`.
+In the Harness workspace, **Outputs > Release > Release revision** shows the check errors,
+takes a note and saves the output set as one ZIP (`Lead-rev-A.zip`).
 
 ## The harness-basics library
 

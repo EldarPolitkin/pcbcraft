@@ -687,3 +687,64 @@ fn outputs_test_netlist_button_writes_file_through_export() {
 fn outputs_cut_list_button_writes_file_through_export() {
     output_button_writes_export("Data", "Cut list", "cut_list", "csv");
 }
+
+/// Whether the control with handle `name` is enabled, as `ui.handles` reports it.
+fn enabled(h: &mut Harness<'_, PcbApp>, name: &str) -> bool {
+    let found = command(h, "ui.handles", json!({"window":0,"prefix":name})).unwrap();
+    found["handles"].as_array().unwrap().iter().find(|item| item["name"] == name).map(|item| item["enabled"] == true).unwrap()
+}
+
+#[test]
+fn variant_dropdown_hides_omitted_wire() {
+    let mut h = two_open_wires();
+    assert!(handles(&mut h, "harness.variant").is_empty(), "no dropdown without a variant");
+    live_click(&mut h, "harness.table.row.W1");
+    let revision = h.state().session.revision();
+    live_click(&mut h, "tab:View");
+    live_click(&mut h, "toolbar:Variant:New variant");
+    assert_eq!(h.state().session.revision(), revision + 1, "a new variant is one revision");
+    // The pane shows the new variant: W1 is omitted, W2 stays.
+    assert_eq!(handles(&mut h, "harness.table.row."), ["harness.table.row.W2"]);
+    live_click(&mut h, "harness.variant");
+    assert_eq!(handles(&mut h, "harness.variant."), ["harness.variant.Variant 1"]);
+    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(shown.contains(r#""variant":"Variant 1""#), "{shown}");
+    let bom = command(&mut h, "harness.bom", json!({"harness":"Cable A","variant":"Variant 1"})).unwrap().to_string();
+    assert!(!bom.contains("W1"), "{bom}");
+    // One undo drops the variant: the pane falls back to the full harness.
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    h.run();
+    assert!(handles(&mut h, "harness.variant").is_empty());
+    assert_eq!(handles(&mut h, "harness.table.row."), ["harness.table.row.W1", "harness.table.row.W2"]);
+}
+
+#[test]
+fn release_dialog_blocked_by_errors() {
+    let mut h = x1_t1();
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:6","to":"open","gauge":20}));
+    h.run();
+    live_click(&mut h, "tab:Outputs");
+    live_click(&mut h, "toolbar:Release:Release revision");
+    assert!(h.query_by_label_contains("Check: 1 error(s)").is_some());
+    assert!(h.query_by_label("W1 starts at X1:6 and ends nowhere.").is_some());
+    assert!(!enabled(&mut h, "dialog:harness_release:release"), "errors block the release");
+    // The open dialog holds live commands: close it, wire the open end to T1 and open it again.
+    live_click(&mut h, "dialog:harness_release:close");
+    harness_edit(&mut h, "harness.delete_items", json!({"items":["W1"]}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:6","to":"T1","gauge":20}));
+    h.run();
+    live_click(&mut h, "toolbar:Release:Release revision");
+    assert!(h.query_by_label_contains("Check: no errors").is_some());
+    let revision = h.state().session.revision();
+    live_click(&mut h, "dialog:harness_release:release");
+    assert!(handles(&mut h, "dialog:harness_release:").is_empty(), "Release closes the dialog");
+    assert_eq!(h.state().session.revision(), revision + 1, "a release is one revision");
+    let harness = inspected(&mut h);
+    assert_eq!(harness["revision"], "B", "{harness}");
+    assert_eq!(harness["releases"][0]["revision"], "A", "{harness}");
+    let (name, bytes) = h.state().fabrication_exports.captured_file.clone().expect("the release was handed to the save worker");
+    assert!(name.ends_with("-rev-A.zip"), "{name}");
+    assert!(bytes.starts_with(b"PK"));
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(inspected(&mut h)["revision"], "A", "one undo takes the release back");
+}

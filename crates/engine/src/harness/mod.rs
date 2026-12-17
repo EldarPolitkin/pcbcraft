@@ -10,10 +10,12 @@ pub mod import;
 pub mod library;
 pub mod model;
 pub(crate) mod outputs;
+pub mod release;
 pub(crate) mod sync;
 #[cfg(test)]
 mod tests;
 pub(crate) mod trace;
+pub mod variant;
 
 use crate::Project;
 pub use model::Harness;

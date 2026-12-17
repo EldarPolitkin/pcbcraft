@@ -4237,6 +4237,9 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[24],
     harness::commands::COMMANDS[25],
     harness::commands::COMMANDS[26],
+    harness::commands::COMMANDS[27],
+    harness::commands::COMMANDS[28],
+    harness::commands::COMMANDS[29],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7852,6 +7855,9 @@ impl Session {
             | harness::commands::TRACE
             | harness::commands::REVIEW_BOARDS
             | harness::commands::SYNC_BOARDS
+            | harness::commands::ADD_VARIANT
+            | harness::commands::SET_VARIANT
+            | harness::commands::RELEASE
             | nets::PROMOTE
             | nets::RESOLVE_AMBIGUITY
             | PLACE_RESISTOR
@@ -8634,6 +8640,14 @@ impl Session {
         if reports_dragged_tracks(id, params) {
             return self.move_footprints_with_inspection(id, params, |_| Ok::<(), CommandError>(()), inspect);
         }
+        if id == harness::commands::RELEASE {
+            self.apply(id, params)?;
+            let mut result = self.inspect();
+            let reply = self.release_reply(params)?;
+            result["release"] = reply["release"].clone();
+            result["files"] = reply["files"].clone();
+            return Ok(result);
+        }
         if matches!(id, harness::commands::CREATE | harness::commands::IMPORT_WIREVIZ) {
             let before = self.harness_ids();
             self.apply(id, params)?;
@@ -8775,6 +8789,12 @@ impl Session {
         if id == nets::CREATE_PAIR && params["dry_run"].as_bool() != Some(true) {
             let revision = self.apply(id, params)?;
             return Ok(json!({"revision":revision,"pair":self.created_pair_reply(params)?}));
+        }
+        if id == harness::commands::RELEASE {
+            let revision = self.apply(id, params)?;
+            let mut reply = self.release_reply(params)?;
+            reply["revision"] = json!(revision);
+            return Ok(reply);
         }
         if id == harness::commands::CREATE {
             let before = self.harness_ids();
@@ -9445,6 +9465,9 @@ impl Session {
                 | harness::commands::TRACE
                 | harness::commands::REVIEW_BOARDS
                 | harness::commands::SYNC_BOARDS
+                | harness::commands::ADD_VARIANT
+                | harness::commands::SET_VARIANT
+                | harness::commands::RELEASE
                 | board::matching_groups::CREATE
                 | board::matching_groups::UPDATE
                 | board::matching_groups::REMOVE
@@ -9648,7 +9671,10 @@ impl Session {
             | harness::commands::ADD_SEGMENT
             | harness::commands::ROUTE_WIRE
             | harness::commands::DRESS
-            | harness::commands::SYNC_BOARDS => self.edit_harness(id, params)?,
+            | harness::commands::SYNC_BOARDS
+            | harness::commands::ADD_VARIANT
+            | harness::commands::SET_VARIANT
+            | harness::commands::RELEASE => self.edit_harness(id, params)?,
             harness::commands::LIST
             | harness::commands::INSPECT
             | harness::commands::BOM

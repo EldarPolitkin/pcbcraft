@@ -252,10 +252,13 @@ fn drawing(harness: &Harness) -> Drawing {
     drawing
 }
 
-/// The title block line: harness name, revision and `released` or `draft`.
+/// The title block line: harness name, revision and `released <date>` or `draft`.
 pub(crate) fn title(harness: &Harness) -> String {
-    // shortcut: a release records no date yet, so the block says released or draft; print the release date once releases carry one.
-    let status = if harness.releases.iter().any(|release| release.revision == harness.revision) { "released" } else { "draft" };
+    let status = match harness.releases.iter().find(|release| release.revision == harness.revision) {
+        Some(release) if !release.date.is_empty() => format!("released {}", release.date),
+        Some(_) => "released".to_owned(),
+        None => "draft".to_owned(),
+    };
     format!("{} - formboard 1:1 - Rev {} - {status}", harness.name, harness.revision)
 }
 
