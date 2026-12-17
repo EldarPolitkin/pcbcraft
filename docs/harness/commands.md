@@ -156,8 +156,14 @@ A `harness-basics` covering, clip or label part (`sleeve-braid-10`, `heat-shrink
 (`inner-diameter-max`) and `wall`, and a clip's bundle range; fields given in the call win.
 `harness.delete_items` deletes clips and labels by designator and coverings by UUID.
 
+A covering has a `kind`: `heat_shrink`, `tape`, `corrugated`, `spiral`, `tubing`, `braid` or `other`
+(from the call, else the part's `covering-kind`, else `other`). With no wall from the call or the
+part it takes its kind's typical wall: heat shrink and braid 0.5 mm, tape 0.3 mm, corrugated 1 mm,
+spiral and tubing 0.8 mm.
+
 Bundle diameter of a segment: the routed wires on it, each by its outer diameter `od_um` (from its
-wire spec, or `harness.set_item` `od_um`); the members of a multicore cable with a jacket count once,
+wire spec, or `harness.set_item` `od_um`; with neither, an estimate from the gauge: a stranded
+conductor 1.2 x the solid diameter plus a thin wall, 1.57 mm for 20 AWG); the members of a multicore cable with a jacket count once,
 as the jacket. One item is its own diameter; two or more give
 
     D = 1.155 * sqrt(sum(d_i^2))
@@ -165,14 +171,28 @@ as the jacket. One item is its own diameter; two or more give
 in whole micrometres. Two 1.5 mm wires give 1.155 * sqrt(2 * 1.5^2) mm = 2.450 mm. The dressed
 diameter adds `2 * wall` for every covering on the segment. A covering's fill is the bundle area
 over its inner area, `(D / inner_d)^2`, to three decimals. `harness.inspect` lists them in
-`segments` (`segment`, `id`, `wires`, `bundle_um`, `dressed_um`, `coverings[]` with `fill`).
+`segments` (`segment`, `id`, `wires`, `bundle_um`, `dressed_um`, `bare_pt` and `drawn_pt` (the
+widths the layout draws them at: 4 points per mm, clamped to 3-30), `coverings[]` with `kind` and
+`fill`).
 
 The BOM lists coverings in metres (designators: the segment names), clips and labels one piece
 each.
 
 In the Harness workspace, **Layout > Dress** has **Covering** (drag along a segment), **Clip**
-and **Label** (click a segment; the label text comes from the field above the layout). The segment
-stroke follows its bundle diameter. **Analyze > Fit** shows the Fit table beside the layout.
+and **Label** (click a segment; the label text comes from the field above the layout). **Analyze >
+Fit** shows the Fit table beside the layout.
+
+The layout draws the harness as built. A segment is as wide as `drawn_pt`. A bare segment shows its
+wires side by side, each band in its insulation colour (`harness.set_item` `stripe` adds a stripe)
+and as wide as its share of the diameters; a jacketed cable is one band. A covering shows over its
+range at the dressed width with a texture of its kind: ribs (corrugated), a helix (spiral),
+overlapping wraps (tape), a weave (braid), a plain sleeve (heat shrink, tubing, other). A segment no
+wire runs through is dashed. A branch node is one joined shape with an arm per segment. A connector
+is a housing with its wire exit toward the bundle; a terminal is drawn by `terminal_kind` (ring,
+spade, ferrule, quick connect, loose end), else by its description. Each segment carries its name
+along its path. Clicking a plug's node selects the plug: the wires on it light up beside the
+bundles through the tree and everything else dims; a selected wire is drawn alone along the bundle
+centres.
 
 ## Accessories
 

@@ -188,8 +188,8 @@ pub fn bundle_diameter(diameters: &[Um]) -> Um {
 }
 
 /// The round items on `segment`: each routed wire's outer diameter, except that the members of a
-/// multicore cable with a jacket count once, as the jacket. A wire with no outer diameter adds
-/// nothing. Also returns how many wires run on it.
+/// multicore cable with a jacket count once, as the jacket. A wire with no outer diameter counts
+/// with the estimate from its gauge. Also returns how many wires run on it.
 fn segment_items(harness: &Harness, segment: Uuid) -> (Vec<Um>, usize) {
     let wires: Vec<&Wire> = harness.wires.iter().filter(|wire| wire.path.contains(&segment)).collect();
     let mut cables = std::collections::BTreeSet::new();
@@ -205,7 +205,7 @@ fn segment_items(harness: &Harness, segment: Uuid) -> (Vec<Um>, usize) {
                     items.push(od);
                 }
             }
-            None => items.extend(wire.od_um),
+            None => items.push(wire.od_um.unwrap_or_else(|| estimate_od_um(wire.gauge))),
         }
     }
     (items, wires.len())
@@ -223,8 +223,8 @@ pub fn fill(bundle_um: Um, inner_d_um: Um) -> Option<f64> {
 }
 
 /// The `segments` rows of `harness.inspect`: each segment's name, wire count, bare bundle
-/// diameter, dressed diameter (plus twice each covering's wall, as if they all stack) and each
-/// covering's fill.
+/// diameter, dressed diameter (plus twice each covering's wall, as if they all stack), the drawn
+/// widths of both on the layout in points, and each covering's kind and fill.
 pub fn fit(harness: &Harness) -> Value {
     let rows: Vec<Value> = harness
         .segments
@@ -233,12 +233,14 @@ pub fn fit(harness: &Harness) -> Value {
             let (items, wires) = segment_items(harness, segment.id);
             let bundle = bundle_diameter(&items);
             let walls: Um = segment.coverings.iter().map(|covering| covering.wall_um.saturating_mul(2)).sum();
+            let dressed = bundle.saturating_add(walls);
             let coverings: Vec<Value> = segment
                 .coverings
                 .iter()
                 .map(|covering| {
                     json!({
                         "id": covering.id,
+                        "kind": covering.kind,
                         "description": covering.item.description,
                         "start_um": covering.start_um,
                         "end_um": covering.end_um,
@@ -252,10 +254,46 @@ pub fn fit(harness: &Harness) -> Value {
                 "id": segment.id,
                 "wires": wires,
                 "bundle_um": bundle,
-                "dressed_um": bundle.saturating_add(walls),
+                "dressed_um": dressed,
+                "bare_pt": drawn_width_pt(bundle),
+                "drawn_pt": drawn_width_pt(dressed),
                 "coverings": coverings,
             })
         })
         .collect();
     Value::Array(rows)
+}
+
+/// The outer diameter of a thin-wall stranded wire of `gauge`, in micrometres: a stranded
+/// conductor 1.2 times the solid diameter, plus a wall of 0.3 mm up to 0.75 mm², 0.4 mm up to
+/// 2.5 mm², 0.5 mm up to 6 mm², else 0.7 mm.
+pub fn estimate_od_um(gauge: super::model::Gauge) -> Um {
+    use std::f64::consts::PI;
+    let area_mm2 = match gauge {
+        super::model::Gauge::Awg(awg) => {
+            let solid_mm = 0.127 * 92f64.powf((36.0 - f64::from(awg)) / 39.0);
+            PI / 4.0 * solid_mm * solid_mm
+        }
+        super::model::Gauge::Mm2Milli(milli) => f64::from(milli) / 1000.0,
+    };
+    let conductor_mm = 1.2 * (4.0 * area_mm2 / PI).sqrt();
+    let wall_mm = match area_mm2 {
+        area if area <= 0.75 => 0.3,
+        area if area <= 2.5 => 0.4,
+        area if area <= 6.0 => 0.5,
+        _ => 0.7,
+    };
+    ((conductor_mm + 2.0 * wall_mm) * 1000.0).round() as Um
+}
+
+/// Layout points per millimetre of bundle diameter.
+const POINTS_PER_MM: f32 = 4.0;
+/// The thinnest and the thickest a bundle is drawn, in points.
+const DRAWN_MIN: f32 = 3.0;
+const DRAWN_MAX: f32 = 30.0;
+
+/// The drawn width on the layout of a bundle `diameter_um` across, in points: 4 points per
+/// millimetre, clamped to 3-30 points so a thin branch stays visible and a trunk stays in bounds.
+pub fn drawn_width_pt(diameter_um: Um) -> f32 {
+    (diameter_um.max(0) as f32 / 1000.0 * POINTS_PER_MM).clamp(DRAWN_MIN, DRAWN_MAX)
 }

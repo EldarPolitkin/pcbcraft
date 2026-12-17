@@ -91,6 +91,27 @@ pub struct Plug {
     pub accessories: Vec<Accessory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<[Um; 2]>,
+    /// How a terminal is drawn on the layout; `None` lets the drawing guess from the description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_kind: Option<TerminalKind>,
+}
+
+/// The shape of a terminal at a wire end, for the layout drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalKind {
+    Ring,
+    Spade,
+    Ferrule,
+    QuickConnect,
+    Loose,
+}
+
+impl TerminalKind {
+    /// The kind a snake_case name gives, such as `quick_connect`.
+    pub fn parse(name: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
+    }
 }
 
 /// Whether a plug is a multi-cavity connector or a single terminal.
@@ -167,6 +188,9 @@ pub struct Wire {
     pub gauge: Gauge,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub color: String,
+    /// The stripe colour code over the base colour, empty for a plain wire.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stripe: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net: Option<String>,
     /// Outer diameter over the insulation, from the wire spec part when it states one.
@@ -300,6 +324,9 @@ pub struct Covering {
     pub id: Uuid,
     #[serde(default)]
     pub item: ItemPart,
+    /// What the covering is, which sets its default wall and its texture on the layout.
+    #[serde(default, skip_serializing_if = "CoveringKind::is_other")]
+    pub kind: CoveringKind,
     /// The inner diameter the bundle fills, zero when unknown.
     #[serde(default)]
     pub inner_d_um: Um,
@@ -309,6 +336,43 @@ pub struct Covering {
     /// Where the covering starts and ends, measured from the segment's `from` node.
     pub start_um: Um,
     pub end_um: Um,
+}
+
+/// The type of a covering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoveringKind {
+    HeatShrink,
+    Tape,
+    Corrugated,
+    Spiral,
+    Tubing,
+    Braid,
+    #[default]
+    Other,
+}
+
+impl CoveringKind {
+    /// Whether this is the default kind, for `skip_serializing_if`.
+    fn is_other(&self) -> bool {
+        *self == Self::Other
+    }
+
+    /// The kind a name gives: snake_case (`heat_shrink`) or a library choice (`heat-shrink`).
+    pub fn parse(name: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(name.replace('-', "_"))).ok()
+    }
+
+    /// A typical wall thickness of this kind, in micrometres, for a covering with no stated wall.
+    pub fn default_wall_um(self) -> Um {
+        match self {
+            Self::HeatShrink | Self::Braid => 500,
+            Self::Tape => 300,
+            Self::Corrugated => 1_000,
+            Self::Spiral | Self::Tubing => 800,
+            Self::Other => 0,
+        }
+    }
 }
 
 /// A clip or fixing on a segment.

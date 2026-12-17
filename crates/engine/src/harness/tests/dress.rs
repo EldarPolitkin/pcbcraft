@@ -183,3 +183,68 @@ fn bom_lists_covering_meters_and_clip_count() {
     assert_eq!(row("Fir-tree clip, bundle 8-12 mm")[2..5], ["2", "pcs", "K1, K2"]);
     assert_eq!(row("Label sleeve, 6 mm")[2..5], ["2", "pcs", "L1, L2"]);
 }
+
+#[test]
+fn diameter_estimate_for_20_awg_within_5_percent() {
+    use crate::harness::{geometry::estimate_od_um, model::Gauge};
+    // Typical thin-wall outer diameters, in micrometres.
+    for (gauge, typical) in [(Gauge::Awg(20), 1_600), (Gauge::Awg(22), 1_400), (Gauge::Awg(16), 2_300), (Gauge::Mm2Milli(500), 1_600)] {
+        let estimate = estimate_od_um(gauge);
+        assert!((estimate - typical).abs() * 20 <= typical, "{gauge}: {estimate} um is not within 5 % of {typical} um");
+    }
+}
+
+#[test]
+fn bundle_uses_gauge_estimate_when_od_is_empty() {
+    let mut s = y_lead();
+    for wire in ["W1", "W2"] {
+        apply(&mut s, SET_ITEM, json!({"item":wire,"fields":{"od_um":null}})).unwrap();
+        apply(&mut s, ROUTE_WIRE, json!({"wire":wire})).unwrap();
+    }
+    let each = crate::harness::geometry::estimate_od_um(crate::harness::model::Gauge::Awg(20));
+    assert_eq!(fit(&mut s, "N1-N2")["bundle_um"], crate::harness::geometry::bundle_diameter(&[each, each]));
+}
+
+#[test]
+fn covering_kind_from_part_or_param_sets_default_wall() {
+    let mut s = y_lead();
+    apply(&mut s, DRESS, json!({"segment":"N2-N4","covering":{"part":sleeve(),"start_um":0,"end_um":100_000}})).unwrap();
+    apply(&mut s, DRESS, json!({"segment":"N2-N4","covering":{"kind":"corrugated","start_um":200_000,"end_um":300_000}})).unwrap();
+    apply(&mut s, DRESS, json!({"segment":"N2-N4","covering":{"kind":"tape","wall_um":150,"start_um":400_000,"end_um":500_000}})).unwrap();
+    let harness = stored(&s);
+    let kinds: Vec<_> = harness.segment("N2-N4").unwrap().coverings.iter().map(|covering| (covering.kind, covering.wall_um)).collect();
+    use crate::harness::model::CoveringKind;
+    // The sleeve part states braid and its own wall; a bare kind takes that kind's default wall.
+    assert_eq!(
+        kinds,
+        [(CoveringKind::Braid, 500), (CoveringKind::Corrugated, CoveringKind::Corrugated.default_wall_um()), (CoveringKind::Tape, 150)]
+    );
+    refused(apply(&mut s, DRESS, json!({"segment":"N2-N4","covering":{"kind":"lace","start_um":0,"end_um":1_000}})), "harness.unknown_kind");
+}
+
+#[test]
+fn set_item_stripe_and_terminal_kind() {
+    let mut s = y_lead();
+    apply(&mut s, SET_ITEM, json!({"item":"W2","fields":{"stripe":"YE"}})).unwrap();
+    apply(&mut s, SET_ITEM, json!({"item":"T1","fields":{"terminal_kind":"ring"}})).unwrap();
+    let harness = stored(&s);
+    assert_eq!(harness.wire("W2").unwrap().stripe, "YE");
+    assert_eq!(harness.plug("T1").unwrap().terminal_kind, Some(crate::harness::model::TerminalKind::Ring));
+    refused(apply(&mut s, SET_ITEM, json!({"item":"T1","fields":{"terminal_kind":"hook"}})), "harness.unknown_kind");
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(stored(&s).plug("T1").unwrap().terminal_kind, None, "one field change is one undo step");
+}
+
+#[test]
+fn inspect_reports_drawn_widths_braid_wider_by_two_walls() {
+    let mut s = y_lead();
+    apply(&mut s, ROUTE_WIRE, json!({"wire":"W1"})).unwrap();
+    apply(&mut s, ROUTE_WIRE, json!({"wire":"W2"})).unwrap();
+    apply(&mut s, DRESS, json!({"segment":"N1-N2","covering":{"part":sleeve(),"start_um":0,"end_um":300_000}})).unwrap();
+    let row = fit(&mut s, "N1-N2");
+    let (bare, drawn) = (row["bare_pt"].as_f64().unwrap(), row["drawn_pt"].as_f64().unwrap());
+    // Two 0.5 mm braid walls at the drawing scale.
+    let walls = f64::from(crate::harness::geometry::drawn_width_pt(2_450 + 1_000) - crate::harness::geometry::drawn_width_pt(2_450));
+    assert!(walls > 0.0 && (drawn - bare - walls).abs() < 1e-3, "{row}");
+    assert_eq!(fit(&mut s, "N2-N3")["drawn_pt"], fit(&mut s, "N2-N3")["bare_pt"], "no covering on N2-N3");
+}

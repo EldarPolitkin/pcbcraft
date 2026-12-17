@@ -1,20 +1,67 @@
-//! The layout canvas of the Layout tab: the harness as a tree of nodes joined by segments. A node
-//! where a plug or a splice sits shows its designator; each segment shows its typed length and
-//! tolerance. The selected wire's path is highlighted. Node positions are only where the drawing
-//! puts them; the lengths are the true ones. A segment's stroke follows its bundle diameter;
-//! coverings show as bands over their range, clips as bars across the segment and segment labels
-//! as flags. A click on a segment reports the point clicked, and a drag along one the range
-//! dragged, for the Dress tools. Nodes publish `harness.layout.node.<name>` and the background
-//! `harness.layout.canvas`.
-use super::Action;
-use egui::{Pos2, Rect, Sense, Stroke, Ui, vec2};
+//! The layout canvas of the Layout tab: the harness drawn as built. Each segment is a bundle as
+//! wide as its estimated diameter; a bare one shows its wires side by side in their insulation
+//! colours, a covered range the texture of its covering kind, and a segment no wire runs through
+//! is dashed. A branch node is one joined shape, a plug a housing or a terminal by its kind. Each
+//! segment carries its name along its path and its typed length and tolerance. A selected plug
+//! lights its wires through the tree and a selected wire runs alone along the bundle centres;
+//! everything else dims. Node positions are only where the drawing puts them; the lengths are the
+//! true ones. Clips show as bars across the segment and segment labels as flags. A click on a
+//! segment reports the point clicked, and a drag along one the range dragged, for the Dress tools.
+//! Nodes publish `harness.layout.node.<name>` and the background `harness.layout.canvas`.
+use super::{Action, canvas::wire_color};
+use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2};
 use pcbcraft_engine::harness::{
     Harness,
-    model::{Length, NodeAt},
+    geometry::{drawn_width_pt, estimate_od_um, segment_bundle_um},
+    model::{CoveringKind, GroupKind, Length, NodeAt, Plug, PlugKind, Segment, TerminalKind},
 };
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
-const MARGIN: f32 = 60.0;
+/// The dashes of a segment no wire runs through.
+pub(crate) const EMPTY: Color32 = Color32::from_rgb(128, 128, 128);
+/// How much an item outside the lit selection keeps of its colour.
+pub(crate) const DIM: f32 = 0.25;
+/// A branch point with no covering at it.
+const JUNCTION: Color32 = Color32::from_rgb(96, 97, 104);
+/// A connector housing or a terminal's insulated barrel.
+const PART: Color32 = Color32::from_rgb(78, 80, 88);
+/// Tinned metal of a terminal.
+const METAL: Color32 = Color32::from_rgb(176, 178, 186);
+/// Bare copper of a loose wire end.
+const COPPER: Color32 = Color32::from_rgb(196, 120, 60);
+/// The thin outline that keeps a black or white wire visible on both themes.
+const OUTLINE: Color32 = Color32::from_rgb(118, 118, 124);
+/// A multicore cable's jacket band.
+const JACKET: Color32 = Color32::from_rgb(58, 60, 66);
+
+/// The base colour of a covering of `kind`: quiet greys, told apart by their texture.
+pub(crate) fn covering_color(kind: CoveringKind) -> Color32 {
+    match kind {
+        CoveringKind::HeatShrink => Color32::from_rgb(52, 52, 58),
+        CoveringKind::Tape => Color32::from_rgb(66, 66, 72),
+        CoveringKind::Corrugated => Color32::from_rgb(62, 64, 70),
+        CoveringKind::Spiral => Color32::from_rgba_unmultiplied(120, 122, 130, 90),
+        CoveringKind::Tubing => Color32::from_rgb(104, 106, 114),
+        CoveringKind::Braid => Color32::from_rgb(74, 80, 94),
+        CoveringKind::Other => Color32::from_rgb(92, 92, 98),
+    }
+}
+
+/// The order coverings stack in, innermost first, so the outermost one paints last.
+fn stack_order(kind: CoveringKind) -> u8 {
+    match kind {
+        CoveringKind::HeatShrink => 0,
+        CoveringKind::Tape => 1,
+        CoveringKind::Spiral => 2,
+        CoveringKind::Braid => 3,
+        CoveringKind::Tubing => 4,
+        CoveringKind::Corrugated => 5,
+        CoveringKind::Other => 6,
+    }
+}
+
+const MARGIN: f32 = 90.0;
 /// The radius of a node dot, in points.
 const NODE: f32 = 7.0;
 /// The drawing scale when the nodes span no distance, in points per micrometre (0.5 per mm).
@@ -97,10 +144,198 @@ fn along(a: Pos2, b: Pos2, point: Pos2) -> f32 {
     if length <= f32::EPSILON { 0.0 } else { ((point - a).dot(span) / length).clamp(0.0, 1.0) }
 }
 
-/// The stroke width of a segment with bundle diameter `bundle_um`: 4 points bare, growing with
-/// the bundle up to 16.
-fn stroke_width(bundle_um: i64) -> f32 {
-    if bundle_um <= 0 { 4.0 } else { (3.0 + bundle_um as f32 / 1000.0 * 2.0).clamp(4.0, 16.0) }
+/// One band of a bare bundle: a wire, or a jacketed cable's wires as one band.
+struct Band {
+    color: Color32,
+    stripe: Option<Color32>,
+    /// Whether the band needs the thin outline of a black or white insulation.
+    outline: bool,
+    od_um: i64,
+}
+
+/// Whether colour code `code` is black or white, which needs an outline on one of the themes.
+fn black_or_white(code: &str) -> bool {
+    matches!(code.split(['/', '-', '+']).next().unwrap_or_default().trim().to_ascii_uppercase().as_str(), "BK" | "BLACK" | "WH" | "WHITE")
+}
+
+/// The bands of segment `segment` across its width, in wire order: each routed wire by its outer
+/// diameter (estimated from the gauge when unknown), a jacketed cable once.
+fn bands(harness: &Harness, segment: Uuid) -> Vec<Band> {
+    let mut out: Vec<Band> = Vec::new();
+    let mut cables = std::collections::BTreeSet::new();
+    for wire in harness.wires.iter().filter(|wire| wire.path.contains(&segment)) {
+        let jacket = harness.groups.iter().find_map(|group| match group.kind {
+            GroupKind::Cable { jacket_od_um } if jacket_od_um > 0 && group.members.contains(&wire.id) => Some((group.id, jacket_od_um)),
+            _ => None,
+        });
+        match jacket {
+            Some((cable, od_um)) => {
+                if cables.insert(cable) {
+                    out.push(Band { color: JACKET, stripe: None, outline: false, od_um });
+                }
+            }
+            None => out.push(Band {
+                color: wire_color(&wire.color),
+                stripe: (!wire.stripe.is_empty()).then(|| wire_color(&wire.stripe)),
+                outline: black_or_white(&wire.color),
+                od_um: wire.od_um.unwrap_or_else(|| estimate_od_um(wire.gauge)),
+            }),
+        }
+    }
+    out
+}
+
+/// The terminal shape of `plug`: its `terminal_kind`, else a guess from its description, else a
+/// loose wire end.
+fn terminal_kind(plug: &Plug) -> TerminalKind {
+    if let Some(kind) = plug.terminal_kind {
+        return kind;
+    }
+    let text = plug.item.description.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    if has(&["ring", "eyelet"]) {
+        TerminalKind::Ring
+    } else if has(&["spade", "fork"]) {
+        TerminalKind::Spade
+    } else if has(&["ferrule"]) {
+        TerminalKind::Ferrule
+    } else if has(&["quick", "faston", "tab"]) {
+        TerminalKind::QuickConnect
+    } else {
+        TerminalKind::Loose
+    }
+}
+
+/// A rectangle from `base` running `length` along unit `out` and `width` across it, as a filled
+/// shape with an outline.
+fn oriented_box(base: Pos2, out: Vec2, length: f32, width: f32, fill: Color32, stroke: Stroke) -> Shape {
+    let across = out.rot90() * (width / 2.0);
+    let points = vec![base + across, base + out * length + across, base + out * length - across, base - across];
+    Shape::convex_polygon(points, fill, stroke)
+}
+
+/// Paint plug `plug` at node point `at`, its wire exit toward the bundle and its body along `out`
+/// (from the bundle outward). `dim` fades the colours; `wire` is the colour of its first wire,
+/// for a loose end.
+fn paint_plug(painter: &egui::Painter, plug: &Plug, at: Pos2, out: Vec2, dim: &dyn Fn(Color32) -> Color32, wire: Color32) {
+    let (part, metal, edge) = (dim(PART), dim(METAL), Stroke::new(1.0, dim(OUTLINE)));
+    if plug.kind == PlugKind::Connector {
+        let across = (8.0 + 4.0 * plug.cavities.len() as f32).clamp(18.0, 48.0);
+        painter.add(oriented_box(at, out, 24.0, across, part, edge));
+        // The cavity row at the wire exit face.
+        let count = plug.cavities.len().clamp(1, 12);
+        for index in 0..count {
+            let offset = (index as f32 + 0.5) / count as f32 - 0.5;
+            let mark = at + out * 3.0 + out.rot90() * (offset * (across - 6.0));
+            painter.circle_filled(mark, 1.4, metal);
+        }
+        return;
+    }
+    let barrel = |length: f32, width: f32| painter.add(oriented_box(at, out, length, width, part, edge));
+    match terminal_kind(plug) {
+        TerminalKind::Ring => {
+            barrel(9.0, 7.0);
+            let center = at + out * 16.0;
+            painter.circle_stroke(center, 5.5, Stroke::new(3.0, metal));
+        }
+        TerminalKind::Spade => {
+            barrel(9.0, 7.0);
+            for side in [-1.0, 1.0] {
+                let base = at + out * 9.0 + out.rot90() * (side * 3.0);
+                painter.line_segment([base, base + out * 11.0], Stroke::new(2.5, metal));
+            }
+        }
+        TerminalKind::Ferrule => {
+            barrel(7.0, 7.0);
+            painter.add(oriented_box(at + out * 7.0, out, 12.0, 3.5, metal, Stroke::NONE));
+        }
+        TerminalKind::QuickConnect => {
+            barrel(9.0, 7.0);
+            painter.add(oriented_box(at + out * 9.0, out, 13.0, 8.0, metal, Stroke::NONE));
+            painter.circle_filled(at + out * 16.0, 1.5, dim(PART));
+        }
+        TerminalKind::Loose => {
+            // Insulation in the wire colour, then the bare conductor at half its width.
+            painter.add(oriented_box(at, out, 10.0, 5.0, dim(wire), Stroke::NONE));
+            painter.add(oriented_box(at + out * 10.0, out, 6.0, 2.5, dim(COPPER), Stroke::NONE));
+        }
+    }
+}
+
+/// Paint the texture of a covering of `kind` from `a` to `b` (unit `dir`), `width` points across.
+fn paint_texture(painter: &egui::Painter, kind: CoveringKind, a: Pos2, b: Pos2, width: f32, dim: &dyn Fn(Color32) -> Color32) {
+    let span = (b - a).length();
+    let dir = (b - a) / span.max(f32::EPSILON);
+    let across = dir.rot90() * (width / 2.0);
+    let base = covering_color(kind);
+    let ink = dim(Color32::from_rgb(base.r().saturating_add(56), base.g().saturating_add(56), base.b().saturating_add(56)));
+    let at = |along: f32| a + dir * along.clamp(0.0, span);
+    // Lines across, each leaning `lean` points along the bundle from one edge to the other.
+    let hatch = |step: f32, lean: f32, stroke: f32| {
+        let mut along = 0.0;
+        while along <= span {
+            painter.line_segment([at(along) - across, at(along + lean) + across], Stroke::new(stroke, ink));
+            along += step;
+        }
+    };
+    match kind {
+        CoveringKind::Corrugated => hatch(4.0, 0.0, 1.5),
+        CoveringKind::Spiral => hatch(8.0, width * 0.8, 2.0),
+        CoveringKind::Tape => hatch(5.0, width * 0.5, 3.0),
+        CoveringKind::Braid => {
+            hatch(5.0, width * 0.6, 1.0);
+            hatch(5.0, -width * 0.6, 1.0);
+        }
+        CoveringKind::HeatShrink | CoveringKind::Tubing | CoveringKind::Other => {
+            for side in [-1.0, 1.0] {
+                painter.line_segment([a + across * side * 0.8, b + across * side * 0.8], Stroke::new(1.0, ink));
+            }
+        }
+    }
+}
+
+/// Paint `text` centred on `center`, turned to run along `dir` and kept upright.
+fn along_text(painter: &egui::Painter, text: String, center: Pos2, dir: Vec2, color: Color32) {
+    let mut angle = dir.y.atan2(dir.x);
+    if angle > std::f32::consts::FRAC_PI_2 {
+        angle -= std::f32::consts::PI;
+    } else if angle <= -std::f32::consts::FRAC_PI_2 {
+        angle += std::f32::consts::PI;
+    }
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(10.5), color);
+    let half = galley.size() / 2.0;
+    let pos = center - egui::emath::Rot2::from_angle(angle) * half;
+    painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
+}
+
+/// The kind of a covering on `segment` that reaches its end at node `node`, if one does.
+fn touching(segment: &Segment, node: Uuid) -> Option<CoveringKind> {
+    let at_end = |covering: &&pcbcraft_engine::harness::model::Covering| {
+        (segment.from == node && covering.start_um <= 0) || (segment.to == node && covering.end_um >= segment.length.nominal_um)
+    };
+    segment.coverings.iter().filter(at_end).max_by_key(|covering| stack_order(covering.kind)).map(|covering| covering.kind)
+}
+
+/// Paint the bands of a bare segment from `ends[0]` to `ends[1]`, side by side across `width`,
+/// each as wide as its share of the diameters.
+fn paint_bands(painter: &egui::Painter, harness: &Harness, segment: Uuid, ends: [Pos2; 2], width: f32, dim: &dyn Fn(Color32) -> Color32) {
+    let bands = bands(harness, segment);
+    let total: i64 = bands.iter().map(|band| band.od_um.max(1)).sum();
+    let across = (ends[1] - ends[0]).normalized().rot90();
+    let mut offset = -width / 2.0;
+    for band in &bands {
+        let share = width * band.od_um.max(1) as f32 / total.max(1) as f32;
+        let shift = across * (offset + share / 2.0);
+        let line = [ends[0] + shift, ends[1] + shift];
+        if band.outline {
+            painter.line_segment(line, Stroke::new(share + 1.0, dim(OUTLINE)));
+        }
+        painter.line_segment(line, Stroke::new(share, dim(band.color)));
+        if let Some(stripe) = band.stripe {
+            painter.line_segment(line, Stroke::new((share / 3.0).max(1.0), dim(stripe)));
+        }
+        offset += share;
+    }
 }
 
 /// Paint the layout of `harness` in `area` and return the person's click, if any. `chosen` is the
@@ -122,32 +357,59 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     }
     let view = View::fit(harness, area);
     let at = |id: Uuid| harness.nodes.iter().find(|node| node.id == id).map(|node| view.screen(node.position));
-    let path: Vec<Uuid> = harness.wires.iter().filter(|wire| chosen.contains(&wire.id)).flat_map(|wire| wire.path.iter().copied()).collect();
-    let covering = egui::Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 110);
+    // A selected plug lights the wires that end on it; a selected wire lights itself. Either dims the rest.
+    let on_plug = |wire: &pcbcraft_engine::harness::model::Wire, plug: Uuid| {
+        [&wire.from, &wire.to].into_iter().any(|end| matches!(end, pcbcraft_engine::harness::model::End::Cavity { plug: p, .. } if *p == plug))
+    };
+    let plugs: Vec<Uuid> = harness.plugs.iter().filter(|plug| chosen.contains(&plug.id)).map(|plug| plug.id).collect();
+    let lit: Vec<&pcbcraft_engine::harness::model::Wire> =
+        harness.wires.iter().filter(|wire| !wire.path.is_empty() && plugs.iter().any(|plug| on_plug(wire, *plug))).collect();
+    let alone: Vec<&pcbcraft_engine::harness::model::Wire> = harness.wires.iter().filter(|wire| chosen.contains(&wire.id)).collect();
+    let focus = !plugs.is_empty() || !alone.is_empty();
+    let dim = |color: Color32| if focus { color.gamma_multiply(DIM) } else { color };
+    let mut widths: BTreeMap<Uuid, f32> = BTreeMap::new();
     for segment in &harness.segments {
         let (Some(a), Some(b)) = (at(segment.from), at(segment.to)) else { continue };
-        let on_path = path.contains(&segment.id);
-        let width = stroke_width(pcbcraft_engine::harness::geometry::segment_bundle_um(harness, segment.id));
-        painter.line_segment([a, b], Stroke::new(if on_path { width + 3.0 } else { width }, if on_path { t.accent } else { t.text_dim }));
+        let bundle_um = segment_bundle_um(harness, segment.id);
+        let width = drawn_width_pt(bundle_um);
+        widths.insert(segment.id, width);
+        let dir = (b - a).normalized();
+        let across = dir.rot90();
         let point = |um: i64| a + (b - a) * (um as f32 / segment.length.nominal_um.max(1) as f32).clamp(0.0, 1.0);
-        for band in &segment.coverings {
-            painter.line_segment([point(band.start_um), point(band.end_um)], Stroke::new(width + 8.0, covering));
+        if bundle_um <= 0 {
+            painter.extend(Shape::dashed_line(&[a, b], Stroke::new(2.0, dim(EMPTY)), 6.0, 5.0));
+        } else {
+            paint_bands(&painter, harness, segment.id, [a, b], width, &dim);
         }
+        let mut coverings: Vec<_> = segment.coverings.iter().collect();
+        coverings.sort_by_key(|covering| stack_order(covering.kind));
+        let mut walls = 0;
+        for covering in coverings {
+            walls += covering.wall_um.saturating_mul(2);
+            let dressed = drawn_width_pt(bundle_um.saturating_add(walls));
+            let (start, end) = (point(covering.start_um), point(covering.end_um));
+            painter.line_segment([start, end], Stroke::new(dressed, dim(covering_color(covering.kind))));
+            paint_texture(&painter, covering.kind, start, end, dressed, &dim);
+            widths.insert(segment.id, dressed);
+        }
+        // The bundle name runs along the segment on the side away from the length tag.
+        let below = if across.y < 0.0 { -across } else { across };
+        let middle = a + (b - a) / 2.0;
+        let outer = widths.get(&segment.id).copied().unwrap_or(width);
+        let lit_here = lit.iter().filter(|wire| wire.path.contains(&segment.id)).count() as f32 * 4.0;
+        along_text(&painter, harness.segment_name(segment), middle + below * (outer / 2.0 + 9.0 + lit_here), dir, dim(t.text_dim));
         // The length tag goes under the dress marks, so a clip or label at mid-segment stays readable.
         let label = with_tolerance(&segment.length);
-        let galley = painter.layout_no_wrap(label, egui::FontId::proportional(12.0), t.text);
-        let middle = a + (b - a) / 2.0;
-        let rect = Rect::from_center_size(middle - vec2(0.0, galley.size().y / 2.0 + 6.0), galley.size() + vec2(8.0, 4.0));
+        let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), t.text);
+        let rect = Rect::from_center_size(middle - below * (outer / 2.0 + galley.size().y / 2.0 + 6.0), galley.size() + vec2(8.0, 4.0));
         painter.rect_filled(rect, 3.0, t.panel);
         painter.galley(rect.min + vec2(4.0, 2.0), galley, t.text);
-        let across = (b - a).normalized().rot90();
         for clip in harness.clips.iter().filter(|clip| clip.segment == segment.id) {
             let at = point(clip.at_um);
-            painter.line_segment([at - across * (width + 7.0), at + across * (width + 7.0)], Stroke::new(3.0, t.text));
+            painter.line_segment([at - across * (outer / 2.0 + 5.0), at + across * (outer / 2.0 + 5.0)], Stroke::new(3.0, dim(t.text)));
             // The length tag sits above the segment, so the clip name goes on the lower side.
-            let below = if across.y < 0.0 { -across } else { across };
             let galley = painter.layout_no_wrap(clip.designator.clone(), egui::FontId::proportional(11.0), t.text);
-            let name = Rect::from_center_size(at + below * (width + 16.0), galley.size() + vec2(6.0, 2.0));
+            let name = Rect::from_center_size(at + below * (outer / 2.0 + 22.0), galley.size() + vec2(6.0, 2.0));
             painter.rect_filled(name, 2.0, t.panel);
             painter.galley(name.min + vec2(3.0, 1.0), galley, t.text);
         }
@@ -157,7 +419,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
                 continue;
             }
             let at = point(um);
-            let tip = at - across * (width + 16.0);
+            let tip = at - below * (outer / 2.0 + 14.0);
             painter.line_segment([at, tip], Stroke::new(1.0, t.text));
             let galley = painter.layout_no_wrap(format!("{} {}", label.designator, label.text), egui::FontId::proportional(11.0), t.text);
             let flag = Rect::from_min_size(tip - vec2(0.0, galley.size().y + 4.0), galley.size() + vec2(8.0, 4.0));
@@ -165,11 +427,39 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             painter.galley(flag.min + vec2(4.0, 2.0), galley, t.text);
         }
     }
+    // Lit wires: a selected plug's wires beside the bundles, a selected wire alone along the centres.
+    for (index, wire) in lit.iter().enumerate() {
+        let color = wire_color(&wire.color);
+        for segment in wire.path.iter().filter_map(|id| harness.segments.iter().find(|segment| segment.id == *id)) {
+            let (Some(a), Some(b)) = (at(segment.from), at(segment.to)) else { continue };
+            // On the side of the bundle name, away from the length tag.
+            let across = (b - a).normalized().rot90();
+            let below = if across.y < 0.0 { -across } else { across };
+            let side = below * (widths.get(&segment.id).copied().unwrap_or(4.0) / 2.0 + 3.0 + index as f32 * 4.0);
+            if black_or_white(&wire.color) {
+                painter.line_segment([a + side, b + side], Stroke::new(4.0, OUTLINE));
+            }
+            painter.line_segment([a + side, b + side], Stroke::new(2.5, color));
+        }
+    }
+    for wire in alone.iter().filter(|wire| plugs.is_empty() && !wire.path.is_empty()) {
+        for segment in wire.path.iter().filter_map(|id| harness.segments.iter().find(|segment| segment.id == *id)) {
+            let (Some(a), Some(b)) = (at(segment.from), at(segment.to)) else { continue };
+            if black_or_white(&wire.color) {
+                painter.line_segment([a, b], Stroke::new(4.5, OUTLINE));
+            }
+            painter.line_segment([a, b], Stroke::new(3.0, wire_color(&wire.color)));
+        }
+    }
     let mut action = None;
     for node in &harness.nodes {
         let point = view.screen(node.position);
+        let plug = match node.at {
+            Some(NodeAt::Plug(id)) => harness.plugs.iter().find(|plug| plug.id == id),
+            _ => None,
+        };
         let what = match node.at {
-            Some(NodeAt::Plug(id)) => harness.plugs.iter().find(|plug| plug.id == id).map(|plug| plug.designator.as_str()),
+            Some(NodeAt::Plug(_)) => plug.map(|plug| plug.designator.as_str()),
             Some(NodeAt::Splice(id)) => harness.splices.iter().find(|splice| splice.id == id).map(|splice| splice.designator.as_str()),
             _ => None,
         };
@@ -177,18 +467,58 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         let hit = Rect::from_center_size(point, vec2(NODE * 3.0, NODE * 3.0));
         let response = ui.interact(hit, ui.scope_id().with(("harness_node", node.id)), Sense::click());
         pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.node.{}", node.name));
-        let ring = if marked || response.hovered() { t.accent } else { t.text_dim };
-        if what.is_some() {
-            painter.rect_filled(Rect::from_center_size(point, vec2(NODE * 2.0, NODE * 2.0)), 2.0, t.text);
-        } else {
-            painter.circle_filled(point, NODE, t.panel);
+        // Each segment at the node, as the direction toward it and its drawn width.
+        let arms: Vec<(Vec2, f32, Option<CoveringKind>)> = harness
+            .segments
+            .iter()
+            .filter(|segment| segment.from == node.id || segment.to == node.id)
+            .filter_map(|segment| {
+                let other = at(if segment.from == node.id { segment.to } else { segment.from })?;
+                Some(((other - point).normalized(), widths.get(&segment.id).copied().unwrap_or(4.0), touching(segment, node.id)))
+            })
+            .collect();
+        let chosen_here = plug.is_some_and(|plug| chosen.contains(&plug.id));
+        match plug {
+            Some(plug) => {
+                let out = arms.first().map_or(vec2(-1.0, 0.0), |(toward, ..)| -*toward);
+                let first = harness.wires.iter().find(|wire| on_plug(wire, plug.id)).map_or(OUTLINE, |wire| wire_color(&wire.color));
+                let keep = |color: Color32| if chosen_here { color } else { dim(color) };
+                paint_plug(&painter, plug, point, out, &keep, first);
+            }
+            None if node.at.is_some() => {
+                painter.circle_filled(point, NODE * 0.8, dim(t.text));
+            }
+            None => {
+                // One joined shape: an arm per segment as wide as its bundle, a centre that fits them.
+                let color = arms.iter().find_map(|(.., kind)| kind.map(covering_color)).unwrap_or(JUNCTION);
+                let widest = arms.iter().map(|(_, width, _)| *width).fold(4.0, f32::max);
+                for (toward, width, _) in &arms {
+                    painter.line_segment([point, point + *toward * (widest / 2.0 + 7.0)], Stroke::new(*width + 2.0, dim(color)));
+                }
+                painter.circle_filled(point, widest / 2.0 + 2.0, dim(color));
+            }
         }
-        painter.circle_stroke(point, NODE + 2.0, Stroke::new(if marked { 2.5 } else { 1.5 }, ring));
+        if chosen_here {
+            painter.circle_stroke(point, NODE + 6.0, Stroke::new(2.0, t.text.gamma_multiply(0.6)));
+        }
+        if marked || response.hovered() {
+            painter.circle_stroke(point, NODE + 2.0, Stroke::new(if marked { 2.5 } else { 1.5 }, t.accent));
+        }
         let caption = match what {
             Some(designator) => format!("{}  {designator}", node.name),
             None => node.name.clone(),
         };
-        painter.text(point + vec2(0.0, NODE + 5.0), egui::Align2::CENTER_TOP, caption, egui::FontId::proportional(12.0), t.text);
+        // The caption sits on the side away from the bundles, past a plug's body.
+        let away = arms.iter().fold(Vec2::ZERO, |sum, (toward, ..)| sum - *toward);
+        let away = if away.length() > 0.1 { away.normalized() } else { vec2(0.0, 1.0) };
+        let reach = if plug.is_some() { 32.0 } else { NODE + 8.0 };
+        let anchor = match (away.x.abs() > away.y.abs(), away.x < 0.0, away.y < 0.0) {
+            (true, true, _) => egui::Align2::RIGHT_CENTER,
+            (true, false, _) => egui::Align2::LEFT_CENTER,
+            (false, _, true) => egui::Align2::CENTER_BOTTOM,
+            (false, _, false) => egui::Align2::CENTER_TOP,
+        };
+        painter.text(point + away * reach, anchor, caption, egui::FontId::proportional(11.0), t.text);
         if response.clicked() {
             action = Some(Action::Node(node.name.clone()));
         }
@@ -217,6 +547,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         && let (Some(a), Some(b)) = (at(segment.from), at(segment.to))
     {
         // Preview the range a drag along a segment covers.
+        let covering = Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 110);
         painter.line_segment([a + (b - a) * along(a, b, start), a + (b - a) * along(a, b, now)], Stroke::new(10.0, covering));
     }
     if background.drag_stopped()
@@ -245,8 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn stroke_follows_bundle_and_points_project_on_segments() {
-        assert_eq!((stroke_width(0), stroke_width(2_500), stroke_width(50_000)), (4.0, 8.0, 16.0));
+    fn points_project_on_segments() {
         let (a, b) = (Pos2::new(0.0, 0.0), Pos2::new(100.0, 0.0));
         assert_eq!((along(a, b, Pos2::new(25.0, 9.0)), along(a, b, Pos2::new(-5.0, 0.0)), along(a, a, b)), (0.25, 0.0, 0.0));
     }

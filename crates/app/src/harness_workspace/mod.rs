@@ -1,10 +1,10 @@
 //! The Harness workspace: a project-scoped service pane for wire harnesses. Every action runs an
 //! engine `harness.*` command, so the GUI and MCP share one revision check and one undo history.
 mod board_pick;
-mod canvas;
+pub(crate) mod canvas;
 mod check_pane;
 pub(crate) mod dialogs;
-mod layout;
+pub(crate) mod layout;
 mod outputs;
 mod tables;
 pub(crate) mod tools;
@@ -616,7 +616,16 @@ impl PcbApp {
                     Err(error) => self.message = Some(error),
                 },
             },
-            Action::Node(_) => {}
+            // A node click selects the plug or splice there, which lights its wires on the layout.
+            Action::Node(node) => {
+                let at = shown.as_ref().and_then(|harness| harness.node(&node)).and_then(|node| node.at);
+                (state.selection, state.marked) = match at {
+                    Some(pcbcraft_engine::harness::model::NodeAt::Plug(id) | pcbcraft_engine::harness::model::NodeAt::Splice(id)) => {
+                        (Some(id), Vec::new())
+                    }
+                    _ => (None, Vec::new()),
+                };
+            }
             Action::Segment(segment, fraction, _) if matches!(state.tool, Tool::Clip | Tool::Label) => {
                 let Some(at_um) = self.segment_point(id, &segment, fraction) else { return };
                 let Some(state) = self.views.view(id).and_then(|view| view.harness.as_ref()) else { return };

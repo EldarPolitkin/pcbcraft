@@ -151,7 +151,7 @@ pub(crate) enum Parameter {
 }
 
 /// The fields of a `harness.dress` covering, clip and label object, and the ones each needs.
-const COVERING_FIELDS: [&str; 8] = ["part", "description", "manufacturer", "mpn", "inner_d_um", "wall_um", "start_um", "end_um"];
+const COVERING_FIELDS: [&str; 9] = ["part", "description", "manufacturer", "mpn", "kind", "inner_d_um", "wall_um", "start_um", "end_um"];
 const CLIP_FIELDS: [&str; 8] = ["part", "description", "manufacturer", "mpn", "designator", "at_um", "bundle_min_um", "bundle_max_um"];
 const LABEL_FIELDS: [&str; 8] = ["part", "description", "manufacturer", "mpn", "designator", "text", "on", "at_um"];
 
@@ -354,7 +354,7 @@ impl Parameter {
             Self::Segments => "must list up to 4096 segment UUIDs or node-name pairs such as N1-N2; [] unroutes",
             Self::Permille => "must be thousandths, 0 to 1000",
             Self::Covering => {
-                "must be {start_um, end_um} with optional part, description, manufacturer, mpn, inner_d_um and wall_um; lengths in micrometres"
+                "must be {start_um, end_um} with optional part, description, manufacturer, mpn, kind, inner_d_um and wall_um; lengths in micrometres"
             }
             Self::Clip => "must be {at_um} with optional part, description, manufacturer, mpn, designator, bundle_min_um and bundle_max_um",
             Self::Label => {
@@ -459,6 +459,7 @@ pub(crate) const COMMANDS: [Command; 30] = [
             param("spec", false, "Wire spec part {library, id, revision}, such as harness-basics wire-txl-20", Parameter::Part),
             param("gauge", false, "Gauge when no spec is given: AWG number, {\"awg\":N} or {\"mm2_milli\":N}", Parameter::Gauge),
             param("color", false, "Insulation colour code such as BK or GN", Parameter::Text),
+            param("stripe", false, "Stripe colour code over the insulation colour, such as WH; empty for none", Parameter::Text),
             param("net", false, "Net name the wire carries", Parameter::Text),
             param("designator", false, "Designator; default the next free W<n>", Parameter::Text),
             Param { name: "spare", required: false, summary: "A spare wire, default false", kind: ParamKind::Flag },
@@ -471,7 +472,7 @@ pub(crate) const COMMANDS: [Command; 30] = [
     Command {
         id: SET_ITEM,
         title: "Set Harness Item",
-        summary: "Change fields of one plug, wire, segment or node in one undo step. Plug fields: designator, description, manufacturer, mpn, part, labels. Wire fields: designator, color, net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
+        summary: "Change fields of one plug, wire, segment or node in one undo step. Plug fields: designator, description, manufacturer, mpn, part, labels, terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -665,7 +666,7 @@ pub(crate) const COMMANDS: [Command; 30] = [
     Command {
         id: DRESS,
         title: "Dress Harness",
-        summary: "Add one covering, clip or label in one undo step; give exactly one of them. A covering (sleeve, tube, tape) runs from start_um to end_um along the segment, measured from its first node; a clip (K1, ...) sits at at_um on the segment; a label (L1, ...) is on a wire or plug (`on`) or at at_um on the segment. A range or point off the segment is refused with harness.range_outside_segment. A harness-basics covering, clip or label part gives the description, the covering's inner diameter and wall, and the clip's bundle range. harness.inspect lists each segment's bundle diameter (1.155 * sqrt(sum d^2) of its routed wires) and each covering's fill in `segments`; the BOM lists coverings in metres, clips and labels in pieces. Returns the new item's `id` and `designator` in `covering`, `clip` or `label`.",
+        summary: "Add one covering, clip or label in one undo step; give exactly one of them. A covering (sleeve, tube, tape) runs from start_um to end_um along the segment, measured from its first node; a clip (K1, ...) sits at at_um on the segment; a label (L1, ...) is on a wire or plug (`on`) or at at_um on the segment. A range or point off the segment is refused with harness.range_outside_segment. A harness-basics covering, clip or label part gives the description, the covering's kind, inner diameter and wall, and the clip's bundle range; a covering with no wall takes its kind's typical wall, and an unknown kind is refused with harness.unknown_kind. harness.inspect lists each segment's bundle diameter (1.155 * sqrt(sum d^2) of its routed wires) and each covering's fill in `segments`; the BOM lists coverings in metres, clips and labels in pieces. Returns the new item's `id` and `designator` in `covering`, `clip` or `label`.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -673,7 +674,7 @@ pub(crate) const COMMANDS: [Command; 30] = [
             param(
                 "covering",
                 false,
-                "Covering {start_um, end_um, part?, description?, manufacturer?, mpn?, inner_d_um?, wall_um?}",
+                "Covering {start_um, end_um, part?, description?, manufacturer?, mpn?, kind? (heat_shrink, tape, corrugated, spiral, tubing, braid, other), inner_d_um?, wall_um?}",
                 Parameter::Covering,
             ),
             param(

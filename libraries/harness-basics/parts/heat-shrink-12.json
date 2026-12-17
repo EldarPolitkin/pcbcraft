@@ -18,6 +18,10 @@
     }
   },
   "fixed_parameters": {
+    "harness-basics:covering-kind": {
+      "type": "choice",
+      "value": "heat-shrink"
+    },
     "harness-basics:inner-diameter-min": {
       "type": "quantity",
       "value": "0.004",

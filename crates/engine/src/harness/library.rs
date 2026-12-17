@@ -55,6 +55,8 @@ pub fn wire_spec(libraries: &Catalog, reference: &DefinitionRef) -> Result<WireS
 pub const INNER_DIAMETER_MAX: &str = "harness-basics:inner-diameter-max";
 /// A covering part's wall thickness, a length in metres.
 pub const WALL: &str = "harness-basics:wall";
+/// What a covering part is, a choice such as `braid` or `heat-shrink`.
+pub const COVERING_KIND: &str = "harness-basics:covering-kind";
 /// The tightest bend radius a covering part takes, a length in metres.
 pub const BEND_RADIUS_MIN: &str = "harness-basics:bend-radius-min";
 /// The smallest bundle a clip holds, a length in metres.
@@ -68,10 +70,13 @@ pub const BUNDLE_MAX: &str = "harness-basics:bundle-max";
 pub struct DressSpec {
     pub item: ItemPart,
     pub lengths: std::collections::BTreeMap<&'static str, Um>,
+    /// The [`COVERING_KIND`] choice a covering part states.
+    pub kind: Option<String>,
 }
 
 /// Read the covering, clip or label part `reference` from the catalog: its description and the
-/// lengths it states of [`INNER_DIAMETER_MAX`], [`WALL`], [`BUNDLE_MIN`] and [`BUNDLE_MAX`].
+/// lengths it states of [`INNER_DIAMETER_MAX`], [`WALL`], [`BUNDLE_MIN`] and [`BUNDLE_MAX`], and
+/// a covering's [`COVERING_KIND`].
 pub fn dress_spec(libraries: &Catalog, reference: &DefinitionRef) -> Result<DressSpec, String> {
     let key = Reference { library: reference.library.clone(), id: reference.id.clone(), revision: reference.revision };
     let part = &libraries.resolve_part(&key)?.definition;
@@ -83,8 +88,12 @@ pub fn dress_spec(libraries: &Catalog, reference: &DefinitionRef) -> Result<Dres
             lengths.insert(field, metres_to_um(value).ok_or_else(|| format!("Part {} has an invalid {field} {value}.", part.name))?);
         }
     }
+    let kind = match part.fixed_parameters.get(COVERING_KIND) {
+        Some(Value::Choice { value }) => Some(value.clone()),
+        _ => None,
+    };
     let description = part.description.clone().unwrap_or_else(|| part.name.clone());
-    Ok(DressSpec { item: ItemPart { part: Some(reference.clone()), description, ..ItemPart::default() }, lengths })
+    Ok(DressSpec { item: ItemPart { part: Some(reference.clone()), description, ..ItemPart::default() }, lengths, kind })
 }
 
 /// A plain decimal length in metres (`"0.00133"`) as whole micrometres, rounded half away from

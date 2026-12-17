@@ -858,3 +858,93 @@ fn output_preview_shows_only_on_outputs_tab() {
     h.run();
     assert!(!handles(&mut h, "harness.bom.row.").is_empty(), "Outputs shows the preview again");
 }
+
+/// The line segments painted on the layout canvas, with their stroke.
+fn layout_lines(h: &Harness<'_, PcbApp>) -> Vec<([egui::Pos2; 2], egui::Stroke)> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::LineSegment { points, stroke } => Some((*points, *stroke)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `two_nodes` with segment N1-N2 1000 mm and nothing routed on it.
+fn empty_segment() -> Harness<'static, PcbApp> {
+    let mut h = two_nodes();
+    harness_edit(&mut h, "harness.add_segment", json!({"from":"N1","to":"N2","length_um":1_000_000}));
+    h.run();
+    h
+}
+
+/// The fit row of N1-N2 from `harness.inspect`.
+fn n1_n2_fit(h: &mut Harness<'_, PcbApp>) -> Value {
+    command(h, "harness.inspect", json!({"harness":"Cable A"})).unwrap()["segments"][0].clone()
+}
+
+#[test]
+fn empty_segment_is_dashed() {
+    let mut h = empty_segment();
+    let ((x1, _), (x2, _)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
+    let dashes = layout_lines(&h)
+        .into_iter()
+        .filter(|(points, stroke)| stroke.color == crate::harness_workspace::layout::EMPTY && points[0].x as f64 > x1 && (points[1].x as f64) < x2)
+        .count();
+    assert!(dashes >= 3, "an empty segment is drawn as dashes, found {dashes}");
+}
+
+/// `empty_segment` with W1 X1:6-T1 BK and W2 X1:7-open GN, both routed on N1-N2.
+fn two_wire_segment() -> Harness<'static, PcbApp> {
+    let mut h = empty_segment();
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:7","to":"open","gauge":20}));
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"color":"BK"}}));
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W2","fields":{"color":"GN"}}));
+    harness_edit(&mut h, "harness.route_wire", json!({"wire":"W1"}));
+    harness_edit(&mut h, "harness.route_wire", json!({"wire":"W2","segments":["N1-N2"]}));
+    h.run();
+    h
+}
+
+#[test]
+fn two_wire_segment_shows_two_insulation_bands() {
+    let mut h = two_wire_segment();
+    let color = crate::harness_workspace::canvas::wire_color;
+    let lines = layout_lines(&h);
+    let band = |code: &str| lines.iter().find(|(_, stroke)| stroke.color == color(code)).copied().unwrap_or_else(|| panic!("no {code} band"));
+    let (black, green) = (band("BK"), band("GN"));
+    // Side by side: parallel, offset across the segment by half of both widths.
+    let gap = (black.0[0].y - green.0[0].y).abs();
+    assert!((gap - (black.1.width + green.1.width) / 2.0).abs() < 0.01, "bands {black:?} {green:?}");
+    let bare = n1_n2_fit(&mut h)["bare_pt"].as_f64().unwrap() as f32;
+    assert!((black.1.width + green.1.width - bare).abs() < 0.01, "the bands fill the bare bundle width {bare}");
+}
+
+#[test]
+fn braided_segment_is_wider_than_bare_by_two_walls() {
+    let mut h = two_wire_segment();
+    let sleeve = json!({"library":"harness-basics","id":"sleeve-braid-10","revision":1});
+    harness_edit(&mut h, "harness.dress", json!({"segment":"N1-N2","covering":{"part":sleeve,"start_um":200_000,"end_um":800_000}}));
+    h.run();
+    let fit = n1_n2_fit(&mut h);
+    let (bare, drawn) = (fit["bare_pt"].as_f64().unwrap() as f32, fit["drawn_pt"].as_f64().unwrap() as f32);
+    let braid = layout_lines(&h)
+        .into_iter()
+        .filter(|(_, stroke)| stroke.color == crate::harness_workspace::layout::covering_color(pcbcraft_engine::harness::model::CoveringKind::Braid))
+        .map(|(_, stroke)| stroke.width)
+        .fold(0.0, f32::max);
+    assert!(drawn > bare && (braid - drawn).abs() < 0.01, "braid {braid} pt, drawn {drawn} pt, bare {bare} pt");
+}
+
+#[test]
+fn selecting_a_plug_lights_its_wires_and_dims_the_rest() {
+    let mut h = two_wire_segment();
+    // T1 sits at N2 and carries W1 (BK) only.
+    live_click(&mut h, "harness.layout.node.N2");
+    let lines = layout_lines(&h);
+    let color = crate::harness_workspace::canvas::wire_color;
+    assert!(lines.iter().any(|(_, stroke)| stroke.color == color("BK")), "W1 is lit in its colour");
+    assert!(!lines.iter().any(|(_, stroke)| stroke.color == color("GN")), "W2 is not lit");
+    assert!(lines.iter().any(|(_, stroke)| stroke.color == color("GN").gamma_multiply(crate::harness_workspace::layout::DIM)), "W2 is dimmed");
+}

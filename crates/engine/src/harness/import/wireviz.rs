@@ -193,7 +193,17 @@ impl Reader {
             .enumerate()
             .map(|(index, name)| Cavity { name, label: labels.get(index).cloned().unwrap_or_default(), contact: None, plugged: false })
             .collect();
-        self.plugs.push(Plug { id: fresh()?, designator: designator.into(), kind, item, cavities, mates: None, accessories, position: None });
+        self.plugs.push(Plug {
+            id: fresh()?,
+            designator: designator.into(),
+            kind,
+            item,
+            cavities,
+            mates: None,
+            accessories,
+            position: None,
+            terminal_kind: None,
+        });
         Ok(())
     }
 
@@ -285,6 +295,7 @@ impl Reader {
                 spec: if group { ItemPart::default() } else { item.clone() },
                 gauge,
                 color,
+                stripe: String::new(),
                 net: None,
                 od_um: None,
                 from: End::Open,

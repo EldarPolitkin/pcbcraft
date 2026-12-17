@@ -49,6 +49,7 @@ fn end(harness: &mut Harness, created: &BTreeSet<Uuid>, text: &str, line: usize)
                 mates: None,
                 accessories: Vec::new(),
                 position: None,
+                terminal_kind: None,
             });
             harness.plugs.len() - 1
         }
@@ -165,6 +166,7 @@ pub fn apply(harness: &Harness, text: &str, separator: u8) -> Result<Harness, Im
             spec: ItemPart::default(),
             gauge,
             color: color.to_owned(),
+            stripe: String::new(),
             net: None,
             od_um: None,
             from: first,

@@ -6,8 +6,9 @@ use super::{
         SET_ITEM, SET_VARIANT, SYNC_BOARDS, TRACE,
     },
     model::{
-        Accessory, Cavity, Clip, Covering, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource, MAX_CAVITIES,
-        MAX_HARNESSES, MAX_ITEMS, Mate, Node, NodeAt, Plug, PlugKind, Qty, Segment, Um, Wire, next_designator, split_endpoint, valid_designator,
+        Accessory, Cavity, Clip, Covering, CoveringKind, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource,
+        MAX_CAVITIES, MAX_HARNESSES, MAX_ITEMS, Mate, Node, NodeAt, Plug, PlugKind, Qty, Segment, TerminalKind, Um, Wire, next_designator,
+        split_endpoint, valid_designator,
     },
 };
 use crate::{CommandError, Project, Session, library::sources::Catalog, netlist::DefinitionRef};
@@ -157,7 +158,7 @@ fn new_plug(harness: &Harness, params: &Value) -> Result<Plug, CommandError> {
         manufacturer: text(params, "manufacturer"),
         mpn: text(params, "mpn"),
     };
-    Ok(Plug { id: crate::fresh_id()?, designator, kind, item, cavities, mates: None, accessories: Vec::new(), position: None })
+    Ok(Plug { id: crate::fresh_id()?, designator, kind, item, cavities, mates: None, accessories: Vec::new(), position: None, terminal_kind: None })
 }
 
 /// Build a new wire from `harness.add_wire` parameters, checking both ends.
@@ -191,6 +192,7 @@ fn new_wire(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Wi
         spec,
         gauge,
         color: text(params, "color"),
+        stripe: text(params, "stripe"),
         net,
         od_um,
         from,
@@ -233,6 +235,13 @@ fn set_plug(harness: &Harness, mut plug: Plug, fields: &Map<String, Value>) -> R
             "mpn" => plug.item.mpn = field_text(name, value)?,
             "part" if value.is_null() => plug.item.part = None,
             "part" => plug.item.part = Some(part(value)?),
+            "terminal_kind" if value.is_null() => plug.terminal_kind = None,
+            "terminal_kind" => {
+                let name = field_text(name, value)?;
+                plug.terminal_kind = Some(TerminalKind::parse(&name).ok_or_else(|| {
+                    refuse("harness.unknown_kind", format!("No terminal kind {name}; use ring, spade, ferrule, quick_connect or loose."))
+                })?);
+            }
             "labels" => {
                 let labels = value
                     .as_array()
@@ -261,6 +270,7 @@ fn set_wire(harness: &Harness, libraries: &Catalog, mut wire: Wire, fields: &Map
                 wire.designator = designator;
             }
             "color" => wire.color = field_text(name, value)?,
+            "stripe" => wire.stripe = field_text(name, value)?,
             "net" if value.is_null() => wire.net = None,
             "net" => wire.net = Some(field_text(name, value)?).filter(|net| !net.is_empty()),
             "gauge" => {
@@ -600,21 +610,21 @@ fn on_segment(segment: &Segment, name: &str, um: Um) -> Result<Um, CommandError>
     Ok(um)
 }
 
-/// The sourcing record of a dress item and its part's stated lengths: from its `part`, then its
+/// The sourcing record of a dress item, its part's stated lengths and covering kind: from its `part`, then its
 /// own `description`, `manufacturer` and `mpn` over the part's.
-fn dress_item(libraries: &Catalog, fields: &Value) -> Result<(ItemPart, BTreeMap<&'static str, Um>), CommandError> {
-    let (mut item, lengths) = if fields["part"].is_null() {
-        (ItemPart::default(), BTreeMap::new())
+fn dress_item(libraries: &Catalog, fields: &Value) -> Result<super::library::DressSpec, CommandError> {
+    let mut spec = if fields["part"].is_null() {
+        super::library::DressSpec { item: ItemPart::default(), lengths: BTreeMap::new(), kind: None }
     } else {
-        let spec = super::library::dress_spec(libraries, &part(&fields["part"])?).map_err(|reason| refuse("harness.invalid_spec", reason))?;
-        (spec.item, spec.lengths)
+        super::library::dress_spec(libraries, &part(&fields["part"])?).map_err(|reason| refuse("harness.invalid_spec", reason))?
     };
+    let item = &mut spec.item;
     for (name, slot) in [("description", &mut item.description), ("manufacturer", &mut item.manufacturer), ("mpn", &mut item.mpn)] {
         if let Some(text) = fields[name].as_str().map(str::trim).filter(|text| !text.is_empty()) {
             *slot = text.to_owned();
         }
     }
-    Ok((item, lengths))
+    Ok(spec)
 }
 
 /// A length field of a dress object, else the part's `field`, else zero.
@@ -638,7 +648,7 @@ fn dress(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Harne
         None => None,
     };
     let needs_segment = || segment.ok_or_else(|| CommandError::InvalidParams(format!("A {kind} needs `segment`, such as N1-N2.")));
-    let (item, lengths) = dress_item(libraries, fields)?;
+    let super::library::DressSpec { item, lengths, kind: part_kind } = dress_item(libraries, fields)?;
     let mut next = harness.clone();
     match kind {
         "covering" => {
@@ -648,10 +658,22 @@ fn dress(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Harne
                 return Err(refuse("harness.range_outside_segment", format!("A covering must end after it starts ({start_um} to {end_um} um).")));
             }
             on_segment(segment, "end_um", end_um)?;
+            // The kind given, else the part's, else other; the wall given, else the part's, else the kind's.
+            let kind = match fields["kind"].as_str().or(part_kind.as_deref()) {
+                Some(name) => CoveringKind::parse(name).ok_or_else(|| {
+                    refuse(
+                        "harness.unknown_kind",
+                        format!("No covering kind {name}; use heat_shrink, tape, corrugated, spiral, tubing, braid or other."),
+                    )
+                })?,
+                None => CoveringKind::Other,
+            };
+            let wall_um = fields["wall_um"].as_i64().or_else(|| lengths.get(WALL).copied()).unwrap_or_else(|| kind.default_wall_um());
             let covering = Covering {
                 id: crate::fresh_id()?,
+                kind,
                 inner_d_um: dress_um(fields, "inner_d_um", &lengths, INNER_DIAMETER_MAX),
-                wall_um: dress_um(fields, "wall_um", &lengths, WALL),
+                wall_um,
                 item,
                 start_um,
                 end_um,

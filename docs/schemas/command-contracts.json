@@ -922,6 +922,10 @@
             ],
             "type": "object"
           },
+          "stripe": {
+            "maxLength": 200,
+            "type": "string"
+          },
           "to": {
             "maxLength": 200,
             "minLength": 1,
@@ -1136,6 +1140,10 @@
                 "maximum": 1000000000,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "kind": {
+                "maxLength": 200,
+                "type": "string"
               },
               "manufacturer": {
                 "maxLength": 200,

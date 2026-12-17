@@ -30,7 +30,7 @@ const SPLICE_DOT: f32 = 6.0;
 
 /// The painted colour of a wire colour code (DIN IEC 60757 two-letter codes, or a few names).
 /// Unknown codes paint grey.
-pub(super) fn wire_color(code: &str) -> Color32 {
+pub(crate) fn wire_color(code: &str) -> Color32 {
     let first = code.split(['/', '-', '+']).next().unwrap_or_default().trim().to_ascii_uppercase();
     match first.as_str() {
         "BK" | "BLACK" => Color32::from_rgb(40, 40, 40),
