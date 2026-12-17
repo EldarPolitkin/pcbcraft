@@ -730,7 +730,10 @@ takes a UUID or a name. The commands run headless and live. See
 `harness.add_plug`, `harness.add_wire`, `harness.set_item` and
 `harness.delete_items` edit plugs and wires, one undo step each. Items take a
 UUID or a designator (`X1`, `W1`); a wire end is `X1:6`. `add_plug` and
-`add_wire` return the new item's `id` and `designator`. See
+`add_wire` return the new item's `id` and `designator`. `add_wire` also takes
+`description`, `manufacturer`, `mpn` and `length_um`, so a whole harness can be
+built with `add_plug`, `add_wire` and `add_accessory`. Every Harness ribbon
+button and key runs one of these commands. See
 [harness commands](harness/commands.md).
 
 `harness.import_wireviz` creates a harness from WireViz YAML text and returns

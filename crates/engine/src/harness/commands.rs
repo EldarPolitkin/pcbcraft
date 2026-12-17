@@ -450,7 +450,7 @@ pub(crate) const COMMANDS: [Command; 30] = [
     Command {
         id: ADD_WIRE,
         title: "Add Harness Wire",
-        summary: "Add one wire from a plug cavity to another, such as X1:6 to T1:1, in one undo step. An end may also be a splice (S1) or open, such as a spare wire; at most one end is open. A cavity holds one wire and a plugged cavity none; refusals name harness.unknown_cavity or harness.cavity_in_use. A wire spec part fills the gauge and outer diameter. Returns the new wire's `id` and `designator` (W1, W2, ...) in `wire`.",
+        summary: "Add one wire from a plug cavity to another, such as X1:6 to T1:1, in one undo step. An end may also be a splice (S1) or open, such as a spare wire; at most one end is open. A cavity holds one wire and a plugged cavity none; refusals name harness.unknown_cavity or harness.cavity_in_use. A wire spec part fills the gauge and outer diameter; description, manufacturer, mpn and a typed length_um set the rest in the same step, as set_item would. Returns the new wire's `id` and `designator` (W1, W2, ...) in `wire`.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -462,6 +462,10 @@ pub(crate) const COMMANDS: [Command; 30] = [
             param("net", false, "Net name the wire carries", Parameter::Text),
             param("designator", false, "Designator; default the next free W<n>", Parameter::Text),
             Param { name: "spare", required: false, summary: "A spare wire, default false", kind: ParamKind::Flag },
+            DESCRIPTION,
+            MANUFACTURER,
+            MPN,
+            param("length_um", false, "Typed nominal length in micrometres, until the wire is routed", Parameter::Micrometres),
         ],
     },
     Command {

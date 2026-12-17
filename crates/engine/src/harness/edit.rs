@@ -185,7 +185,7 @@ fn new_wire(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Wi
     };
     check_designator(harness, &designator, None)?;
     let net = Some(text(params, "net")).filter(|net| !net.is_empty());
-    Ok(Wire {
+    let wire = Wire {
         id: crate::fresh_id()?,
         designator,
         spec,
@@ -201,7 +201,13 @@ fn new_wire(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Wi
         spare: params["spare"].as_bool().unwrap_or(false),
         strip_um: [0; 2],
         slack_um: [0; 2],
-    })
+    };
+    // The part text and typed length go through set_item's checks, so both commands bound them alike.
+    let fields: Map<String, Value> = ["description", "manufacturer", "mpn", "length_um"]
+        .iter()
+        .filter_map(|&name| Some((name.to_owned(), params.get(name).filter(|value| !value.is_null())?.clone())))
+        .collect();
+    set_wire(harness, libraries, wire, &fields)
 }
 
 /// Read a text field of `harness.set_item`, bounded like the add commands.

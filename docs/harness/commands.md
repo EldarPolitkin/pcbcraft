@@ -12,7 +12,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.list` | no | none | `harnesses` |
 | `harness.inspect` | no | `harness`, `variant?` | `harness` (the stored document, or the variant's filtered harness) |
 | `harness.add_plug` | yes | `harness`, `kind` (`connector` or `terminal`), `cavities?` (count or names), `designator?`, `labels?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `plug` (`id`, `designator`) |
-| `harness.add_wire` | yes | `harness`, `from`, `to`, `spec?`, `gauge?`, `color?`, `net?`, `designator?`, `spare?` | `wire` (`id`, `designator`) |
+| `harness.add_wire` | yes | `harness`, `from`, `to`, `spec?`, `gauge?`, `color?`, `net?`, `designator?`, `spare?`, `description?`, `manufacturer?`, `mpn?`, `length_um?` | `wire` (`id`, `designator`) |
 | `harness.set_item` | yes | `harness`, `item`, `fields` | `revision` |
 | `harness.delete_items` | yes | `harness`, `items` | `revision` |
 | `harness.add_accessory` | yes | `harness`, `plug`, `description`, `manufacturer?`, `mpn?`, `qty`, `unit` | `revision` |
@@ -63,6 +63,10 @@ wires with a splice). A wire needs a `spec` part or a `gauge`:
 
 The colour is a code such as `BK`, `GN` or `GN/YE`, kept on the wire, so one spec part serves
 every colour.
+
+`description`, `manufacturer`, `mpn` and a typed `length_um` set the rest of the wire in the same
+undo step, with the checks of `harness.set_item`. So `add_plug`, `add_wire` and `add_accessory`
+alone build a harness whose BOM equals its WireViz import.
 
 ## `harness.set_item` fields
 
@@ -349,6 +353,34 @@ to `AA`). The reply `files` hold the full output set stamped with the released r
 `-cut-list.csv` and `-labels.pdf`; the formboard title block reads `Rev A - released <date>`.
 In the Harness workspace, **Outputs > Release > Release revision** shows the check errors,
 takes a note and saves the output set as one ZIP (`Lead-rev-A.zip`).
+
+## Ribbon, keys and MCP
+
+Every Harness ribbon button runs a `harness.*` command, a window command, or a Harness key action
+(`harness.tool.*`) that runs the same command as its button. The table
+`crates/app/src/harness_workspace/tools.rs` (`RIBBON`) lists each button, and the app test
+`every_harness_ribbon_button_maps_to_a_command_or_tool` fails on a button that maps to nothing.
+The keys work in the Harness workspace only, unless a text field has the keyboard. They are listed
+under **Harness** in Preferences > Shortcuts and can be changed there.
+
+| Key | Action | Runs |
+|---|---|---|
+| `Esc` | Select tool (fixed key) | none |
+| `P` | Add a 4-cavity plug | `harness.add_plug` |
+| `T` | Add a terminal | `harness.add_plug` |
+| `W` | Wire tool | `harness.add_wire` per cavity pair |
+| `C` | Group the selected wires into a cable | `harness.group` |
+| `Shift+P` | Twist the two selected wires into a pair | `harness.group` |
+| `S` | Splice the selected wires | `harness.add_splice` |
+| `O` | Node tool (`N` changes the grid) | `harness.add_node` |
+| `G` | Segment tool | `harness.add_segment` |
+| `R` | Route the selected wire | `harness.route_wire` |
+| `V` | Covering tool | `harness.dress` |
+| `K` | Clip tool | `harness.dress` |
+| `L` | Label tool | `harness.dress` |
+| `M` | Measure the selected wire (Layout tab) | `harness.inspect` |
+| `Shift+T` | Trace tool | `harness.follow_signal` |
+| `F5` | Run check (Analyze tab) | `harness.check` |
 
 ## The harness-basics library
 

@@ -7,8 +7,9 @@ pub(crate) mod dialogs;
 mod layout;
 mod outputs;
 mod tables;
+pub(crate) mod tools;
 
-use crate::{Dialog, PcbApp, ViewId, editor_windows};
+use crate::{Dialog, PcbApp, ViewId, editor_windows, keymap};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
     ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CHECK, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, PLUG_FROM_BOARD,
@@ -73,7 +74,7 @@ pub(super) enum Tool {
 }
 
 /// The Harness workspace's ribbon tabs, in order.
-pub(super) const TABS: [&str; 5] = ["Capture", "Layout", "Analyze", "Outputs", "View"];
+pub(crate) const TABS: [&str; 5] = ["Capture", "Layout", "Analyze", "Outputs", "View"];
 const LAYOUT_TAB: usize = 1;
 const ANALYZE_TAB: usize = 2;
 const OUTPUTS_TAB: usize = 3;
@@ -209,6 +210,9 @@ impl PcbApp {
     pub(super) fn harness_frame(&mut self, ui: &mut egui::Ui, integrated: bool) -> egui::Rect {
         let ctx = ui.ctx().clone();
         let enabled = matches!(self.dialog, Dialog::None) && !self.files.busy() && !self.project_action_pending();
+        if enabled {
+            self.harness_shortcuts(&ctx);
+        }
         let previous = std::mem::replace(&mut self.integrated_titlebar, integrated);
         self.app_bar(ui, enabled);
         self.integrated_titlebar = previous;
@@ -389,61 +393,36 @@ impl PcbApp {
         if fit_action == Some(0) {
             state.fit = !state.fit;
         }
-        if let Some(index) = dress_action {
-            let mode = [Tool::Covering, Tool::Clip, Tool::Label][index.min(2)];
-            (state.tool, state.pending) = (if state.tool == mode { Tool::Select } else { mode }, None);
-        }
-        match connect_action {
-            Some(0) => (state.tool, state.pending) = (Tool::Select, None),
-            Some(1) => (state.tool, state.pending) = (Tool::Wire, None),
-            _ => {}
-        }
-        match topology_action {
-            Some(0) => (state.tool, state.pending) = (if state.tool == Tool::Node { Tool::Select } else { Tool::Node }, None),
-            Some(1) => (state.tool, state.pending) = (if state.tool == Tool::Segment { Tool::Select } else { Tool::Segment }, None),
-            Some(2) => {
-                if let Some(wire) = state.selection {
-                    self.harness_command(id, ROUTE_WIRE, json!({"wire":wire}));
-                }
-            }
-            _ => {}
+        // A button with a key runs the key's action, so both reach the same command.
+        let pick = |index: Option<usize>, actions: &[Option<&'static str>]| index.and_then(|index| actions.get(index).copied().flatten());
+        let keyed = [
+            pick(capture_action, &[None, None, None, Some(keymap::HARNESS_CABLE), Some(keymap::HARNESS_PAIR)]),
+            pick(place_action, &[Some(keymap::HARNESS_PLUG), Some(keymap::HARNESS_TERMINAL)]),
+            pick(connect_action, &[Some(keymap::HARNESS_SELECT), Some(keymap::HARNESS_WIRE), None, Some(keymap::HARNESS_SPLICE)]),
+            pick(topology_action, &[Some(keymap::HARNESS_NODE), Some(keymap::HARNESS_SEGMENT), Some(keymap::HARNESS_ROUTE)]),
+            pick(dress_action, &[Some(keymap::HARNESS_COVERING), Some(keymap::HARNESS_CLIP), Some(keymap::HARNESS_LABEL)]),
+            pick(check_action, &[Some(keymap::HARNESS_CHECK), Some(keymap::HARNESS_TRACE)]),
+        ];
+        for action in keyed.into_iter().flatten() {
+            self.harness_tool(id, action);
         }
         match capture_action {
             Some(0) => self.new_harness(id),
             Some(1) => self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::WireViz).err(),
             Some(2) => self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::FromTo).err(),
-            Some(kind @ 3..=5) => {
-                let kind = ["cable", "pair", "shield"][kind - 3];
-                self.harness_command(id, GROUP, json!({"kind":kind,"members":wires}));
-            }
+            Some(5) => self.harness_command(id, GROUP, json!({"kind":"shield","members":wires})),
             _ => {}
-        }
-        if connect_action == Some(3) {
-            self.harness_command(id, ADD_SPLICE, json!({"wires":wires}));
         }
         if modify_action == Some(0)
             && let Some((wire, spare)) = self.views.active.harness.as_ref().and_then(|state| state.selection).zip(spare)
         {
             self.harness_command(id, SET_ITEM, json!({"item":wire,"fields":{"spare":!spare}}));
         }
-        match place_action {
-            Some(0) => self.harness_command(id, ADD_PLUG, json!({"kind":"connector","cavities":NEW_PLUG_CAVITIES})),
-            Some(1) => self.harness_command(id, ADD_PLUG, json!({"kind":"terminal"})),
-            _ => {}
-        }
         if connect_action == Some(2) {
             self.delete_harness_selection(id);
         }
-        match check_action {
-            Some(0) => self.run_harness_check(id),
-            Some(1) => {
-                if let Some(state) = self.views.active.harness.as_mut() {
-                    state.tool = if state.tool == Tool::Trace { Tool::Select } else { Tool::Trace };
-                    (state.pending, state.trace) = (None, Vec::new());
-                }
-            }
-            Some(2) => self.dialog = Dialog::HarnessBoardChanges(Box::new(dialogs::BoardChanges::new(id))),
-            _ => {}
+        if check_action == Some(2) {
+            self.dialog = Dialog::HarnessBoardChanges(Box::new(dialogs::BoardChanges::new(id)));
         }
         if release_action == Some(0) {
             self.dialog = Dialog::HarnessRelease(Box::new(dialogs::Release::new(id)));

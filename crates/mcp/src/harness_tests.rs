@@ -645,3 +645,67 @@ fn harness_variants_and_release_share_live_and_headless_behavior() {
     undo(&mut editor);
     assert!(live(&mut editor, INSPECT, json!({"harness":"Lead"}))["harness"].get("variants").is_none(), "one variant is one undo step");
 }
+
+/// Every `harness.*` command of the engine catalog is in the catalog an open editor publishes,
+/// and none is headless only, so a live MCP client reaches every harness edit and read.
+#[test]
+fn every_harness_command_is_a_live_mcp_tool() {
+    let mut session = Session::default();
+    session.apply("project.new", &json!({})).unwrap();
+    let mut editor = OpenEditor { session, blocked: false };
+    let live_catalog = call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap();
+    let live_ids: Vec<&str> = live_catalog.as_array().unwrap().iter().filter_map(|entry| entry["id"].as_str()).collect();
+    let harness: Vec<&str> = pcbcraft_engine::catalog().iter().map(|command| command.id).filter(|id| id.starts_with("harness.")).collect();
+    assert_eq!(harness.len(), 30, "{harness:?}");
+    for id in harness {
+        assert!(!pcbcraft_engine::headless_only(id), "{id} is headless only");
+        assert!(live_ids.contains(&id), "{id} missing from the live catalog");
+    }
+}
+
+/// The look-alike lead built by MCP with `add_plug`, `add_wire` and `add_accessory` only exports
+/// the same BOM bytes as the WireViz import of it.
+#[test]
+fn harness_full_build_by_mcp_matches_import() {
+    let golden = include_str!("../../engine/tests/fixtures/harness/ant-lookalike.bom.tsv");
+    let mut session = Session::default();
+    session.apply("project.new", &json!({})).unwrap();
+    let mut editor = OpenEditor { session, blocked: false };
+    let maker = |name: &str| format!("Example {name}");
+    let mut steps = vec![
+        (CREATE, json!({"name":"Lead"})),
+        (
+            ADD_PLUG,
+            json!({"kind":"connector","cavities":8,"designator":"X1","description":"Generic 8-way receptacle","manufacturer":maker("Connectors"),"mpn":"EXC-8R-001","labels":["NC","NC","NC","NC","NC","SIG-","SIG+","NC"]}),
+        ),
+        (
+            ADD_ACCESSORY,
+            json!({"plug":"X1","description":"Crimp contact","manufacturer":maker("Connectors"),"mpn":"EXC-CT-22","qty":"populated","unit":"pcs"}),
+        ),
+        (ADD_ACCESSORY, json!({"plug":"X1","description":"Heat shrink, adhesive, 12 mm","qty":1,"unit":"pcs"})),
+    ];
+    for terminal in ["T1", "T2"] {
+        steps.push((
+            ADD_PLUG,
+            json!({"kind":"terminal","designator":terminal,"description":"Ring terminal M4","manufacturer":maker("Terminals"),"mpn":"EXT-R4-20"}),
+        ));
+        steps.push((ADD_ACCESSORY, json!({"plug":terminal,"description":"Heat shrink, adhesive, 12 mm","qty":1,"unit":"pcs"})));
+    }
+    for (from, to, color, length_um) in [("X1:6", "T1:1", "BK", 1_200_000), ("X1:7", "T2:1", "GN", 6_000_000)] {
+        steps.push((
+            ADD_WIRE,
+            json!({"from":from,"to":to,"gauge":20,"color":color,"length_um":length_um,"manufacturer":maker("Wire"),"mpn":"EXW-TXL-20"}),
+        ));
+    }
+    for (command, mut params) in steps {
+        if command != CREATE {
+            params["harness"] = json!("Lead");
+        }
+        params["expected_revision"] = json!(editor.session.revision());
+        let before = editor.session.revision();
+        live(&mut editor, command, params);
+        assert_eq!(editor.session.revision(), before + 1, "{command} is one undo step");
+    }
+    let exported = live(&mut editor, EXPORT, json!({"harness":"Lead","kind":"bom","format":"tsv"}));
+    assert_eq!(exported["file"]["contents"], golden);
+}

@@ -822,6 +822,10 @@
             "maxLength": 200,
             "type": "string"
           },
+          "description": {
+            "maxLength": 200,
+            "type": "string"
+          },
           "designator": {
             "maxLength": 200,
             "type": "string"
@@ -875,6 +879,19 @@
           "harness": {
             "maxLength": 200,
             "minLength": 1,
+            "type": "string"
+          },
+          "length_um": {
+            "maximum": 1000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "manufacturer": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "mpn": {
+            "maxLength": 200,
             "type": "string"
           },
           "net": {

@@ -70,6 +70,25 @@ pub const SCHEMATIC_DATASHEET: &str = "schematic.datasheet";
 pub const SCHEMATIC_NO_CONNECT: &str = "schematic.no_connect";
 pub const SCHEMATIC_LEAVE_SHEET: &str = "schematic.leave_sheet";
 
+// Harness
+/// The Select tool of the Harness workspace, on the fixed Escape key.
+pub const HARNESS_SELECT: &str = "harness.tool.select";
+pub const HARNESS_PLUG: &str = "harness.tool.plug";
+pub const HARNESS_TERMINAL: &str = "harness.tool.terminal";
+pub const HARNESS_WIRE: &str = "harness.tool.wire";
+pub const HARNESS_CABLE: &str = "harness.tool.cable";
+pub const HARNESS_PAIR: &str = "harness.tool.pair";
+pub const HARNESS_SPLICE: &str = "harness.tool.splice";
+pub const HARNESS_NODE: &str = "harness.tool.node";
+pub const HARNESS_SEGMENT: &str = "harness.tool.segment";
+pub const HARNESS_ROUTE: &str = "harness.tool.route";
+pub const HARNESS_COVERING: &str = "harness.tool.covering";
+pub const HARNESS_CLIP: &str = "harness.tool.clip";
+pub const HARNESS_LABEL: &str = "harness.tool.label";
+pub const HARNESS_MEASURE: &str = "harness.tool.measure";
+pub const HARNESS_TRACE: &str = "harness.tool.trace";
+pub const HARNESS_CHECK: &str = "harness.tool.check";
+
 // Board
 pub const BOARD_ROUTE: &str = "board.route";
 /// Start Route › Pair, which routes both tracks of a differential pair together.
@@ -212,7 +231,7 @@ const DEFINITION_EDITOR_INACTIVE: &[&str] =
 pub fn inactive_in_definition_editors() -> Vec<&'static str> {
     SHORTCUTS
         .iter()
-        .filter(|spec| matches!(spec.scope, Scope::Schematic | Scope::Board) || DEFINITION_EDITOR_INACTIVE.contains(&spec.id))
+        .filter(|spec| matches!(spec.scope, Scope::Schematic | Scope::Board | Scope::Harness) || DEFINITION_EDITOR_INACTIVE.contains(&spec.id))
         .map(|spec| spec.id)
         .collect()
 }
@@ -228,6 +247,13 @@ pub fn inactive_outside_editors() -> Vec<&'static str> {
 pub fn active_in_definition_editors() -> Vec<&'static str> {
     let inactive = inactive_in_definition_editors();
     SHORTCUTS.iter().filter(|spec| spec.editable && !inactive.contains(&spec.id)).map(|spec| spec.id).collect()
+}
+
+/// Editable action ids that can run in a workspace of `scope` (that scope and `Everywhere`).
+/// Action ids that cannot run in a workspace of `scope`: those of the other workspace scopes.
+/// Passed as the ignore list there so their bindings never block a modifier-tolerant match.
+pub fn inactive_outside(scope: Scope) -> Vec<&'static str> {
+    SHORTCUTS.iter().filter(|spec| !scopes_clash(spec.scope, scope)).map(|spec| spec.id).collect()
 }
 
 /// Editable action ids that can run in a workspace of `scope` (that scope and `Everywhere`).
@@ -267,6 +293,7 @@ pub enum Scope {
     Schematic,
     Board,
     LibraryEditor,
+    Harness,
 }
 
 /// Modifier matching policy when comparing a pressed key event against an action's bindings.
@@ -297,7 +324,7 @@ pub struct ShortcutSpec {
 }
 
 /// Ordered section names shown in Preferences → Shortcuts.
-pub const SECTIONS: &[&str] = &["File", "Edit", "View", "Schematic", "Board", "Library Editors", "Assistant"];
+pub const SECTIONS: &[&str] = &["File", "Edit", "View", "Schematic", "Board", "Harness", "Library Editors", "Assistant"];
 
 const fn spec(id: &'static str, section: &'static str, label: &'static str, defaults: &'static [&'static str], scope: Scope) -> ShortcutSpec {
     ShortcutSpec { id, section, label, defaults, scope, desktop_only: false, editable: true }
@@ -387,6 +414,31 @@ pub const SHORTCUTS: &[ShortcutSpec] = &[
     spec(BOARD_VIEW_PRESET_SAVED_3, "Board", "View preset: saved 3", &[], Scope::Board),
     spec(BOARD_VIEW_PRESET_SAVED_4, "Board", "View preset: saved 4", &[], Scope::Board),
     // Library Editors
+    ShortcutSpec {
+        id: HARNESS_SELECT,
+        section: "Harness",
+        label: "Select tool, cancel the current tool",
+        defaults: &["Escape"],
+        scope: Scope::Harness,
+        desktop_only: false,
+        editable: false,
+    },
+    // N and Shift+N change the grid everywhere, so the Node tool takes O.
+    spec(HARNESS_PLUG, "Harness", "Add plug", &["P"], Scope::Harness),
+    spec(HARNESS_TERMINAL, "Harness", "Add terminal", &["T"], Scope::Harness),
+    spec(HARNESS_WIRE, "Harness", "Wire tool", &["W"], Scope::Harness),
+    spec(HARNESS_CABLE, "Harness", "Group selected wires into a cable", &["C"], Scope::Harness),
+    spec(HARNESS_PAIR, "Harness", "Twist two selected wires into a pair", &["Shift+P"], Scope::Harness),
+    spec(HARNESS_SPLICE, "Harness", "Splice selected wires", &["S"], Scope::Harness),
+    spec(HARNESS_NODE, "Harness", "Node tool", &["O"], Scope::Harness),
+    spec(HARNESS_SEGMENT, "Harness", "Segment tool", &["G"], Scope::Harness),
+    spec(HARNESS_ROUTE, "Harness", "Route selected wire", &["R"], Scope::Harness),
+    spec(HARNESS_COVERING, "Harness", "Covering tool", &["V"], Scope::Harness),
+    spec(HARNESS_CLIP, "Harness", "Clip tool", &["K"], Scope::Harness),
+    spec(HARNESS_LABEL, "Harness", "Label tool", &["L"], Scope::Harness),
+    spec(HARNESS_MEASURE, "Harness", "Measure selected wire", &["M"], Scope::Harness),
+    spec(HARNESS_TRACE, "Harness", "Trace tool", &["Shift+T"], Scope::Harness),
+    spec(HARNESS_CHECK, "Harness", "Run check", &["F5"], Scope::Harness),
     spec(LIBRARY_PLACE_PIN_PAD, "Library Editors", "Place pin / pad", &["P"], Scope::LibraryEditor),
     spec(LIBRARY_PLACE_LINE, "Library Editors", "Draw line", &["L"], Scope::LibraryEditor),
     spec(LIBRARY_PLACE_TEXT, "Library Editors", "Place text", &["T"], Scope::LibraryEditor),
@@ -1471,7 +1523,7 @@ mod tests {
         // Binding an Everywhere action onto a key held in multiple workspaces conflicts with all.
         assert_eq!(
             km.bind(VIEW_GRID_FINER, "M", false),
-            Err(BindError::Conflict { key: "M".to_owned(), holders: vec![SCHEMATIC_MOVE, BOARD_MOVE, LIBRARY_MOVE] })
+            Err(BindError::Conflict { key: "M".to_owned(), holders: vec![SCHEMATIC_MOVE, BOARD_MOVE, HARNESS_MEASURE, LIBRARY_MOVE] })
         );
         assert_eq!(km.bind(VIEW_GRID_FINER, "M", true), Ok(()));
         assert_eq!(km.effective(SCHEMATIC_MOVE), None);
@@ -1825,7 +1877,7 @@ mod tests {
         // A saved override duplicating an uncleared binding is dropped, whichever comes first.
         let flip_on_r = Keymap::load(&json!({ BOARD_FLIP: "R" }));
         assert!(flip_on_r.custom.is_empty());
-        assert_eq!(flip_on_r.commands_for("R"), vec![SCHEMATIC_ROTATE, BOARD_ROTATE_CCW, LIBRARY_ROTATE_CCW]);
+        assert_eq!(flip_on_r.commands_for("R"), vec![SCHEMATIC_ROTATE, BOARD_ROTATE_CCW, HARNESS_ROUTE, LIBRARY_ROTATE_CCW]);
         assert!(Keymap::load(&json!({ BOARD_ROTATE_CCW: "F" })).custom.is_empty());
         // An Everywhere override conflicts with each workspace holder.
         assert!(Keymap::load(&json!({ VIEW_GRID_FINER: "M" })).custom.is_empty());
@@ -2083,5 +2135,81 @@ mod tests {
         let mut input = input_with(vec![pressed(egui::Key::Delete, alt), pressed(egui::Key::Backspace, alt)]);
         assert!(keymap.consume_unbound_key_on(&mut input, egui::Key::Delete, &[], false));
         assert_eq!(input.events.len(), 1);
+    }
+
+    /// The Harness single-key tools in their default keys, in catalog order.
+    const HARNESS_KEYS: &[(&str, &str)] = &[
+        (HARNESS_PLUG, "P"),
+        (HARNESS_TERMINAL, "T"),
+        (HARNESS_WIRE, "W"),
+        (HARNESS_CABLE, "C"),
+        (HARNESS_PAIR, "Shift+P"),
+        (HARNESS_SPLICE, "S"),
+        (HARNESS_NODE, "O"),
+        (HARNESS_SEGMENT, "G"),
+        (HARNESS_ROUTE, "R"),
+        (HARNESS_COVERING, "V"),
+        (HARNESS_CLIP, "K"),
+        (HARNESS_LABEL, "L"),
+        (HARNESS_MEASURE, "M"),
+        (HARNESS_TRACE, "Shift+T"),
+        (HARNESS_CHECK, "F5"),
+    ];
+
+    #[test]
+    fn harness_keys_have_no_conflicts_in_scope() {
+        let harness: Vec<_> =
+            SHORTCUTS.iter().filter(|spec| spec.scope == Scope::Harness && spec.editable).map(|spec| (spec.id, spec.defaults.to_vec())).collect();
+        let expected: Vec<_> = HARNESS_KEYS.iter().map(|&(id, key)| (id, vec![key])).collect();
+        assert_eq!(harness, expected);
+        // No action that can run in the Harness workspace (Harness or Everywhere) shares a default key.
+        let keymap = Keymap::default();
+        for &(id, key) in HARNESS_KEYS {
+            assert!(id.starts_with("harness.tool."), "{id}");
+            let holders: Vec<_> =
+                SHORTCUTS.iter().filter(|spec| spec.id != id && clash(spec.id, id) && spec.defaults.contains(&key)).map(|spec| spec.id).collect();
+            assert!(holders.is_empty(), "{id} `{key}` clashes with {holders:?}");
+            assert!(!is_reserved(key), "{id} `{key}` is reserved");
+            assert_eq!(keymap.effective(id).as_deref(), Some(key));
+        }
+        // Rebinding inside the scope reports the holder; Escape stays reserved for Select.
+        let mut km = Keymap::default();
+        assert_eq!(km.bind(HARNESS_NODE, "W", false), Err(BindError::Conflict { key: "W".to_owned(), holders: vec![HARNESS_WIRE] }));
+        assert!(km.bind(HARNESS_NODE, "Escape", false).is_err());
+    }
+
+    #[test]
+    fn harness_keys_do_not_fire_in_board_workspace() {
+        // The Harness scope shares keys with the other workspaces but never clashes with them.
+        assert!(!clash(HARNESS_WIRE, SCHEMATIC_DRAW_WIRE));
+        assert!(!clash(HARNESS_ROUTE, BOARD_ROTATE_CCW));
+        assert!(!clash(HARNESS_PLUG, LIBRARY_PLACE_PIN_PAD));
+        assert!(clash(HARNESS_WIRE, EDIT_UNDO));
+        assert!(clash(HARNESS_WIRE, HARNESS_NODE));
+        let board = active_in(Scope::Board);
+        let harness = active_in(Scope::Harness);
+        assert!(HARNESS_KEYS.iter().all(|(id, _)| !board.contains(id) && harness.contains(id)));
+        assert!(!harness.contains(&BOARD_ROUTE) && harness.contains(&EDIT_UNDO));
+        let definition = inactive_in_definition_editors();
+        assert!(HARNESS_KEYS.iter().all(|(id, _)| definition.contains(id)));
+        // A board R press still rotates: no harness action takes it from the board.
+        let keymap = Keymap::default();
+        let mut input = input_with(vec![pressed(egui::Key::R, egui::Modifiers::NONE)]);
+        assert!(keymap.consume_in_input_on(&mut input, BOARD_ROTATE_CCW, false, false, &inactive_outside(Scope::Board)));
+        // Shift+P is the pair, not the plug.
+        let ignore = inactive_outside(Scope::Harness);
+        let mut input = input_with(vec![pressed(egui::Key::P, egui::Modifiers::SHIFT)]);
+        assert!(!keymap.consume_in_input_on(&mut input, HARNESS_PLUG, false, false, &ignore));
+        assert!(keymap.consume_in_input_on(&mut input, HARNESS_PAIR, false, false, &ignore));
+    }
+
+    #[test]
+    fn keys_listed_in_preferences_under_harness_group() {
+        assert!(SECTIONS.contains(&"Harness"));
+        let listed: Vec<_> = entries_in_section("Harness").map(|spec| spec.id).collect();
+        let expected: Vec<_> = std::iter::once(HARNESS_SELECT).chain(HARNESS_KEYS.iter().map(|&(id, _)| id)).collect();
+        assert_eq!(listed, expected);
+        assert!(entries_in_section("Harness").all(|spec| spec.scope == Scope::Harness && spec.editable == (spec.id != HARNESS_SELECT)));
+        assert_eq!(find_spec(HARNESS_SELECT).map(|spec| spec.defaults), Some(&["Escape"][..]));
     }
 }

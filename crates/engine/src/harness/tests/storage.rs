@@ -159,3 +159,16 @@ fn harness_registry_and_documents_must_match() {
     older.insert(ENTRY_POINT.into(), serde_json::to_vec_pretty(&entry).unwrap());
     refused_on_read(&older, "harnesses requires pcbcraft-project/79");
 }
+
+/// The published contracts list exactly the `harness.*` commands the catalog runs, so no harness
+/// command is missing from the snapshot and no stale one stays in it.
+#[test]
+fn contracts_json_lists_every_harness_command() {
+    let snapshot: Value = serde_json::from_str(include_str!("../../../../../docs/schemas/command-contracts.json")).unwrap();
+    let listed: std::collections::BTreeSet<&str> =
+        snapshot["commands"].as_object().unwrap().keys().map(String::as_str).filter(|id| id.starts_with("harness.")).collect();
+    let catalog: std::collections::BTreeSet<&str> =
+        crate::catalog().iter().map(|command| command.id).filter(|id| id.starts_with("harness.")).collect();
+    assert_eq!(listed, catalog);
+    assert_eq!(catalog.len(), 30, "{catalog:?}");
+}

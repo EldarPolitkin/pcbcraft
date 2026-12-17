@@ -748,3 +748,60 @@ fn release_dialog_blocked_by_errors() {
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert_eq!(inspected(&mut h)["revision"], "A", "one undo takes the release back");
 }
+
+#[test]
+fn every_harness_ribbon_button_maps_to_a_command_or_tool() {
+    let mut h = x1_t1();
+    let engine: Vec<&str> = pcbcraft_engine::catalog().iter().map(|command| command.id).collect();
+    let window: Vec<String> =
+        crate::window_commands::window_catalog().iter().filter_map(|command| command["id"].as_str().map(str::to_owned)).collect();
+    let (mut seen, mut unmapped) = (Vec::new(), Vec::new());
+    for tab in crate::harness_workspace::TABS {
+        live_click(&mut h, &format!("tab:{tab}"));
+        // A group's `menu` button only lists that group's own buttons, which are checked one by one.
+        for handle in handles(&mut h, "toolbar:").into_iter().filter(|handle| !handle.ends_with(":menu")) {
+            match crate::harness_workspace::tools::ribbon::action(&handle) {
+                Some(action) => assert!(
+                    engine.contains(&action) || window.iter().any(|id| id == action) || crate::keymap::find_spec(action).is_some(),
+                    "{handle} maps to {action}, which is no command or key action"
+                ),
+                None => unmapped.push(format!("{tab}: {handle}")),
+            }
+            seen.push(handle);
+        }
+    }
+    assert!(unmapped.is_empty(), "handles that map to nothing: {unmapped:?}");
+    // Dock shows in place of Detach only in a detached window.
+    for (handle, _) in crate::harness_workspace::tools::ribbon::RIBBON.iter().filter(|(handle, _)| *handle != "toolbar:Layout:Dock") {
+        assert!(seen.iter().any(|shown| shown == handle), "{handle} is listed but not shown");
+    }
+}
+
+#[test]
+fn w_key_starts_wire_tool_in_harness_workspace() {
+    let mut h = x1_t1();
+    let tool = |h: &Harness<'_, PcbApp>| crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(tool(&h).contains(r#""tool":"select""#), "{}", tool(&h));
+    h.key_press(Key::W);
+    h.run();
+    assert!(tool(&h).contains(r#""tool":"wire""#), "{}", tool(&h));
+    live_click(&mut h, "harness.canvas.cavity.X1.6");
+    live_click(&mut h, "harness.canvas.cavity.T1.1");
+    assert_eq!(wires(&mut h).len(), 1, "the W tool draws a wire with harness.add_wire");
+    h.key_press(Key::P);
+    h.run();
+    assert_eq!(inspected(&mut h)["plugs"].as_array().unwrap().len(), 3, "P adds a plug");
+    h.key_press(Key::F5);
+    h.run();
+    assert!(crate::window_commands::inspect_editor(h.state()).to_string().contains(r#""check":{"#), "F5 runs the check");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(tool(&h).contains(r#""tool":"select""#), "Esc returns to Select");
+    // In the Schematic workspace W draws a schematic wire, not a harness one.
+    command(&mut h, "app.set_workspace", json!({"workspace":"schematic"})).unwrap();
+    h.run();
+    h.key_press(Key::P);
+    h.run();
+    let plugs = h.state().session.project().unwrap().harnesses().map(|harness| harness.plugs.len()).sum::<usize>();
+    assert_eq!(plugs, 3, "P in the schematic adds no plug");
+}
