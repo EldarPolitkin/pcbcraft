@@ -4240,6 +4240,9 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[27],
     harness::commands::COMMANDS[28],
     harness::commands::COMMANDS[29],
+    harness::commands::COMMANDS[30],
+    harness::commands::COMMANDS[31],
+    harness::commands::COMMANDS[32],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7848,6 +7851,9 @@ impl Session {
             | harness::commands::ADD_NODE
             | harness::commands::ADD_SEGMENT
             | harness::commands::ROUTE_WIRE
+            | harness::commands::SPLIT_SEGMENT
+            | harness::commands::MOVE_CONNECTIONS
+            | harness::commands::SET_WAYPOINTS
             | harness::commands::DRESS
             | harness::commands::BOM
             | harness::commands::EXPORT
@@ -8667,6 +8673,7 @@ impl Session {
                 | harness::commands::ADD_SPLICE
                 | harness::commands::ADD_NODE
                 | harness::commands::ADD_SEGMENT
+                | harness::commands::SPLIT_SEGMENT
                 | harness::commands::DRESS
         ) {
             let before = self.harness_item_ids();
@@ -8815,6 +8822,7 @@ impl Session {
                 | harness::commands::ADD_SPLICE
                 | harness::commands::ADD_NODE
                 | harness::commands::ADD_SEGMENT
+                | harness::commands::SPLIT_SEGMENT
                 | harness::commands::DRESS
         ) {
             let before = self.harness_item_ids();
@@ -9458,6 +9466,9 @@ impl Session {
                 | harness::commands::ADD_NODE
                 | harness::commands::ADD_SEGMENT
                 | harness::commands::ROUTE_WIRE
+                | harness::commands::SPLIT_SEGMENT
+                | harness::commands::MOVE_CONNECTIONS
+                | harness::commands::SET_WAYPOINTS
                 | harness::commands::DRESS
                 | harness::commands::BOM
                 | harness::commands::EXPORT
@@ -9670,6 +9681,9 @@ impl Session {
             | harness::commands::ADD_NODE
             | harness::commands::ADD_SEGMENT
             | harness::commands::ROUTE_WIRE
+            | harness::commands::SPLIT_SEGMENT
+            | harness::commands::MOVE_CONNECTIONS
+            | harness::commands::SET_WAYPOINTS
             | harness::commands::DRESS
             | harness::commands::SYNC_BOARDS
             | harness::commands::ADD_VARIANT

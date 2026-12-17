@@ -48,6 +48,10 @@ impl PcbApp {
             self.harness_tool(id, HARNESS_SELECT);
             return;
         }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+            self.delete_harness_selection(id);
+            return;
+        }
         let ignore = keymap::inactive_outside(keymap::Scope::Harness);
         if let Some(action) = KEYS.into_iter().find(|action| self.keymap.consume_ignoring(ctx, action, &ignore)) {
             self.harness_tool(id, action);
@@ -121,6 +125,7 @@ pub(crate) mod ribbon {
     };
     use pcbcraft_engine::harness::commands::{
         ADD_VARIANT, CREATE, DELETE_ITEMS, EXPORT, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, PLUG_FROM_BOARD, RELEASE, REVIEW_BOARDS, SET_ITEM,
+        SET_WAYPOINTS,
     };
 
     /// Every Harness ribbon handle and what it runs: a `harness.*` engine command, a window command,
@@ -144,6 +149,7 @@ pub(crate) mod ribbon {
         ("toolbar:Topology:Node", HARNESS_NODE),
         ("toolbar:Topology:Segment", HARNESS_SEGMENT),
         ("toolbar:Topology:Route", HARNESS_ROUTE),
+        ("toolbar:Topology:Tidy", SET_WAYPOINTS),
         ("toolbar:Dress:Covering", HARNESS_COVERING),
         ("toolbar:Dress:Clip", HARNESS_CLIP),
         ("toolbar:Dress:Label", HARNESS_LABEL),

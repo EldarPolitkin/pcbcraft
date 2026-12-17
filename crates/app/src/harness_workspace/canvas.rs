@@ -6,7 +6,10 @@
 //! with a board header shows a `mates J1` badge. Cavities, plugs and wires are click targets;
 //! cavities publish `harness.canvas.cavity.<plug>.<cavity>`, and a right click opens the cavity
 //! menu with `harness.canvas.plug_cavity`. The Trace tool's wires draw in the selection outline
-//! and its cavities get an accent fill.
+//! and its cavities get an accent fill. A drag from one cavity to another draws a wire; a Ctrl-drag
+//! moves the first cavity's wires to the second, with dots running along them while the rest dims.
+//! A wire not yet routed on the layout is dashed. A double click on a wire adds a bend point; a
+//! selected wire shows its bend points, which drag to move and double-click to remove.
 use super::Action;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use pcbcraft_engine::harness::{
@@ -122,22 +125,57 @@ fn curve(a: Pos2, b: Pos2, a_out: f32, b_out: f32) -> Vec<Pos2> {
 
 /// The shortest distance from `point` to a polyline.
 fn distance(point: Pos2, line: &[Pos2]) -> f32 {
+    closest_piece(point, line).1
+}
+
+/// The piece of a polyline nearest to `point`, and the distance to it.
+fn closest_piece(point: Pos2, line: &[Pos2]) -> (usize, f32) {
     line.windows(2)
-        .map(|pair| {
+        .enumerate()
+        .map(|(index, pair)| {
             let (a, b) = (pair[0], pair[1]);
             let ab = b - a;
             let t = if ab.length_sq() > 0.0 { ((point - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-            (a + ab * t).distance(point)
+            (index, (a + ab * t).distance(point))
         })
-        .fold(f32::INFINITY, f32::min)
+        .fold((0, f32::INFINITY), |best, next| if next.1 < best.1 { next } else { best })
+}
+
+/// A canvas point as stored in a wire's bend points: micrometres (1000 per point) from the
+/// canvas corner `origin`.
+fn to_um(origin: Pos2, point: Pos2) -> [i64; 2] {
+    let at = (point - origin) * 1000.0;
+    [at.x.round() as i64, at.y.round() as i64]
+}
+
+/// The canvas point of stored bend point `um`, from the canvas corner `origin`.
+fn from_um(origin: Pos2, um: [i64; 2]) -> Pos2 {
+    origin + vec2(um[0] as f32, um[1] as f32) / 1000.0
 }
 
 /// Paint the canvas of `harness` in `area` and return the click the person made, if any.
 /// `selection` is drawn highlighted; `pending` is the first end of a wire being drawn; `traced`
-/// holds the wire designators and `X1:6` cavities of a trace, drawn highlighted too.
-pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], pending: Option<&str>, traced: &[String]) -> Option<Action> {
+/// holds the wire designators and `X1:6` cavities of a trace, drawn highlighted too. With `tidy`
+/// the selected wire's bend points are squared into one `harness.set_waypoints`.
+pub(super) fn show(
+    ui: &mut Ui,
+    harness: &Harness,
+    area: Rect,
+    chosen: &[Uuid],
+    pending: Option<&str>,
+    traced: &[String],
+    tidy: bool,
+) -> Option<Action> {
     let t = pcbcraft_chrome::Tokens::get();
     let background = ui.interact(area, ui.scope_id().with("harness_canvas"), Sense::click());
+    // The cavity a drag started on (`X1:6`), kept across frames; Ctrl moves its wires instead.
+    let drag_key = ui.scope_id().with("harness_cavity_drag");
+    let dragging = ui.data(|data| data.get_temp::<String>(drag_key));
+    let moving = dragging.as_ref().filter(|_| ui.input(|input| input.modifiers.command || input.modifiers.ctrl)).and_then(|source| {
+        let (plug, cavity) = source.split_once(':')?;
+        Some((harness.plug(plug)?.id, cavity.to_owned()))
+    });
+    let time = ui.input(|input| input.time) as f32;
     let painter = ui.painter_at(area);
     painter.rect_filled(area, 4.0, t.canvas);
     if harness.plugs.is_empty() {
@@ -174,11 +212,24 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             }
             _ => continue,
         };
-        let line = curve(a, b, a_out, b_out);
+        let line = if wire.waypoints.is_empty() {
+            curve(a, b, a_out, b_out)
+        } else {
+            let mut line = vec![a];
+            line.extend(wire.waypoints.iter().map(|um| from_um(area.min, *um)));
+            line.push(b);
+            line
+        };
         let selected = chosen.contains(&wire.id) || traced.contains(&wire.designator);
         let width = if selected { 6.0 } else { 3.5 };
-        let color = wire_color(&wire.color);
-        if wire.spare {
+        // While a Ctrl-drag moves a cavity's wires, those run with dots and the rest dim.
+        let moved = moving.as_ref().map(|(plug, cavity)| {
+            [&wire.from, &wire.to].into_iter().any(|end| matches!(end, End::Cavity { plug: p, cavity: c } if p == plug && c == cavity))
+        });
+        let color = if moved == Some(false) { wire_color(&wire.color).gamma_multiply(super::layout::DIM) } else { wire_color(&wire.color) };
+        // Not yet routed on a layout that has segments: dashed until it is.
+        let unrouted = wire.path.is_empty() && !harness.segments.is_empty();
+        if wire.spare || unrouted {
             painter.extend(egui::Shape::dashed_line(&line, Stroke::new(width, color), 8.0, 5.0));
         } else {
             painter.add(egui::Shape::line(line.clone(), Stroke::new(width + 2.0, if selected { t.accent } else { t.text_dim })));
@@ -186,6 +237,13 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         }
         if let Some(point) = open {
             painter.circle(point, 4.0, t.canvas, Stroke::new(1.5, t.text_dim));
+        }
+        if moved == Some(true) {
+            for step in 0..6 {
+                let index = ((time * 8.0) as usize + step * 4) % line.len();
+                painter.circle_filled(line[index], 3.5, t.accent);
+            }
+            ui.ctx().request_repaint();
         }
         let label = line[line.len() / 4];
         painter.text(label + vec2(0.0, -8.0), egui::Align2::CENTER_BOTTOM, &wire.designator, egui::FontId::proportional(12.0), t.text);
@@ -289,7 +347,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         for (index, cavity) in plug.cavities.iter().enumerate() {
             let row = cavity_rect(plug_box, index);
             let endpoint = format!("{}:{}", plug.designator, cavity.name);
-            let response = ui.interact(row, ui.scope_id().with(("harness_cavity", plug.id, index)), Sense::click());
+            let response = ui.interact(row, ui.scope_id().with(("harness_cavity", plug.id, index)), Sense::click_and_drag());
             pcbcraft_chrome::automation::publish(ui, &response, format!("harness.canvas.cavity.{}.{}", plug.designator, cavity.name));
             if traced.contains(&endpoint) {
                 painter.rect_filled(row.shrink(1.0), 2.0, t.accent.gamma_multiply(0.35));
@@ -320,10 +378,66 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
                     ui.close();
                 }
             });
+            if response.drag_started() {
+                ui.data_mut(|data| data.insert_temp(drag_key, endpoint.clone()));
+            }
+            if response.dragged()
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                painter.add(egui::Shape::dashed_line(&[pin(plug.kind, row), pointer], Stroke::new(1.5, t.accent), 6.0, 4.0));
+            }
+            if response.drag_stopped() {
+                ui.data_mut(|data| data.remove::<String>(drag_key));
+                let (end, ctrl) = ui.input(|input| (input.pointer.latest_pos(), input.modifiers.command || input.modifiers.ctrl));
+                let target = end.and_then(|end| {
+                    harness.plugs.iter().find_map(|other| {
+                        let other_box = boxes.get(&other.id)?;
+                        let index = (0..other.cavities.len()).find(|index| cavity_rect(*other_box, *index).contains(end))?;
+                        Some(format!("{}:{}", other.designator, other.cavities[index].name))
+                    })
+                });
+                if let Some(target) = target.filter(|target| *target != endpoint) {
+                    action = Some(if ctrl { Action::MoveConnections(endpoint.clone(), target) } else { Action::Connect(endpoint.clone(), target) });
+                }
+            }
             if response.clicked() {
                 action = Some(Action::Cavity(endpoint));
             }
         }
+    }
+    // The bend points of a selected wire: drag one to move it, double-click it to remove it.
+    for wire in harness.wires.iter().filter(|wire| chosen.contains(&wire.id)) {
+        for (index, bend) in wire.waypoints.iter().enumerate() {
+            let point = from_um(area.min, *bend);
+            let handle = ui.interact(
+                Rect::from_center_size(point, vec2(10.0, 10.0)),
+                ui.scope_id().with(("harness_wire_bend", wire.id, index)),
+                Sense::click_and_drag(),
+            );
+            pcbcraft_chrome::automation::publish(ui, &handle, format!("harness.canvas.bend.{}.{index}", wire.designator));
+            let shown = if handle.dragged() { handle.interact_pointer_pos().unwrap_or(point) } else { point };
+            painter.rect_filled(Rect::from_center_size(shown, vec2(8.0, 8.0)), 1.0, t.accent);
+            if handle.double_clicked() {
+                let mut points = wire.waypoints.clone();
+                points.remove(index);
+                action = Some(Action::Waypoints(wire.id, points));
+            } else if handle.drag_stopped()
+                && let Some(end) = ui.input(|input| input.pointer.latest_pos())
+            {
+                let mut points = wire.waypoints.clone();
+                points[index] = to_um(area.min, end);
+                action = Some(Action::Waypoints(wire.id, points));
+            }
+        }
+    }
+    // Tidy squares the selected wire between its two drawn ends.
+    if tidy
+        && let Some(wire) = harness.wires.iter().find(|wire| chosen.contains(&wire.id))
+        && let Some(line) = curves.get(&wire.id)
+        && let (Some(first), Some(last)) = (line.first(), line.last())
+    {
+        let points = pcbcraft_engine::harness::geometry::orthogonal(to_um(area.min, *first), to_um(area.min, *last), &wire.waypoints);
+        action = Some(Action::Waypoints(wire.id, points));
     }
     if let Some(from) = pending.and_then(|text| {
         let (plug, cavity) = text.split_once(':')?;
@@ -332,6 +446,22 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     }) && let Some(pointer) = ui.ctx().pointer_hover_pos()
     {
         painter.add(egui::Shape::dashed_line(&[from.0, pointer], Stroke::new(1.5, t.accent), 6.0, 4.0));
+    }
+    // A double click on a wire adds a bend point on the piece it hits.
+    if action.is_none()
+        && background.double_clicked()
+        && let Some(pointer) = background.interact_pointer_pos()
+        && let Some((id, piece)) = curves
+            .iter()
+            .map(|(id, line)| (*id, closest_piece(pointer, line)))
+            .filter(|(_, (_, d))| *d <= WIRE_PICK)
+            .min_by(|a, b| a.1.1.total_cmp(&b.1.1))
+            .map(|(id, (piece, _))| (id, piece))
+        && let Some(wire) = harness.wires.iter().find(|wire| wire.id == id)
+    {
+        let mut points = wire.waypoints.clone();
+        points.insert(if points.is_empty() { 0 } else { piece.min(points.len()) }, to_um(area.min, pointer));
+        action = Some(Action::Waypoints(wire.id, points));
     }
     if action.is_none()
         && background.clicked()
@@ -361,5 +491,14 @@ mod tests {
         let line = [Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0)];
         assert_eq!(distance(Pos2::new(5.0, 3.0), &line), 3.0);
         assert_eq!(distance(Pos2::new(13.0, 4.0), &line), 5.0);
+        let bent = [Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0), Pos2::new(10.0, 10.0)];
+        assert_eq!(closest_piece(Pos2::new(12.0, 6.0), &bent), (1, 2.0));
+    }
+
+    #[test]
+    fn bend_points_round_trip_in_micrometres() {
+        let origin = Pos2::new(5.0, 7.0);
+        assert_eq!(to_um(origin, Pos2::new(6.5, 9.0)), [1_500, 2_000]);
+        assert_eq!(from_um(origin, [1_500, 2_000]), Pos2::new(6.5, 9.0));
     }
 }

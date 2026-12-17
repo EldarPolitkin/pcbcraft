@@ -7,7 +7,10 @@
 //! everything else dims. Node positions are only where the drawing puts them; the lengths are the
 //! true ones. Clips show as bars across the segment and segment labels as flags. A click on a
 //! segment reports the point clicked, and a drag along one the range dragged, for the Dress tools.
-//! Nodes publish `harness.layout.node.<name>` and the background `harness.layout.canvas`.
+//! Direct drawing: a drag from one node to another joins them with a segment, a right click on a
+//! segment splits it with a node, a double click adds a bend point, and a selected segment shows
+//! its bend points as handles to drag (move) or double-click (remove). Nodes publish
+//! `harness.layout.node.<name>` and the background `harness.layout.canvas`.
 use super::{Action, canvas::wire_color};
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2};
 use pcbcraft_engine::harness::{
@@ -75,10 +78,16 @@ struct View {
 }
 
 impl View {
-    /// Fit the node positions of `harness` into `area`.
+    /// Fit the node positions and segment bend points of `harness` into `area`.
     fn fit(harness: &Harness, area: Rect) -> Self {
-        let xs = harness.nodes.iter().map(|node| node.position[0] as f32);
-        let ys = harness.nodes.iter().map(|node| node.position[1] as f32);
+        let points: Vec<[i64; 2]> = harness
+            .nodes
+            .iter()
+            .map(|node| node.position)
+            .chain(harness.segments.iter().flat_map(|segment| segment.waypoints.iter().copied()))
+            .collect();
+        let xs = points.iter().map(|point| point[0] as f32);
+        let ys = points.iter().map(|point| point[1] as f32);
         let (min_x, max_x) = xs.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
         let (min_y, max_y) = ys.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), y| (a.min(y), b.max(y)));
         if !min_x.is_finite() {
@@ -120,21 +129,83 @@ pub(super) fn with_tolerance(length: &Length) -> String {
 /// How close to a segment, in points, a click or a drag start must be to act on it.
 const REACH: f32 = 12.0;
 
-/// The segment nearest to screen point `point` within [`REACH`]: its name and where along it the
-/// point falls, as a fraction from its `from` node.
-fn nearest(harness: &Harness, view: &View, point: Pos2) -> Option<(String, f32)> {
+/// The screen polyline of `segment`: its first node, its bend points, its last node. `None` when
+/// a node is missing.
+fn line_of(harness: &Harness, view: &View, segment: &Segment) -> Option<Vec<Pos2>> {
     let at = |id: Uuid| harness.nodes.iter().find(|node| node.id == id).map(|node| view.screen(node.position));
+    let mut line = vec![at(segment.from)?];
+    line.extend(segment.waypoints.iter().map(|point| view.screen(*point)));
+    line.push(at(segment.to)?);
+    Some(line)
+}
+
+/// The drawn length of a polyline, in points.
+fn line_length(line: &[Pos2]) -> f32 {
+    line.windows(2).map(|pair| pair[0].distance(pair[1])).sum()
+}
+
+/// The point `fraction` (0-1) of the way along a polyline by drawn length, and the unit direction
+/// of the piece it falls on.
+fn point_on(line: &[Pos2], fraction: f32) -> (Pos2, Vec2) {
+    let mut left = fraction.clamp(0.0, 1.0) * line_length(line);
+    let count = line.len().saturating_sub(1);
+    for (index, pair) in line.windows(2).enumerate() {
+        let span = pair[0].distance(pair[1]);
+        if left <= span || index + 1 == count {
+            let dir = if span > f32::EPSILON { (pair[1] - pair[0]) / span } else { vec2(1.0, 0.0) };
+            return (pair[0] + dir * left.min(span), dir);
+        }
+        left -= span;
+    }
+    (line.first().copied().unwrap_or(Pos2::ZERO), vec2(1.0, 0.0))
+}
+
+/// The part of a polyline between fractions `from` and `to` of its drawn length.
+fn part(line: &[Pos2], from: f32, to: f32) -> Vec<Pos2> {
+    let total = line_length(line);
+    let (start, end) = (from.clamp(0.0, 1.0) * total, to.clamp(0.0, 1.0) * total);
+    let mut out = vec![point_on(line, from).0];
+    let mut walked = 0.0;
+    for pair in line.windows(2).take(line.len().saturating_sub(2)) {
+        walked += pair[0].distance(pair[1]);
+        if walked > start && walked < end {
+            out.push(pair[1]);
+        }
+    }
+    out.push(point_on(line, to).0);
+    out
+}
+
+/// Where `point` projects on a polyline: the fraction of its drawn length, the distance to it and
+/// the index of the piece it falls on.
+fn project(line: &[Pos2], point: Pos2) -> (f32, f32, usize) {
+    let total = line_length(line).max(f32::EPSILON);
+    let mut best = (0.0, f32::INFINITY, 0);
+    let mut walked = 0.0;
+    for (index, pair) in line.windows(2).enumerate() {
+        let t = along(pair[0], pair[1], point);
+        let span = pair[0].distance(pair[1]);
+        let distance = (pair[0] + (pair[1] - pair[0]) * t).distance(point);
+        if distance < best.1 {
+            best = ((walked + span * t) / total, distance, index);
+        }
+        walked += span;
+    }
+    best
+}
+
+/// The segment nearest to screen point `point` within [`REACH`]: its name, where along it the
+/// point falls (as a fraction of its drawn length from its `from` node), and the bend-point piece.
+fn nearest(harness: &Harness, view: &View, point: Pos2) -> Option<(String, f32, usize)> {
     harness
         .segments
         .iter()
         .filter_map(|segment| {
-            let (a, b) = (at(segment.from)?, at(segment.to)?);
-            let fraction = along(a, b, point);
-            let distance = (a + (b - a) * fraction).distance(point);
-            (distance <= REACH).then(|| (distance, harness.segment_name(segment), fraction))
+            let (fraction, distance, piece) = project(&line_of(harness, view, segment)?, point);
+            (distance <= REACH).then(|| (distance, harness.segment_name(segment), fraction, piece))
         })
         .min_by(|x, y| x.0.total_cmp(&y.0))
-        .map(|(_, name, fraction)| (name, fraction))
+        .map(|(_, name, fraction, piece)| (name, fraction, piece))
 }
 
 /// Where `point` projects onto the line from `a` to `b`, as a fraction clamped to 0-1.
@@ -151,6 +222,8 @@ struct Band {
     /// Whether the band needs the thin outline of a black or white insulation.
     outline: bool,
     od_um: i64,
+    /// Whether the band is a lit wire (or holds one), drawn in full colour while the rest dims.
+    lit: bool,
 }
 
 /// Whether colour code `code` is black or white, which needs an outline on one of the themes.
@@ -160,25 +233,28 @@ fn black_or_white(code: &str) -> bool {
 
 /// The bands of segment `segment` across its width, in wire order: each routed wire by its outer
 /// diameter (estimated from the gauge when unknown), a jacketed cable once.
-fn bands(harness: &Harness, segment: Uuid) -> Vec<Band> {
+fn bands(harness: &Harness, segment: Uuid, lit: &dyn Fn(Uuid) -> bool) -> Vec<Band> {
     let mut out: Vec<Band> = Vec::new();
-    let mut cables = std::collections::BTreeSet::new();
+    let mut cables: BTreeMap<Uuid, usize> = BTreeMap::new();
     for wire in harness.wires.iter().filter(|wire| wire.path.contains(&segment)) {
         let jacket = harness.groups.iter().find_map(|group| match group.kind {
             GroupKind::Cable { jacket_od_um } if jacket_od_um > 0 && group.members.contains(&wire.id) => Some((group.id, jacket_od_um)),
             _ => None,
         });
         match jacket {
-            Some((cable, od_um)) => {
-                if cables.insert(cable) {
-                    out.push(Band { color: JACKET, stripe: None, outline: false, od_um });
+            Some((cable, od_um)) => match cables.get(&cable) {
+                Some(&index) => out[index].lit |= lit(wire.id),
+                None => {
+                    cables.insert(cable, out.len());
+                    out.push(Band { color: JACKET, stripe: None, outline: false, od_um, lit: lit(wire.id) });
                 }
-            }
+            },
             None => out.push(Band {
                 color: wire_color(&wire.color),
                 stripe: (!wire.stripe.is_empty()).then(|| wire_color(&wire.stripe)),
                 outline: black_or_white(&wire.color),
                 od_um: wire.od_um.unwrap_or_else(|| estimate_od_um(wire.gauge)),
+                lit: lit(wire.id),
             }),
         }
     }
@@ -316,30 +392,45 @@ fn touching(segment: &Segment, node: Uuid) -> Option<CoveringKind> {
     segment.coverings.iter().filter(at_end).max_by_key(|covering| stack_order(covering.kind)).map(|covering| covering.kind)
 }
 
-/// Paint the bands of a bare segment from `ends[0]` to `ends[1]`, side by side across `width`,
-/// each as wide as its share of the diameters.
-fn paint_bands(painter: &egui::Painter, harness: &Harness, segment: Uuid, ends: [Pos2; 2], width: f32, dim: &dyn Fn(Color32) -> Color32) {
-    let bands = bands(harness, segment);
+/// Paint `bands` of a bare segment along `line`, side by side across `width`, each as wide as
+/// its share of the diameters. A lit band keeps its colour and the rest take `dim`; with
+/// `only_lit` just the lit bands paint, over a covering, still in their place inside the bundle.
+fn paint_bands(painter: &egui::Painter, bands: &[Band], line: &[Pos2], width: f32, dim: &dyn Fn(Color32) -> Color32, only_lit: bool) {
     let total: i64 = bands.iter().map(|band| band.od_um.max(1)).sum();
-    let across = (ends[1] - ends[0]).normalized().rot90();
-    let mut offset = -width / 2.0;
-    for band in &bands {
-        let share = width * band.od_um.max(1) as f32 / total.max(1) as f32;
-        let shift = across * (offset + share / 2.0);
-        let line = [ends[0] + shift, ends[1] + shift];
-        if band.outline {
-            painter.line_segment(line, Stroke::new(share + 1.0, dim(OUTLINE)));
+    for pair in line.windows(2) {
+        let across = (pair[1] - pair[0]).normalized().rot90();
+        let mut offset = -width / 2.0;
+        for band in bands {
+            let share = width * band.od_um.max(1) as f32 / total.max(1) as f32;
+            let shift = across * (offset + share / 2.0);
+            offset += share;
+            if only_lit && !band.lit {
+                continue;
+            }
+            let paint = |color: Color32| if band.lit { color } else { dim(color) };
+            let piece = [pair[0] + shift, pair[1] + shift];
+            if band.outline {
+                painter.line_segment(piece, Stroke::new(share + 1.0, paint(OUTLINE)));
+            }
+            painter.line_segment(piece, Stroke::new(share, paint(band.color)));
+            if let Some(stripe) = band.stripe {
+                painter.line_segment(piece, Stroke::new((share / 3.0).max(1.0), paint(stripe)));
+            }
         }
-        painter.line_segment(line, Stroke::new(share, dim(band.color)));
-        if let Some(stripe) = band.stripe {
-            painter.line_segment(line, Stroke::new((share / 3.0).max(1.0), dim(stripe)));
-        }
-        offset += share;
     }
 }
 
-/// Paint the layout of `harness` in `area` and return the person's click, if any. `chosen` is the
-/// selection (a selected wire's path is highlighted); `pending` is the first node of a segment.
+/// Paint `line` piece by piece with `stroke`.
+fn polyline(painter: &egui::Painter, line: &[Pos2], stroke: Stroke) {
+    for pair in line.windows(2) {
+        painter.line_segment([pair[0], pair[1]], stroke);
+    }
+}
+
+/// Paint the layout of `harness` in `area` and return the person's click, drag or right click,
+/// if any. `chosen` is the selection (a selected plug lights its wires inside the bundles, a
+/// selected wire runs alone along the centres, a selected segment shows its bend points);
+/// `pending` is the first node of a segment.
 pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], pending: Option<&str>) -> Option<Action> {
     let t = pcbcraft_chrome::Tokens::get();
     let background = ui.interact(area, ui.scope_id().with("harness_layout"), Sense::click_and_drag());
@@ -350,36 +441,38 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         painter.text(
             area.center() + vec2(0.0, 24.0),
             egui::Align2::CENTER_CENTER,
-            "Add nodes with Layout > Topology > Node, then join them with Segment",
+            "Add nodes with Layout > Topology > Node, then drag from one node to another to join them",
             egui::FontId::proportional(14.0),
             t.text_dim,
         );
     }
     let view = View::fit(harness, area);
-    let at = |id: Uuid| harness.nodes.iter().find(|node| node.id == id).map(|node| view.screen(node.position));
     // A selected plug lights the wires that end on it; a selected wire lights itself. Either dims the rest.
     let on_plug = |wire: &pcbcraft_engine::harness::model::Wire, plug: Uuid| {
         [&wire.from, &wire.to].into_iter().any(|end| matches!(end, pcbcraft_engine::harness::model::End::Cavity { plug: p, .. } if *p == plug))
     };
     let plugs: Vec<Uuid> = harness.plugs.iter().filter(|plug| chosen.contains(&plug.id)).map(|plug| plug.id).collect();
-    let lit: Vec<&pcbcraft_engine::harness::model::Wire> =
-        harness.wires.iter().filter(|wire| !wire.path.is_empty() && plugs.iter().any(|plug| on_plug(wire, *plug))).collect();
+    let lit: Vec<Uuid> =
+        harness.wires.iter().filter(|wire| !wire.path.is_empty() && plugs.iter().any(|plug| on_plug(wire, *plug))).map(|wire| wire.id).collect();
+    let is_lit = |wire: Uuid| lit.contains(&wire);
     let alone: Vec<&pcbcraft_engine::harness::model::Wire> = harness.wires.iter().filter(|wire| chosen.contains(&wire.id)).collect();
     let focus = !plugs.is_empty() || !alone.is_empty();
     let dim = |color: Color32| if focus { color.gamma_multiply(DIM) } else { color };
     let mut widths: BTreeMap<Uuid, f32> = BTreeMap::new();
+    let mut lines: BTreeMap<Uuid, Vec<Pos2>> = BTreeMap::new();
     for segment in &harness.segments {
-        let (Some(a), Some(b)) = (at(segment.from), at(segment.to)) else { continue };
+        let Some(line) = line_of(harness, &view, segment) else { continue };
         let bundle_um = segment_bundle_um(harness, segment.id);
         let width = drawn_width_pt(bundle_um);
         widths.insert(segment.id, width);
-        let dir = (b - a).normalized();
-        let across = dir.rot90();
-        let point = |um: i64| a + (b - a) * (um as f32 / segment.length.nominal_um.max(1) as f32).clamp(0.0, 1.0);
+        let fraction = |um: i64| (um as f32 / segment.length.nominal_um.max(1) as f32).clamp(0.0, 1.0);
+        if chosen.contains(&segment.id) {
+            polyline(&painter, &line, Stroke::new(width + 6.0, t.accent.gamma_multiply(0.6)));
+        }
         if bundle_um <= 0 {
-            painter.extend(Shape::dashed_line(&[a, b], Stroke::new(2.0, dim(EMPTY)), 6.0, 5.0));
+            painter.extend(Shape::dashed_line(&line, Stroke::new(2.0, dim(EMPTY)), 6.0, 5.0));
         } else {
-            paint_bands(&painter, harness, segment.id, [a, b], width, &dim);
+            paint_bands(&painter, &bands(harness, segment.id, &is_lit), &line, width, &dim, false);
         }
         let mut coverings: Vec<_> = segment.coverings.iter().collect();
         coverings.sort_by_key(|covering| stack_order(covering.kind));
@@ -387,17 +480,29 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         for covering in coverings {
             walls += covering.wall_um.saturating_mul(2);
             let dressed = drawn_width_pt(bundle_um.saturating_add(walls));
-            let (start, end) = (point(covering.start_um), point(covering.end_um));
-            painter.line_segment([start, end], Stroke::new(dressed, dim(covering_color(covering.kind))));
-            paint_texture(&painter, covering.kind, start, end, dressed, &dim);
+            let piece = part(&line, fraction(covering.start_um), fraction(covering.end_um));
+            for pair in piece.windows(2) {
+                painter.line_segment([pair[0], pair[1]], Stroke::new(dressed, dim(covering_color(covering.kind))));
+                paint_texture(&painter, covering.kind, pair[0], pair[1], dressed, &dim);
+            }
             widths.insert(segment.id, dressed);
         }
+        // Lit wires stay visible through the dress, in their own place inside the bundle.
+        if !segment.coverings.is_empty() && harness.wires.iter().any(|wire| is_lit(wire.id) && wire.path.contains(&segment.id)) {
+            paint_bands(&painter, &bands(harness, segment.id, &is_lit), &line, width, &dim, true);
+        }
+        lines.insert(segment.id, line);
+    }
+    // A second pass for the names, length tags and dress marks, so no bundle paints over them.
+    for segment in &harness.segments {
+        let Some(line) = lines.get(&segment.id) else { continue };
+        let fraction = |um: i64| (um as f32 / segment.length.nominal_um.max(1) as f32).clamp(0.0, 1.0);
+        let (middle, dir) = point_on(line, 0.5);
+        let across = dir.rot90();
         // The bundle name runs along the segment on the side away from the length tag.
         let below = if across.y < 0.0 { -across } else { across };
-        let middle = a + (b - a) / 2.0;
-        let outer = widths.get(&segment.id).copied().unwrap_or(width);
-        let lit_here = lit.iter().filter(|wire| wire.path.contains(&segment.id)).count() as f32 * 4.0;
-        along_text(&painter, harness.segment_name(segment), middle + below * (outer / 2.0 + 9.0 + lit_here), dir, dim(t.text_dim));
+        let outer = widths.get(&segment.id).copied().unwrap_or(4.0);
+        along_text(&painter, harness.segment_name(segment), middle + below * (outer / 2.0 + 9.0), dir, dim(t.text_dim));
         // The length tag goes under the dress marks, so a clip or label at mid-segment stays readable.
         let label = with_tolerance(&segment.length);
         let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), t.text);
@@ -405,7 +510,8 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         painter.rect_filled(rect, 3.0, t.panel);
         painter.galley(rect.min + vec2(4.0, 2.0), galley, t.text);
         for clip in harness.clips.iter().filter(|clip| clip.segment == segment.id) {
-            let at = point(clip.at_um);
+            let (at, dir) = point_on(line, fraction(clip.at_um));
+            let across = dir.rot90();
             painter.line_segment([at - across * (outer / 2.0 + 5.0), at + across * (outer / 2.0 + 5.0)], Stroke::new(3.0, dim(t.text)));
             // The length tag sits above the segment, so the clip name goes on the lower side.
             let galley = painter.layout_no_wrap(clip.designator.clone(), egui::FontId::proportional(11.0), t.text);
@@ -418,7 +524,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             if on != segment.id {
                 continue;
             }
-            let at = point(um);
+            let (at, _) = point_on(line, fraction(um));
             let tip = at - below * (outer / 2.0 + 14.0);
             painter.line_segment([at, tip], Stroke::new(1.0, t.text));
             let galley = painter.layout_no_wrap(format!("{} {}", label.designator, label.text), egui::FontId::proportional(11.0), t.text);
@@ -427,31 +533,19 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             painter.galley(flag.min + vec2(4.0, 2.0), galley, t.text);
         }
     }
-    // Lit wires: a selected plug's wires beside the bundles, a selected wire alone along the centres.
-    for (index, wire) in lit.iter().enumerate() {
-        let color = wire_color(&wire.color);
-        for segment in wire.path.iter().filter_map(|id| harness.segments.iter().find(|segment| segment.id == *id)) {
-            let (Some(a), Some(b)) = (at(segment.from), at(segment.to)) else { continue };
-            // On the side of the bundle name, away from the length tag.
-            let across = (b - a).normalized().rot90();
-            let below = if across.y < 0.0 { -across } else { across };
-            let side = below * (widths.get(&segment.id).copied().unwrap_or(4.0) / 2.0 + 3.0 + index as f32 * 4.0);
-            if black_or_white(&wire.color) {
-                painter.line_segment([a + side, b + side], Stroke::new(4.0, OUTLINE));
-            }
-            painter.line_segment([a + side, b + side], Stroke::new(2.5, color));
-        }
-    }
+    // A selected wire runs alone along the bundle centres.
     for wire in alone.iter().filter(|wire| plugs.is_empty() && !wire.path.is_empty()) {
-        for segment in wire.path.iter().filter_map(|id| harness.segments.iter().find(|segment| segment.id == *id)) {
-            let (Some(a), Some(b)) = (at(segment.from), at(segment.to)) else { continue };
+        for line in wire.path.iter().filter_map(|id| lines.get(id)) {
             if black_or_white(&wire.color) {
-                painter.line_segment([a, b], Stroke::new(4.5, OUTLINE));
+                polyline(&painter, line, Stroke::new(4.5, OUTLINE));
             }
-            painter.line_segment([a, b], Stroke::new(3.0, wire_color(&wire.color)));
+            polyline(&painter, line, Stroke::new(3.0, wire_color(&wire.color)));
         }
     }
     let mut action = None;
+    // The node a node drag started on, kept across frames.
+    let join_key = ui.scope_id().with("harness_join");
+    let joining = ui.data(|data| data.get_temp::<Uuid>(join_key));
     for node in &harness.nodes {
         let point = view.screen(node.position);
         let plug = match node.at {
@@ -465,7 +559,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         };
         let marked = pending == Some(node.name.as_str());
         let hit = Rect::from_center_size(point, vec2(NODE * 3.0, NODE * 3.0));
-        let response = ui.interact(hit, ui.scope_id().with(("harness_node", node.id)), Sense::click());
+        let response = ui.interact(hit, ui.scope_id().with(("harness_node", node.id)), Sense::click_and_drag());
         pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.node.{}", node.name));
         // Each segment at the node, as the direction toward it and its drawn width.
         let arms: Vec<(Vec2, f32, Option<CoveringKind>)> = harness
@@ -473,11 +567,12 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             .iter()
             .filter(|segment| segment.from == node.id || segment.to == node.id)
             .filter_map(|segment| {
-                let other = at(if segment.from == node.id { segment.to } else { segment.from })?;
-                Some(((other - point).normalized(), widths.get(&segment.id).copied().unwrap_or(4.0), touching(segment, node.id)))
+                let line = lines.get(&segment.id)?;
+                let next = if segment.from == node.id { *line.get(1)? } else { *line.get(line.len().checked_sub(2)?)? };
+                Some(((next - point).normalized(), widths.get(&segment.id).copied().unwrap_or(4.0), touching(segment, node.id)))
             })
             .collect();
-        let chosen_here = plug.is_some_and(|plug| chosen.contains(&plug.id));
+        let chosen_here = plug.is_some_and(|plug| chosen.contains(&plug.id)) || chosen.contains(&node.id);
         match plug {
             Some(plug) => {
                 let out = arms.first().map_or(vec2(-1.0, 0.0), |(toward, ..)| -*toward);
@@ -501,7 +596,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         if chosen_here {
             painter.circle_stroke(point, NODE + 6.0, Stroke::new(2.0, t.text.gamma_multiply(0.6)));
         }
-        if marked || response.hovered() {
+        if marked || response.hovered() || joining.is_some_and(|from| from != node.id && response.contains_pointer()) {
             painter.circle_stroke(point, NODE + 2.0, Stroke::new(if marked { 2.5 } else { 1.5 }, t.accent));
         }
         let caption = match what {
@@ -522,13 +617,84 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         if response.clicked() {
             action = Some(Action::Node(node.name.clone()));
         }
+        // A drag from this node to another joins them with a segment.
+        if response.drag_started() {
+            ui.data_mut(|data| data.insert_temp(join_key, node.id));
+        }
+        if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            painter.add(Shape::dashed_line(&[point, pointer], Stroke::new(2.0, t.accent), 6.0, 4.0));
+        }
+        if response.drag_stopped() {
+            ui.data_mut(|data| data.remove::<Uuid>(join_key));
+            let end = ui.input(|input| input.pointer.latest_pos());
+            let target = end.and_then(|end| {
+                harness
+                    .nodes
+                    .iter()
+                    .filter(|other| other.id != node.id)
+                    .map(|other| (other, view.screen(other.position).distance(end)))
+                    .filter(|(_, distance)| *distance <= NODE * 2.0)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+            });
+            if let Some((other, _)) = target {
+                let drawn = ((other.position[0] - node.position[0]) as f64).hypot((other.position[1] - node.position[1]) as f64).round() as i64;
+                action = Some(Action::Join(node.name.clone(), other.name.clone(), drawn));
+            }
+        }
+    }
+    // The bend points of a selected segment: drag one to move it, double-click it to remove it.
+    for segment in harness.segments.iter().filter(|segment| chosen.contains(&segment.id)) {
+        for (index, bend) in segment.waypoints.iter().enumerate() {
+            let point = view.screen(*bend);
+            let handle = ui.interact(
+                Rect::from_center_size(point, vec2(10.0, 10.0)),
+                ui.scope_id().with(("harness_bend", segment.id, index)),
+                Sense::click_and_drag(),
+            );
+            pcbcraft_chrome::automation::publish(ui, &handle, format!("harness.layout.bend.{}.{index}", harness.segment_name(segment)));
+            let shown = if handle.dragged() { handle.interact_pointer_pos().unwrap_or(point) } else { point };
+            painter.rect_filled(Rect::from_center_size(shown, vec2(8.0, 8.0)), 1.0, t.accent);
+            if handle.double_clicked() {
+                let mut points = segment.waypoints.clone();
+                points.remove(index);
+                action = Some(Action::Waypoints(segment.id, points));
+            } else if handle.drag_stopped()
+                && let Some(end) = ui.input(|input| input.pointer.latest_pos())
+            {
+                let mut points = segment.waypoints.clone();
+                points[index] = view.drawing(end);
+                action = Some(Action::Waypoints(segment.id, points));
+            }
+        }
+    }
+    let pointer = background.interact_pointer_pos();
+    // A double click on a segment adds a bend point there; a right click splits it with a node.
+    if action.is_none()
+        && background.double_clicked()
+        && let Some(pointer) = pointer
+        && let Some((name, _, piece)) = nearest(harness, &view, pointer)
+        && let Some(segment) = harness.segment(&name)
+    {
+        let mut points = segment.waypoints.clone();
+        points.insert(piece.min(points.len()), view.drawing(pointer));
+        action = Some(Action::Waypoints(segment.id, points));
+    }
+    if action.is_none()
+        && background.secondary_clicked()
+        && let Some(pointer) = pointer
+        && let Some((name, fraction, _)) = nearest(harness, &view, pointer)
+        && let Some(line) = harness.segment(&name).and_then(|segment| lines.get(&segment.id))
+    {
+        action = Some(Action::Split(name, fraction, view.drawing(point_on(line, fraction).0)));
     }
     if action.is_none()
         && background.clicked()
-        && let Some(pointer) = background.interact_pointer_pos()
+        && let Some(pointer) = pointer
     {
         action = Some(match nearest(harness, &view, pointer) {
-            Some((segment, fraction)) => Action::Segment(segment, fraction, view.drawing(pointer)),
+            Some((segment, fraction, _)) => Action::Segment(segment, fraction, view.drawing(pointer)),
             None => Action::Layout(view.drawing(pointer)),
         });
     }
@@ -540,23 +706,24 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         ui.data_mut(|data| data.insert_temp(key, origin));
     }
     let start = ui.data(|data| data.get_temp::<Pos2>(key));
+    let range = |start: Pos2, end: Pos2| {
+        let (name, from, _) = nearest(harness, &view, start)?;
+        let line = harness.segment(&name).and_then(|segment| lines.get(&segment.id))?;
+        Some((name, from, project(line, end).0, line))
+    };
     if background.dragged()
         && let (Some(start), Some(now)) = (start, background.interact_pointer_pos())
-        && let Some((name, _)) = nearest(harness, &view, start)
-        && let Some(segment) = harness.segment(&name)
-        && let (Some(a), Some(b)) = (at(segment.from), at(segment.to))
+        && let Some((_, from, to, line)) = range(start, now)
     {
         // Preview the range a drag along a segment covers.
         let covering = Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 110);
-        painter.line_segment([a + (b - a) * along(a, b, start), a + (b - a) * along(a, b, now)], Stroke::new(10.0, covering));
+        polyline(&painter, &part(line, from.min(to), from.max(to)), Stroke::new(10.0, covering));
     }
     if background.drag_stopped()
         && let (Some(start), Some(end)) = (start, ui.input(|input| input.pointer.latest_pos()))
-        && let Some((name, _)) = nearest(harness, &view, start)
-        && let Some(segment) = harness.segment(&name)
-        && let (Some(a), Some(b)) = (at(segment.from), at(segment.to))
+        && let Some((name, from, to, _)) = range(start, end)
     {
-        action = Some(Action::Range(name, along(a, b, start), along(a, b, end)));
+        action = Some(Action::Range(name, from, to));
     }
     if background.drag_stopped() {
         ui.data_mut(|data| data.remove::<Pos2>(key));

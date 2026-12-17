@@ -212,9 +212,10 @@ fn delete_items_removes_groups_and_splices() {
     let harness = stored(&s);
     assert!(harness.groups.is_empty(), "the shield over a deleted cable goes too: {:?}", harness.groups);
     assert!(harness.wires.iter().all(|wire| wire.group.is_none()));
-    apply(&mut s, ADD_SPLICE, json!({"wires":["W1","W3"]})).unwrap();
+    // A splice of three wires keeps them apart (a splice of two merges them, see drawing.rs).
+    apply(&mut s, ADD_SPLICE, json!({"wires":["W1","W2","W3"]})).unwrap();
     refused(apply(&mut s, "harness.delete_items", json!({"items":["S1"]})), "harness.item_in_use");
-    apply(&mut s, "harness.delete_items", json!({"items":["S1","W1","W3"]})).unwrap();
+    apply(&mut s, "harness.delete_items", json!({"items":["S1","W1","W2","W3"]})).unwrap();
     assert!(stored(&s).splices.is_empty());
 }
 

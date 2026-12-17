@@ -297,3 +297,54 @@ const DRAWN_MAX: f32 = 30.0;
 pub fn drawn_width_pt(diameter_um: Um) -> f32 {
     (diameter_um.max(0) as f32 / 1000.0 * POINTS_PER_MM).clamp(DRAWN_MIN, DRAWN_MAX)
 }
+
+/// Tidy bend points so a drawn line from `from` to `to` runs in horizontal and vertical pieces:
+/// with no bend points a step at the middle x, else a corner after each bend point, with points
+/// on a straight run dropped. Returns the new bend points, without the two ends.
+pub fn orthogonal(from: [Um; 2], to: [Um; 2], waypoints: &[[Um; 2]]) -> Vec<[Um; 2]> {
+    let mut stops = vec![from];
+    if waypoints.is_empty() {
+        let middle = from[0] + (to[0] - from[0]) / 2;
+        stops.extend([[middle, from[1]], [middle, to[1]]]);
+    } else {
+        for point in waypoints.iter().chain([&to]) {
+            let last = stops.last().copied().unwrap_or(from);
+            stops.push([point[0], last[1]]);
+            stops.push(*point);
+        }
+    }
+    stops.push(to);
+    let mut tidy: Vec<[Um; 2]> = Vec::new();
+    for point in stops {
+        if tidy.last() == Some(&point) {
+            continue;
+        }
+        if let [.., a, b] = tidy[..]
+            && ((a[0] == b[0] && b[0] == point[0]) || (a[1] == b[1] && b[1] == point[1]))
+        {
+            tidy.pop();
+        }
+        tidy.push(point);
+    }
+    if tidy.len() < 2 {
+        return Vec::new();
+    }
+    tidy[1..tidy.len() - 1].to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::orthogonal;
+
+    #[test]
+    fn orthogonal_steps_at_the_middle_with_no_bend_points() {
+        assert_eq!(orthogonal([0, 0], [100, 50], &[]), [[50, 0], [50, 50]]);
+        assert!(orthogonal([0, 0], [100, 0], &[]).is_empty(), "already straight");
+    }
+
+    #[test]
+    fn orthogonal_adds_corners_and_drops_straight_runs() {
+        assert_eq!(orthogonal([0, 0], [100, 100], &[[40, 30]]), [[40, 0], [40, 30], [100, 30]]);
+        assert_eq!(orthogonal([0, 0], [100, 0], &[[50, 0]]), Vec::<[i64; 2]>::new());
+    }
+}

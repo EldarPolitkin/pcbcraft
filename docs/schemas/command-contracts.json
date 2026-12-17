@@ -651,6 +651,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "route": {
+            "type": "boolean"
+          },
           "to": {
             "maxLength": 200,
             "minLength": 1,
@@ -1585,6 +1588,39 @@
         "type": "object"
       }
     },
+    "harness.move_connections": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "to": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "from",
+          "to"
+        ],
+        "type": "object"
+      }
+    },
     "harness.plug_from_board": {
       "params": {
         "additionalProperties": false,
@@ -1911,6 +1947,95 @@
           "expected_revision",
           "harness",
           "variant"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.set_waypoints": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "item": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "items": {
+                "maximum": 1000000000,
+                "minimum": -1000000000,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "maxItems": 64,
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "item",
+          "points"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.split_segment": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "at_um": {
+            "maximum": 1000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "position": {
+            "items": {
+              "maximum": 1000000000,
+              "minimum": -1000000000,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "segment": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "segment",
+          "at_um"
         ],
         "type": "object"
       }

@@ -948,3 +948,143 @@ fn selecting_a_plug_lights_its_wires_and_dims_the_rest() {
     assert!(!lines.iter().any(|(_, stroke)| stroke.color == color("GN")), "W2 is not lit");
     assert!(lines.iter().any(|(_, stroke)| stroke.color == color("GN").gamma_multiply(crate::harness_workspace::layout::DIM)), "W2 is dimmed");
 }
+
+/// Run one queued `ui.*` input over successive frames until it retires.
+fn pump(h: &mut Harness<'_, PcbApp>) {
+    let ctx = h.ctx.clone();
+    for _ in 0..64 {
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().automation_input(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+        if command(h, "ui.inspect", Value::Null).unwrap()["operation"]["state"] != "pending" {
+            break;
+        }
+    }
+    h.run();
+}
+
+/// Drag with the left button from `from` to `to` (window points), holding `modifiers`.
+fn drag(h: &mut Harness<'_, PcbApp>, from: (f64, f64), to: (f64, f64), modifiers: Value) {
+    let point = |(x, y): (f64, f64)| json!({"x":x,"y":y});
+    command(h, "ui.drag", json!({"window":0,"from":point(from),"to":point(to),"steps":10,"modifiers":modifiers})).unwrap();
+    pump(h);
+}
+
+/// Double-click at `at` (window points) in one frame.
+fn double_click(h: &mut Harness<'_, PcbApp>, at: (f64, f64)) {
+    let pos = egui::pos2(at.0 as f32, at.1 as f32);
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.run();
+    for pressed in [true, false, true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run();
+}
+
+#[test]
+fn lit_wires_sit_inside_the_bundle() {
+    let mut h = two_wire_segment();
+    let (_, y) = center(&mut h, "harness.layout.node.N1");
+    live_click(&mut h, "harness.layout.node.N2");
+    let bare = n1_n2_fit(&mut h)["bare_pt"].as_f64().unwrap() as f32;
+    let black = crate::harness_workspace::canvas::wire_color("BK");
+    let lit: Vec<_> = layout_lines(&h).into_iter().filter(|(_, stroke)| stroke.color == black).collect();
+    assert!(!lit.is_empty(), "W1 is lit");
+    for (points, stroke) in lit {
+        let offset = (points[0].y - y as f32).abs();
+        assert!(offset + stroke.width / 2.0 <= bare / 2.0 + 0.01, "lit W1 runs inside the {bare} pt bundle: offset {offset}, width {}", stroke.width);
+    }
+}
+
+#[test]
+fn dragging_a_cavity_to_a_cavity_adds_a_wire() {
+    let mut h = x1_t1();
+    let (from, to) = (center(&mut h, "harness.canvas.cavity.X1.1"), center(&mut h, "harness.canvas.cavity.T1.1"));
+    drag(&mut h, from, to, json!({}));
+    let added = wires(&mut h);
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!((added[0]["designator"].as_str(), &added[0]["from"]["cavity"]["cavity"]), (Some("W1"), &json!("1")));
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(wires(&mut h).is_empty(), "one wire is one undo step");
+}
+
+#[test]
+fn ctrl_drag_moves_a_cavitys_wires() {
+    let mut h = x1_t1();
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:6","to":"T1","gauge":20}));
+    h.run();
+    let (from, to) = (center(&mut h, "harness.canvas.cavity.X1.6"), center(&mut h, "harness.canvas.cavity.X1.3"));
+    drag(&mut h, from, to, json!({"ctrl":true}));
+    assert_eq!(wires(&mut h)[0]["from"]["cavity"]["cavity"], "3");
+    assert_eq!(wires(&mut h).len(), 1, "moved, not added");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(wires(&mut h)[0]["from"]["cavity"]["cavity"], "6", "one move is one undo step");
+}
+
+#[test]
+fn dragging_a_node_to_a_node_adds_a_routed_segment() {
+    let mut h = two_nodes();
+    let (from, to) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
+    drag(&mut h, from, to, json!({}));
+    let shown = inspected(&mut h);
+    assert_eq!(shown["segments"][0]["length"]["nominal_um"], 1_000_000, "the drawn distance: {shown}");
+    assert_eq!(shown["wires"][0]["length"]["source"], "path", "W1 routes on the new segment");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    let shown = inspected(&mut h);
+    assert!(shown.get("segments").is_none() && shown["wires"][0].get("path").is_none(), "one undo step: {shown}");
+}
+
+#[test]
+fn typed_length_reads_units() {
+    let mut h = two_nodes();
+    type_into(&mut h, "Length mm", "1m 20cm");
+    assert!(handles(&mut h, "toolbar:Topology:").contains(&"toolbar:Topology:Segment".to_owned()));
+    live_click(&mut h, "toolbar:Topology:Segment");
+    live_click(&mut h, "harness.layout.node.N1");
+    live_click(&mut h, "harness.layout.node.N2");
+    assert_eq!(inspected(&mut h)["segments"][0]["length"]["nominal_um"], 1_200_000);
+}
+
+#[test]
+fn right_click_splits_a_segment_and_delete_merges_it_back() {
+    let mut h = empty_segment();
+    let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
+    command(&mut h, "ui.click", json!({"window":0,"button":"right","target":{"x":x1 + (x2 - x1) * 0.4,"y":y1 + (y2 - y1) * 0.4}})).unwrap();
+    pump(&mut h);
+    let shown = inspected(&mut h);
+    let lengths: Vec<_> = shown["segments"].as_array().unwrap().iter().map(|segment| segment["length"]["nominal_um"].as_i64().unwrap()).collect();
+    assert_eq!(lengths.iter().sum::<i64>(), 1_000_000, "{shown}");
+    assert_eq!(lengths.len(), 2, "{shown}");
+    live_click(&mut h, "harness.layout.node.N3");
+    command(&mut h, "ui.key", json!({"window":0,"key":"Delete"})).unwrap();
+    pump(&mut h);
+    let shown = inspected(&mut h);
+    assert_eq!(shown["segments"].as_array().map(Vec::len), Some(1), "{shown}");
+    assert_eq!(shown["segments"][0]["length"]["nominal_um"], 1_000_000);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(inspected(&mut h)["segments"].as_array().map(Vec::len), Some(2), "one merge is one undo step");
+}
+
+#[test]
+fn double_click_adds_a_bend_point_and_tidy_squares_it() {
+    let mut h = empty_segment();
+    harness_edit(&mut h, "harness.set_item", json!({"item":"N2","fields":{"position":[1_000_000,300_000]}}));
+    h.run();
+    let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
+    double_click(&mut h, (x1 + (x2 - x1) * 0.5, y1 + (y2 - y1) * 0.5));
+    let bends = inspected(&mut h)["segments"][0]["waypoints"].clone();
+    assert_eq!(bends.as_array().map(Vec::len), Some(1), "{bends}");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    h.run();
+    // Select the segment, then Tidy squares it: a step at the middle x.
+    command(&mut h, "ui.click", json!({"window":0,"target":{"x":x1 + (x2 - x1) * 0.3,"y":y1 + (y2 - y1) * 0.3}})).unwrap();
+    pump(&mut h);
+    live_click(&mut h, "toolbar:Topology:Tidy");
+    assert_eq!(inspected(&mut h)["segments"][0]["waypoints"], json!([[500_000, 0], [500_000, 300_000]]));
+}

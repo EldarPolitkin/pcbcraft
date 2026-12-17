@@ -70,6 +70,12 @@ pub const ADD_VARIANT: &str = "harness.add_variant";
 pub const SET_VARIANT: &str = "harness.set_variant";
 /// Release the current revision: freeze it with its digest and move to the next letter.
 pub const RELEASE: &str = "harness.release";
+/// Split a segment with a new node, Batch 16.
+pub const SPLIT_SEGMENT: &str = "harness.split_segment";
+/// Move every wire end on one cavity to another cavity, Batch 16.
+pub const MOVE_CONNECTIONS: &str = "harness.move_connections";
+/// Set the bend points of a drawn wire or segment, Batch 16.
+pub const SET_WAYPOINTS: &str = "harness.set_waypoints";
 
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 6] = ["bom", "loading_tables", "formboard", "test_netlist", "cut_list", "labels"];
@@ -148,6 +154,8 @@ pub(crate) enum Parameter {
     Replace,
     /// A calendar date `YYYY-MM-DD`.
     Date,
+    /// Drawing points `[[x, y], ...]` in micrometres, up to 64, possibly none.
+    Points,
 }
 
 /// The fields of a `harness.dress` covering, clip and label object, and the ones each needs.
@@ -192,6 +200,8 @@ fn dress_schema(allowed: &[&str], needed: &[&str], part: &Value) -> Value {
 
 /// The longest length parameter, 1 km in micrometres.
 pub(crate) const MAX_UM: i64 = 1_000_000_000;
+/// The most bend points one wire or segment keeps.
+pub(crate) const MAX_WAYPOINTS: usize = 64;
 /// The most twists per metre a pair states.
 const MAX_TWIST: u64 = 10_000;
 
@@ -272,6 +282,7 @@ impl Parameter {
                 json!({"type":"object","maxProperties":MAX_ITEMS,"additionalProperties":contact})
             }
             Self::Date => json!({"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}),
+            Self::Points => json!({"type":"array","maxItems":MAX_WAYPOINTS,"items":Self::Point.schema()}),
         }
     }
 
@@ -320,6 +331,9 @@ impl Parameter {
                 value.as_object().is_some_and(|map| map.len() <= MAX_ITEMS && map.iter().all(|(item, part)| reference(&json!(item)) && contact(part)))
             }
             Self::Date => value.as_str().is_some_and(super::release::valid_date),
+            Self::Points => {
+                value.as_array().is_some_and(|points| points.len() <= MAX_WAYPOINTS && points.iter().all(|point| Self::Point.validate(point).is_ok()))
+            }
         };
         if fits {
             return Ok(());
@@ -363,6 +377,7 @@ impl Parameter {
             Self::Omit => "must list up to 4096 plug, wire, group, splice, clip, label or covering UUIDs or designators",
             Self::Replace => "must map item UUIDs or designators to {part?, description?, manufacturer?, mpn?}",
             Self::Date => "must be a date YYYY-MM-DD",
+            Self::Points => "must list up to 64 points [x, y] in micrometres, each within 1000000000; [] clears them",
         })
     }
 }
@@ -399,7 +414,7 @@ const REPLACE: Param =
     param("replace", false, "Parts the variant swaps: item UUID or designator to {part?, description?, manufacturer?, mpn?}", Parameter::Replace);
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 30] = [
+pub(crate) const COMMANDS: [Command; 33] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -483,8 +498,12 @@ pub(crate) const COMMANDS: [Command; 30] = [
     Command {
         id: DELETE_ITEMS,
         title: "Delete Harness Items",
-        summary: "Delete plugs and wires in one undo step. A plug with a wire on it is refused with harness.item_in_use unless the wire is deleted too.",
-        params: &[EXPECTED_REVISION, HARNESS, param("items", true, "Plug or wire UUIDs or designators", Parameter::Items)],
+        summary: "Delete plugs, wires, splices, groups, dress items, nodes and segments in one undo step. A plug with a wire on it is refused with harness.item_in_use unless the wire is deleted too. A splice joining exactly two wires merges them into one wire that keeps the first one's designator, with the summed length. A node with exactly two segments merges them into one segment of the summed length and tolerance, keeping the coverings, clips and labels in place and the node's position as a bend point. Deleting a segment, or a node with another count, unroutes the wires that ran on it.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("items", true, "Plug, wire, splice, group, dress item, node or segment UUIDs, designators or names", Parameter::Items),
+        ],
     },
     Command {
         id: ADD_ACCESSORY,
@@ -650,6 +669,12 @@ pub(crate) const COMMANDS: [Command; 30] = [
             param("length_um", true, "Nominal length in micrometres", Parameter::Micrometres),
             param("plus_um", false, "Plus tolerance in micrometres, default 0", Parameter::Micrometres),
             param("minus_um", false, "Minus tolerance in micrometres, default 0", Parameter::Micrometres),
+            Param {
+                name: "route",
+                required: false,
+                summary: "Also route, on their tree path, every unrouted wire whose end nodes the new segment joins",
+                kind: ParamKind::Flag,
+            },
         ],
     },
     Command {
@@ -749,6 +774,41 @@ pub(crate) const COMMANDS: [Command; 30] = [
             HARNESS,
             param("note", false, "Release note, up to 200 characters", Parameter::Text),
             param("date", false, "Release date YYYY-MM-DD; default today (UTC)", Parameter::Date),
+        ],
+    },
+    Command {
+        id: SPLIT_SEGMENT,
+        title: "Split Harness Segment",
+        summary: "Add a branch point on a segment in one undo step: a new node at at_um from the segment's first node splits it in two. The first part keeps the segment's ID, the lengths are at_um and the rest, and the tolerances split in proportion. Coverings, clips and labels stay where they are, and routed wires run on both parts. A point at either end or past it is refused with harness.range_outside_segment. Returns the new node's `id` and `designator` in `node`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("segment", true, "Segment as N1-N2 or its UUID", Parameter::Item),
+            param("at_um", true, "Where to split, in micrometres from the segment's first node", Parameter::Micrometres),
+            param("position", false, "Drawing position [x, y] of the new node in micrometres; default on the drawn segment", Parameter::Point),
+            param("name", false, "Name of the new node; default the next free N<number>", Parameter::Text),
+        ],
+    },
+    Command {
+        id: MOVE_CONNECTIONS,
+        title: "Move Harness Connections",
+        summary: "Move every wire end on one cavity to another cavity, in one undo step. A routed wire whose path no longer joins its ends is unrouted and keeps its length as typed. A target cavity with a wire on it is refused with harness.cavity_in_use; an unknown cavity with harness.unknown_cavity. A source with no wire changes nothing.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("from", true, "Cavity the wires leave, such as X1:6", Parameter::Endpoint),
+            param("to", true, "Cavity the wires move to, such as X1:3", Parameter::Endpoint),
+        ],
+    },
+    Command {
+        id: SET_WAYPOINTS,
+        title: "Set Harness Waypoints",
+        summary: "Set the bend points of a wire on the wiring canvas or of a segment on the layout, in one undo step. Points replace the item's list; [] clears it. Segment points are drawing micrometres; wire points are canvas micrometres (one point of the canvas per millimetre). Bend points change only the drawing, never a length.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("item", true, "Wire UUID or designator, or a segment as N1-N2 or its UUID", Parameter::Item),
+            param("points", true, "Bend points [[x, y], ...] in micrometres, up to 64", Parameter::Points),
         ],
     },
 ];

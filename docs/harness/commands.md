@@ -24,7 +24,10 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.add_splice` | yes | `harness`, `wires`, `designator?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `splice` (`id`, `designator`) |
 | `harness.set_cavity` | yes | `harness`, `plug`, `cavity`, `plugged?`, `contact?` | `revision` |
 | `harness.add_node` | yes | `harness`, `position` (`[x, y]` µm), `at?` (plug or splice), `name?` | `node` (`id`, `designator`) |
-| `harness.add_segment` | yes | `harness`, `from`, `to` (nodes), `length_um`, `plus_um?`, `minus_um?` | `segment` (`id`, `designator` such as `N1-N2`) |
+| `harness.add_segment` | yes | `harness`, `from`, `to` (nodes), `length_um`, `plus_um?`, `minus_um?`, `route?` | `segment` (`id`, `designator` such as `N1-N2`) |
+| `harness.split_segment` | yes | `harness`, `segment`, `at_um`, `position?`, `name?` | `node` (`id`, `designator`) |
+| `harness.move_connections` | yes | `harness`, `from`, `to` (cavities such as `X1:6`) | `revision` |
+| `harness.set_waypoints` | yes | `harness`, `item` (wire or segment), `points` (`[[x, y], ...]` µm) | `revision` |
 | `harness.route_wire` | yes | `harness`, `wire`, `segments?` (absent: tree path; `[]`: unroute) | `revision` |
 | `harness.dress` | yes | `harness`, `segment?`, one of `covering`, `clip`, `label` | `covering` (`id`, segment name), `clip` or `label` (`id`, `designator`) |
 | `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
@@ -117,7 +120,18 @@ where the drawing shows it; the segment lengths are the true lengths.
 
 - `harness.add_segment` joins two nodes with a nominal `length_um` and `plus_um` / `minus_um`
   tolerances. A segment from a node to itself, or between nodes already joined, is refused with
-  `harness.topology_cycle`.
+  `harness.topology_cycle`. With `route: true` the same undo step routes every unrouted wire
+  whose tree path now runs over the new segment.
+- `harness.split_segment` adds a branch node `at_um` along a segment. The first part keeps the
+  segment ID; the tolerances split in proportion; coverings, clips, labels and routed wires follow.
+- `harness.delete_items` takes nodes and segments too. A node with exactly two segments merges
+  them into one (summed length and tolerances, the node becomes a bend point); a splice with two
+  wires merges them into one wire (summed typed length).
+- `harness.move_connections` moves every wire end on one cavity to another free cavity.
+- `harness.set_waypoints` sets the bend points of a segment (drawing µm) or of a wire on the
+  wiring canvas (canvas µm). Bend points change only the drawing, never a length.
+- A length field in the app reads sums and units: `40 + 30 + 40`, `1m 20cm`, `5' 3"` (a bare
+  number is mm).
 - `harness.route_wire` puts a wire on segments. With no `segments` it takes the one tree path
   between the nodes at the wire's ends. A given path may run from either end; segments that do not
   join end to end are refused with `harness.path_gap`, a path that misses a wire end (or an end

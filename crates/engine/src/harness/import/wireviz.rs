@@ -306,6 +306,7 @@ impl Reader {
                 spare: false,
                 strip_um: [0; 2],
                 slack_um: [0; 2],
+                waypoints: Vec::new(),
             });
         }
         let first = self.wires.len() - wirecount;

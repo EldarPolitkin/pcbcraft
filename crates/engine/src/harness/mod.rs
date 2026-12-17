@@ -4,6 +4,7 @@
 pub(crate) mod bom;
 pub mod check;
 pub mod commands;
+pub(crate) mod drawing;
 pub(crate) mod edit;
 pub mod geometry;
 pub mod import;
@@ -15,6 +16,7 @@ pub(crate) mod sync;
 #[cfg(test)]
 mod tests;
 pub(crate) mod trace;
+pub mod units;
 pub mod variant;
 
 use crate::Project;

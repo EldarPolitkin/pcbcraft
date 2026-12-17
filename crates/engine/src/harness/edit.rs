@@ -2,8 +2,8 @@
 use super::{
     commands::{
         ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT,
-        GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY,
-        SET_ITEM, SET_VARIANT, SYNC_BOARDS, TRACE,
+        GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, MOVE_CONNECTIONS, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE,
+        SET_CAVITY, SET_ITEM, SET_VARIANT, SET_WAYPOINTS, SPLIT_SEGMENT, SYNC_BOARDS, TRACE,
     },
     model::{
         Accessory, Cavity, Clip, Covering, CoveringKind, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource,
@@ -101,7 +101,7 @@ pub(super) fn endpoint(harness: &Harness, text: &str) -> Result<End, CommandErro
 }
 
 /// Refuse when another wire already ends on the cavity `end`, or a cavity plug seals it.
-fn check_free(harness: &Harness, end: &End, except: Option<Uuid>) -> Result<(), CommandError> {
+pub(super) fn check_free(harness: &Harness, end: &End, except: Option<Uuid>) -> Result<(), CommandError> {
     let End::Cavity { plug, cavity } = end else { return Ok(()) };
     if let Some(wire) = harness.wire_on(*plug, cavity, except) {
         return Err(refuse(
@@ -203,6 +203,7 @@ fn new_wire(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Wi
         spare: params["spare"].as_bool().unwrap_or(false),
         strip_um: [0; 2],
         slack_um: [0; 2],
+        waypoints: Vec::new(),
     };
     // The part text and typed length go through set_item's checks, so both commands bound them alike.
     let fields: Map<String, Value> = ["description", "manufacturer", "mpn", "length_um"]
@@ -326,7 +327,7 @@ fn set_wire(harness: &Harness, libraries: &Catalog, mut wire: Wire, fields: &Map
 }
 
 /// Read a length field in micrometres, 0 to 1 km.
-fn um(name: &str, value: &Value) -> Result<Um, CommandError> {
+pub(super) fn um(name: &str, value: &Value) -> Result<Um, CommandError> {
     value
         .as_i64()
         .filter(|um| (0..=MAX_UM).contains(um))
@@ -371,7 +372,7 @@ fn set_node(harness: &Harness, mut node: Node, fields: &Map<String, Value>) -> R
 }
 
 /// Read a drawing position `[x, y]` in micrometres.
-fn point(value: &Value) -> Result<[Um; 2], CommandError> {
+pub(super) fn point(value: &Value) -> Result<[Um; 2], CommandError> {
     let fits = |value: &Value| value.as_i64().filter(|um| um.abs() <= MAX_UM);
     match value.as_array().map(Vec::as_slice) {
         Some([x, y]) => fits(x).zip(fits(y)).map(|(x, y)| [x, y]),
@@ -381,7 +382,7 @@ fn point(value: &Value) -> Result<[Um; 2], CommandError> {
 }
 
 /// Check a node name: valid characters and used by no other node, plug, wire, group or splice.
-fn check_node_name(harness: &Harness, name: &str, except: Option<Uuid>) -> Result<(), CommandError> {
+pub(super) fn check_node_name(harness: &Harness, name: &str, except: Option<Uuid>) -> Result<(), CommandError> {
     check_designator(harness, name, None)?;
     if harness.nodes.iter().any(|node| Some(node.id) != except && node.name.eq_ignore_ascii_case(name)) {
         return Err(refuse("harness.designator_in_use", format!("Node name {name} is already used in this harness.")));
@@ -418,7 +419,8 @@ fn add_node(harness: &Harness, params: &Value) -> Result<Harness, CommandError> 
 }
 
 /// The harness after `harness.add_segment`: a segment of typed length and tolerance between two
-/// nodes. A harness is a tree, so a segment that closes a loop is refused.
+/// nodes. A harness is a tree, so a segment that closes a loop is refused. With `route`, the
+/// unrouted wires whose tree path now runs over it are routed.
 fn add_segment(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
     if harness.segments.len() >= MAX_ITEMS {
         return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} segments.")));
@@ -439,7 +441,11 @@ fn add_segment(harness: &Harness, params: &Value) -> Result<Harness, CommandErro
         source: LengthSource::Typed,
     };
     let mut next = harness.clone();
-    next.segments.push(Segment { id: crate::fresh_id()?, from, to, length, coverings: Vec::new() });
+    let id = crate::fresh_id()?;
+    next.segments.push(Segment { id, from, to, length, coverings: Vec::new(), waypoints: Vec::new() });
+    if params["route"].as_bool() == Some(true) {
+        super::drawing::route_over(&mut next, id);
+    }
     Ok(next)
 }
 
@@ -505,23 +511,30 @@ fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Ha
     Ok(next)
 }
 
-/// The harness after `harness.delete_items`. A plug or splice that keeps a wire is refused;
-/// groups lose deleted members and go when they have none left.
+/// The harness after `harness.delete_items`. A plug or splice that keeps a wire is refused,
+/// except a splice of exactly two wires, which merges them; groups lose deleted members and go
+/// when they have none left. Nodes and segments go through `drawing::delete_layout`.
 fn delete_items(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
-    let mut items = BTreeSet::new();
+    let (mut items, mut nodes, mut segments) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for reference in params["items"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        items.insert(item_id(harness, reference)?);
+        match (item_id(harness, reference), harness.node(reference), harness.segment(reference)) {
+            (Ok(id), ..) => items.insert(id),
+            (Err(_), Some(node), _) => nodes.insert(node.id),
+            (Err(_), None, Some(segment)) => segments.insert(segment.id),
+            (Err(error), None, None) => return Err(error),
+        };
     }
+    let mut next = harness.clone();
+    super::drawing::merge_splices(&mut next, &items);
     let ends_on = |end: &End| match end {
         End::Cavity { plug, .. } => items.contains(plug),
         End::Splice { splice } => items.contains(splice),
         End::Open => false,
     };
-    if let Some(wire) = harness.wires.iter().find(|wire| !items.contains(&wire.id) && (ends_on(&wire.from) || ends_on(&wire.to))) {
-        let item = [&wire.from, &wire.to].into_iter().find(|end| ends_on(end)).map(|end| harness.end_text(end)).unwrap_or_default();
+    if let Some(wire) = next.wires.iter().find(|wire| !items.contains(&wire.id) && (ends_on(&wire.from) || ends_on(&wire.to))) {
+        let item = [&wire.from, &wire.to].into_iter().find(|end| ends_on(end)).map(|end| next.end_text(end)).unwrap_or_default();
         return Err(refuse("harness.item_in_use", format!("Wire {} ends on {item}; delete it too, or first.", wire.designator)));
     }
-    let mut next = harness.clone();
     next.plugs.retain(|plug| !items.contains(&plug.id));
     next.wires.retain(|wire| !items.contains(&wire.id));
     next.groups.retain(|group| !items.contains(&group.id));
@@ -531,6 +544,7 @@ fn delete_items(harness: &Harness, params: &Value) -> Result<Harness, CommandErr
     for segment in &mut next.segments {
         segment.coverings.retain(|covering| !items.contains(&covering.id));
     }
+    super::drawing::delete_layout(&mut next, &nodes, &segments);
     prune(&mut next);
     super::variant::prune_variants(&mut next);
     Ok(next)
@@ -1027,7 +1041,7 @@ fn new_name(project: &Project, params: &Value, renamed: Option<Uuid>) -> Result<
 impl Session {
     /// Run a harness edit (`create`, `rename`, `delete`, `add_plug`, `add_wire`, `set_item`,
     /// `delete_items`, `add_accessory`, `import_wireviz`, `import_fromto`, `plug_from_board`, `mate`,
-    /// `group`, `add_splice`, `set_cavity`, `add_node`, `add_segment`, `route_wire`, `dress`, `sync_boards`, `add_variant`,
+    /// `group`, `add_splice`, `set_cavity`, `add_node`, `add_segment`, `route_wire`, `split_segment`, `move_connections`, `set_waypoints`, `dress`, `sync_boards`, `add_variant`,
     /// `set_variant`, `release`) as one undo step. An edit that changes nothing publishes nothing. The
     /// project adopts the folder layout on its first harness.
     pub(crate) fn edit_harness(&mut self, command: &str, params: &Value) -> Result<(), CommandError> {
@@ -1060,7 +1074,8 @@ impl Session {
                 original.group_candidate()?.with_harness(harness)
             }
             ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS | ADD_ACCESSORY | IMPORT_FROMTO | PLUG_FROM_BOARD | MATE | GROUP | ADD_SPLICE
-            | SET_CAVITY | ADD_NODE | ADD_SEGMENT | ROUTE_WIRE | DRESS | SYNC_BOARDS | ADD_VARIANT | SET_VARIANT | RELEASE => {
+            | SET_CAVITY | ADD_NODE | ADD_SEGMENT | ROUTE_WIRE | SPLIT_SEGMENT | MOVE_CONNECTIONS | SET_WAYPOINTS | DRESS | SYNC_BOARDS
+            | ADD_VARIANT | SET_VARIANT | RELEASE => {
                 let id = resolve(original, params)?;
                 let Some(harness) = original.harness(id) else { return Err(CommandError::InvalidParams("Unknown harness.".into())) };
                 let mut next = match command {
@@ -1084,6 +1099,9 @@ impl Session {
                     ADD_NODE => add_node(harness, params)?,
                     ADD_SEGMENT => add_segment(harness, params)?,
                     ROUTE_WIRE => route_wire(harness, params)?,
+                    SPLIT_SEGMENT => super::drawing::split_segment(harness, params)?,
+                    MOVE_CONNECTIONS => super::drawing::move_connections(harness, params)?,
+                    SET_WAYPOINTS => super::drawing::set_waypoints(harness, params)?,
                     DRESS => dress(harness, &self.libraries, params)?,
                     SYNC_BOARDS => super::sync::apply(original, harness),
                     ADD_VARIANT => super::variant::add(harness, params)?,

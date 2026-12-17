@@ -12,8 +12,8 @@ pub(crate) mod tools;
 use crate::{Dialog, PcbApp, ViewId, editor_windows, keymap};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
-    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CHECK, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, PLUG_FROM_BOARD,
-    ROUTE_WIRE, SET_CAVITY, SET_ITEM, TRACE,
+    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CHECK, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, MOVE_CONNECTIONS,
+    PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
 };
 use pcbcraft_engine::harness::{Harness, model::End};
 use serde_json::json;
@@ -50,6 +50,18 @@ pub(super) enum Action {
     Range(String, f32, f32),
     /// A check finding was clicked, by its index in the report: select and zoom to its items.
     Finding(usize),
+    /// A drag from one cavity to another, by their `X1:6` endpoints: add a wire between them.
+    Connect(String, String),
+    /// A Ctrl-drag from one cavity to another: move every wire end on the first to the second.
+    MoveConnections(String, String),
+    /// A drag from one layout node to another, by their names, with the drawn distance in
+    /// micrometres: add a segment and route the wires it joins.
+    Join(String, String, i64),
+    /// A right click on a segment, by its name, this fraction along it, at this drawing position:
+    /// split it with a new node.
+    Split(String, f32, [i64; 2]),
+    /// New bend points of a wire or a segment, by its UUID.
+    Waypoints(Uuid, Vec<[i64; 2]>),
 }
 
 /// The pointer tool of the canvas.
@@ -115,6 +127,8 @@ pub(super) struct State {
     trace: Vec<serde_json::Value>,
     /// The variant the pane shows, checks and exports; `None` is the full harness.
     variant: Option<String>,
+    /// Whether the wiring canvas squares the selected wire's bend points on its next paint.
+    tidy: bool,
 }
 
 impl State {
@@ -304,7 +318,12 @@ impl PcbApp {
         let mut connect = [
             tool(ToolIcon::Select, "Select", "Select plugs and wires", can_edit),
             tool(ToolIcon::Wire, "Wire", "Click a cavity, then another, to add a wire", can_edit),
-            tool(ToolIcon::Delete, "Delete", "Delete the selected plug or wire", can_edit && state.selection.is_some()),
+            tool(
+                ToolIcon::Delete,
+                "Delete",
+                "Delete the selection: plugs, wires, nodes or segments (Delete key); a two-way node or a splice of two wires merges its halves",
+                can_edit && state.selection.is_some(),
+            ),
             tool(ToolIcon::Shared("plus"), "Splice", "Join the selected wires in a splice", can_edit && wires.len() >= 2),
         ];
         let spare = shown.as_ref().and_then(|harness| harness.wires.iter().find(|wire| Some(wire.id) == state.selection)).map(|wire| wire.spare);
@@ -323,6 +342,14 @@ impl PcbApp {
             tool(ToolIcon::Pin, "Node", "Click the layout to add a node", can_edit),
             tool(ToolIcon::Wire, "Segment", "Click a node, then another, to join them with a segment of the typed length", can_edit),
             tool(ToolIcon::Wire, "Route", "Route the selected wire on the segments between its end nodes", can_edit && selected_wire),
+            tool(
+                ToolIcon::Wire,
+                "Tidy",
+                "Square the bend points of the selected segment, or of the selected wire on the wiring canvas",
+                can_edit
+                    && (selected_wire
+                        || shown.as_ref().is_some_and(|harness| harness.segments.iter().any(|segment| Some(segment.id) == state.selection))),
+            ),
         ];
         topology[0].active = state.tool == Tool::Node;
         topology[1].active = state.tool == Tool::Segment;
@@ -424,6 +451,9 @@ impl PcbApp {
         }
         if connect_action == Some(2) {
             self.delete_harness_selection(id);
+        }
+        if topology_action == Some(3) {
+            self.tidy_harness_selection(id);
         }
         if check_action == Some(2) {
             self.dialog = Dialog::HarnessBoardChanges(Box::new(dialogs::BoardChanges::new(id)));
@@ -547,6 +577,21 @@ impl PcbApp {
         }
     }
 
+    /// Square the bend points of the selected segment of pane `id` with one `harness.set_waypoints`;
+    /// a selected wire is squared by the wiring canvas, which knows where its cavities are drawn.
+    fn tidy_harness_selection(&mut self, id: ViewId) {
+        let shown = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness);
+        let Some(harness) = shown.and_then(|harness| self.session.project()?.harness(harness).cloned()) else { return };
+        let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
+        let Some(segment) = harness.segments.iter().find(|segment| Some(segment.id) == state.selection) else {
+            state.tidy = true;
+            return;
+        };
+        let position = |node: Uuid| harness.nodes.iter().find(|item| item.id == node).map_or([0, 0], |item| item.position);
+        let points = pcbcraft_engine::harness::geometry::orthogonal(position(segment.from), position(segment.to), &segment.waypoints);
+        self.harness_command(id, SET_WAYPOINTS, json!({"item":segment.id,"points":points}));
+    }
+
     /// Act on a canvas or table click in pane `id`: select, pick a wire end, or set a colour.
     fn harness_action(&mut self, id: ViewId, action: Action) {
         let shown = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness);
@@ -602,6 +647,30 @@ impl PcbApp {
             },
             Action::Cavity(endpoint) if state.tool == Tool::Trace => self.run_harness_trace(id, json!({"endpoint":endpoint})),
             Action::Cavity(_) => {}
+            Action::Connect(from, to) => {
+                let (gauge, color) = NEW_WIRE;
+                self.harness_command(id, ADD_WIRE, json!({"from":from,"to":to,"gauge":gauge,"color":color}));
+            }
+            Action::MoveConnections(from, to) => self.harness_command(id, MOVE_CONNECTIONS, json!({"from":from,"to":to})),
+            Action::Join(from, to, drawn_um) => {
+                // A typed length wins; else the drawn distance, rounded to the millimetre.
+                let mut typed = state.segment_mm.clone();
+                if typed[0].trim().is_empty() {
+                    typed[0] = format!("{}", (drawn_um as f64 / 1000.0).round().max(1.0));
+                }
+                match segment_um(&typed) {
+                    Ok([length, plus, minus]) => {
+                        let params = json!({"from":from,"to":to,"length_um":length,"plus_um":plus,"minus_um":minus,"route":true});
+                        self.harness_command(id, ADD_SEGMENT, params);
+                    }
+                    Err(error) => self.message = Some(error),
+                }
+            }
+            Action::Split(segment, fraction, position) => {
+                let Some(at_um) = self.segment_point(id, &segment, fraction) else { return };
+                self.harness_command(id, SPLIT_SEGMENT, json!({"segment":segment,"at_um":at_um,"position":position}));
+            }
+            Action::Waypoints(item, points) => self.harness_command(id, SET_WAYPOINTS, json!({"item":item,"points":points})),
             Action::SetColor(wire, color) => self.harness_command(id, SET_ITEM, json!({"item":wire,"fields":{"color":color}})),
             Action::Layout(position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":position})),
             Action::Layout(_) => (state.selection, state.marked) = (None, Vec::new()),
@@ -623,7 +692,8 @@ impl PcbApp {
                     Some(pcbcraft_engine::harness::model::NodeAt::Plug(id) | pcbcraft_engine::harness::model::NodeAt::Splice(id)) => {
                         (Some(id), Vec::new())
                     }
-                    _ => (None, Vec::new()),
+                    // A bare node selects itself, for Delete.
+                    _ => (shown.as_ref().and_then(|harness| harness.node(&node)).map(|node| node.id), Vec::new()),
                 };
             }
             Action::Segment(segment, fraction, _) if matches!(state.tool, Tool::Clip | Tool::Label) => {
@@ -640,7 +710,10 @@ impl PcbApp {
                 self.harness_command(id, DRESS, params);
             }
             Action::Segment(_, _, position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":position})),
-            Action::Segment(..) => (state.selection, state.marked) = (None, Vec::new()),
+            Action::Segment(segment, ..) => {
+                (state.selection, state.marked) =
+                    (shown.as_ref().and_then(|harness| harness.segment(&segment)).map(|segment| segment.id), Vec::new());
+            }
             Action::Range(segment, from, to) if state.tool == Tool::Covering => {
                 let (Some(start), Some(end)) = (self.segment_point(id, &segment, from.min(to)), self.segment_point(id, &segment, from.max(to)))
                 else {
@@ -692,6 +765,7 @@ impl PcbApp {
         }
         let variant = state.variant.clone();
         let (selected, pending, mut draft) = (state.harness, state.pending.clone(), state.draft.take());
+        let tidy = std::mem::take(&mut state.tidy);
         let chosen = state.chosen();
         // The preview belongs to the Outputs tab; the other tabs keep the canvas.
         let output = state.output.filter(|_| state.tab == OUTPUTS_TAB);
@@ -790,7 +864,7 @@ impl PcbApp {
             let canvas_action = if laying_out {
                 layout::show(ui, harness, canvas_rect, &chosen, pending.as_deref())
             } else {
-                canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref(), &traced)
+                canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref(), &traced, tidy)
             };
             let table = ui
                 .scope_builder(egui::UiBuilder::new().id_salt("harness_table").max_rect(table_rect), |ui| {
@@ -917,8 +991,9 @@ fn dress_part(index: usize) -> serde_json::Value {
     json!({"library":"harness-basics","id":DRESS_PARTS[index.min(2)],"revision":1})
 }
 
-/// The Segment tool's typed length, plus and minus tolerance (mm text) in micrometres. The length
-/// must be a positive number; an empty tolerance is zero.
+/// The Segment tool's typed length, plus and minus tolerance in micrometres. Each field reads
+/// sums and units (`40 + 30`, `1m 20cm`, `5' 3"`; a bare number is mm). The length must be
+/// positive; an empty tolerance is zero.
 fn segment_um(typed: &[String; 3]) -> Result<[i64; 3], String> {
     let mut um = [0; 3];
     for (index, (text, name)) in typed.iter().zip(["length", "plus tolerance", "minus tolerance"]).enumerate() {
@@ -926,11 +1001,10 @@ fn segment_um(typed: &[String; 3]) -> Result<[i64; 3], String> {
         if text.is_empty() && index > 0 {
             continue;
         }
-        let mm: f64 = text.parse().map_err(|_| format!("Type the segment {name} in mm."))?;
-        if !mm.is_finite() || mm < 0.0 || mm > 1_000_000.0 || (index == 0 && mm <= 0.0) {
-            return Err(format!("The segment {name} must be 0 to 1000000 mm."));
+        um[index] = pcbcraft_engine::harness::units::parse_length_um(text).map_err(|error| format!("Segment {name}: {error}"))?;
+        if index == 0 && um[index] <= 0 {
+            return Err("The segment length must be more than 0.".into());
         }
-        um[index] = (mm * 1000.0).round() as i64;
     }
     Ok(um)
 }

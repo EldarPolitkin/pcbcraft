@@ -210,6 +210,9 @@ pub struct Wire {
     pub strip_um: [Um; 2],
     #[serde(default)]
     pub slack_um: [Um; 2],
+    /// Bend points of the wire on the wiring canvas, in canvas micrometres (1 mm per point).
+    #[serde(default, skip_serializing_if = "empty")]
+    pub waypoints: Vec<[Um; 2]>,
 }
 
 /// A conductor size: AWG, or a cross-section in thousandths of a square millimetre.
@@ -315,6 +318,9 @@ pub struct Segment {
     pub length: Length,
     #[serde(default, skip_serializing_if = "empty")]
     pub coverings: Vec<Covering>,
+    /// Bend points of the drawn bundle between its nodes, in drawing micrometres.
+    #[serde(default, skip_serializing_if = "empty")]
+    pub waypoints: Vec<[Um; 2]>,
 }
 
 /// A sleeve, tape or tube over part of a segment.

@@ -177,6 +177,7 @@ pub fn apply(harness: &Harness, text: &str, separator: u8) -> Result<Harness, Im
             spare: false,
             strip_um: [0; 2],
             slack_um: [0; 2],
+            waypoints: Vec::new(),
         });
     }
     for plug in &mut next.plugs {
