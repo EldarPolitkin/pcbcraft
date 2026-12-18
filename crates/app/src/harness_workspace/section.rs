@@ -288,22 +288,32 @@ pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool) ->
     action
 }
 
-/// The view toggle row, in order: its key action, label and what it does.
-const TOGGLES: [(&str, &str, &str); 9] = [
-    (HARNESS_VIEW_FIT, "Fit", "Fit the whole harness in view"),
-    (HARNESS_VIEW_NET, "Net", "Light every wire on the selected wire's net"),
-    (HARNESS_VIEW_DASH, "Dash", "Draw unrouted wires dashed"),
-    (HARNESS_VIEW_PARTS, "Parts", "Show part descriptions"),
-    (HARNESS_VIEW_IDS, "IDs", "Show designators and segment names"),
-    (HARNESS_VIEW_WARNINGS, "Warnings", "Mark items with check findings"),
-    (HARNESS_VIEW_INLINE, "Inline", "Show splices, clips and labels"),
-    (HARNESS_VIEW_SCALE, "Scale", "Hatch segments drawn off their length, with a Fit button on each"),
-    (VIEW_CABLES, "Cables", "Draw a cable as one jacket line, its cores fanning out at the plugs"),
+/// The view toggles, in order: the key action, the name, what it does and the ribbon icon.
+const TOGGLES: [(&str, &str, &str, &str); 9] = [
+    (HARNESS_VIEW_FIT, "Fit", "Fit the whole harness in view", "fit"),
+    (HARNESS_VIEW_NET, "Net", "Light every wire on the selected wire's net", "view-net"),
+    (HARNESS_VIEW_DASH, "Unrouted", "Mark the wires not yet routed on the layout", "view-unrouted"),
+    (HARNESS_VIEW_PARTS, "Parts", "Show part descriptions", "view-parts"),
+    (HARNESS_VIEW_IDS, "IDs", "Show designators and segment names", "view-ids"),
+    (HARNESS_VIEW_WARNINGS, "Warnings", "Mark items with check findings", "view-warnings"),
+    (HARNESS_VIEW_INLINE, "Inline", "Show splices, clips and labels", "view-inline"),
+    (HARNESS_VIEW_SCALE, "Scale", "Hatch segments drawn off their length, with a Fit button on each", "view-scale"),
+    (VIEW_CABLES, "Cables", "Draw a cable as one jacket line, its cores fanning out at the plugs", "view-cables"),
 ];
 
-/// Add the view toggles to the row `ui` lays out; returns the key action clicked. Fit is on the
-/// canvas navigation bar, as on the Schematic canvas.
-pub(super) fn show_toggles(ui: &mut Ui, view: &Toggles, keys: &crate::keymap::Keymap) -> Option<&'static str> {
+/// The room the toggle bar takes before its first paint, for [`show_toggles`]: one icon button
+/// per toggle but Fit.
+pub(super) fn toggles_size() -> egui::Vec2 {
+    let t = pcbcraft_chrome::Tokens::get();
+    let count = (TOGGLES.len() - 1) as f32;
+    vec2(count * t.control_height + (count - 1.0) * t.space_2 + 2.0 * t.space_4, t.control_height + 2.0 * t.space_4)
+}
+
+/// Paint the view toggles as a bar of icon buttons in `ui` (beside the zoom buttons at the bottom
+/// of the canvas); returns the key action clicked and the width the bar took. A button is lit
+/// while its view is on, and its tooltip names the view, what it does and its key. Fit is on the
+/// canvas navigation bar.
+pub(super) fn show_toggles(ui: &mut Ui, view: &Toggles, keys: &crate::keymap::Keymap) -> (Option<&'static str>, f32) {
     let on = |action: &str| match action {
         HARNESS_VIEW_NET => view.net,
         HARNESS_VIEW_DASH => view.dash,
@@ -315,16 +325,22 @@ pub(super) fn show_toggles(ui: &mut Ui, view: &Toggles, keys: &crate::keymap::Ke
         VIEW_CABLES => view.cables,
         _ => false,
     };
+    let t = pcbcraft_chrome::Tokens::get();
     let mut clicked = None;
-    for &(action, label, what) in TOGGLES.iter().filter(|(action, ..)| *action != HARNESS_VIEW_FIT) {
-        let hint = keys.display_for(action).map_or(what.to_owned(), |key| format!("{what} ({key})"));
-        // The shared checkbox, as the Schematic's view options are drawn.
-        let button = pcbcraft_chrome::controls::named_checkbox(ui, &mut on(action), label, action).on_hover_text(hint);
-        if button.clicked() {
-            clicked = Some(action);
-        }
-    }
-    clicked
+    let bar = egui::Frame::new().fill(t.panel).stroke(egui::Stroke::new(1.0, t.border)).corner_radius(6.0).inner_margin(t.space_4).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = t.space_2;
+            for &(action, label, what, icon) in TOGGLES.iter().filter(|(action, ..)| *action != HARNESS_VIEW_FIT) {
+                let state = if on(action) { "on" } else { "off" };
+                let hint = keys.display_for(action).map_or(format!("{label} ({state}): {what}"), |key| format!("{label} ({state}): {what} ({key})"));
+                let icon = pcbcraft_chrome::workspace::ToolIcon::Harness(icon);
+                if pcbcraft_chrome::workspace::icon_toggle(ui, icon, label, &hint, on(action), action).clicked() {
+                    clicked = Some(action);
+                }
+            }
+        });
+    });
+    (clicked, bar.response.rect.width())
 }
 
 #[cfg(test)]

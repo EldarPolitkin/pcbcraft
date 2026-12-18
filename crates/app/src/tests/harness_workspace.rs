@@ -138,24 +138,40 @@ fn wire_tool_click_cavity_to_cavity_adds_wire() {
     assert!(wires(&mut h).is_empty(), "one wire is one undo step");
 }
 
+/// Click the handle `name` after a paint: an edit before it moved the handles.
+fn click_fresh(h: &mut Harness<'_, PcbApp>, name: &str) {
+    h.run();
+    command(h, "ui.inspect", Value::Null).unwrap();
+    live_click(h, name);
+}
+
 #[test]
-fn table_color_edit_is_one_undo_step() {
-    let mut h = x1_t1();
-    let revision = h.state().session.revision();
-    command(&mut h, "harness.add_wire", json!({"harness":"Cable A","from":"X1:6","to":"T1:1","gauge":20,"color":"BK","expected_revision":revision}))
-        .unwrap();
+fn table_color_pick_is_one_undo_step() {
+    let mut h = one_wire();
+    assert!(h.query_by_label("W1 color Black").is_some(), "the cell reads the full colour name");
+    click_fresh(&mut h, "harness.table.color.W1");
+    live_click(&mut h, "harness.table.color.W1:base:WH");
+    assert_eq!(wires(&mut h)[0]["color"], "WH");
+    click_fresh(&mut h, "harness.table.color.W1");
+    live_click(&mut h, "harness.table.color.W1:stripe:BU");
+    assert_eq!(wires(&mut h)[0]["stripe"], "BU");
     h.run();
-    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "W1").click();
-    h.run();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.run();
-    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "W1").type_text("GN");
-    h.run();
-    h.key_press(egui::Key::Enter);
-    h.run();
-    assert_eq!(wires(&mut h)[0]["color"], "GN");
+    assert!(h.query_by_label("W1 color White / Blue").is_some(), "base and stripe read as White / Blue");
+    // The swatch is two tones: the stripe colour fills its lower right half.
+    let (cell, blue) = (rect_of(&mut h, "harness.table.color.W1"), crate::harness_workspace::canvas::wire_color("BU"));
+    let two_tone = h.output().shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Path(path) if path.fill == blue && path.points.len() == 3 && path.points.iter().all(|point| cell.contains(*point)))
+    });
+    assert!(two_tone, "the stripe half of the swatch is blue");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(wires(&mut h)[0].get("stripe").is_none_or(|stripe| stripe == ""), "one pick is one undo step");
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert_eq!(wires(&mut h)[0]["color"], "BK");
+    click_fresh(&mut h, "harness.table.color.W1");
+    live_click(&mut h, "harness.table.color.W1:stripe:RD");
+    click_fresh(&mut h, "harness.table.color.W1");
+    live_click(&mut h, "harness.table.color.W1:stripe:none");
+    assert!(wires(&mut h)[0].get("stripe").is_none_or(|stripe| stripe == ""), "No stripe clears it");
 }
 
 #[test]
@@ -1320,15 +1336,21 @@ fn unrouted_striped() -> Harness<'static, PcbApp> {
 }
 
 #[test]
-fn unrouted_wire_renders_dashed_and_routed_solid_with_its_stripe() {
+fn only_a_spare_wire_is_dashed_and_an_unrouted_wire_gets_a_marker() {
     let mut h = unrouted_striped();
     let color = crate::harness_workspace::canvas::wire_color;
     let count = |h: &Harness<'_, PcbApp>, code: &str| layout_lines(h).iter().filter(|(_, stroke)| stroke.color == color(code)).count();
-    assert!(count(&h, "BK") >= 3, "unrouted W1 is dashes in its base colour");
+    assert_eq!(count(&h, "BK"), 0, "unrouted W1 is a solid curve: dashes mean spare");
+    assert!(count(&h, "WH") >= 3, "the stripe shows as dashes over the base colour");
+    assert_eq!(handles(&mut h, "harness.canvas.unrouted."), ["harness.canvas.unrouted.W1"], "an unrouted wire has a marker");
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"spare":true}}));
+    h.run();
+    assert!(count(&h, "BK") >= 3, "a spare wire is dashes in its base colour");
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"spare":false}}));
     harness_edit(&mut h, "harness.route_wire", json!({"wire":"W1"}));
     h.run();
     assert_eq!(count(&h, "BK"), 0, "routed W1 is one solid curve");
-    assert!(count(&h, "WH") >= 3, "the stripe shows as dashes over the base colour");
+    assert!(handles(&mut h, "harness.canvas.unrouted.").is_empty(), "a routed wire has no marker");
 }
 
 #[test]
@@ -1372,8 +1394,8 @@ fn inline_tools_put_a_diode_on_a_wire_and_a_note_on_the_canvas() {
     assert_eq!(shown["harness"]["inlines"][0]["designator"], "D1", "{shown}");
     assert_eq!(handles(&mut h, "harness.canvas.inline."), ["harness.canvas.inline.D1"]);
     live_click(&mut h, "toolbar:Inline:Note");
-    let (x, y) = center(&mut h, "harness.canvas.background");
-    command(&mut h, "ui.click", json!({"window":0,"target":{"x":x,"y":y + 120.0}})).unwrap();
+    let (x, y) = center(&mut h, "harness.canvas.view");
+    command(&mut h, "ui.click", json!({"window":0,"target":{"x":x,"y":y + 60.0}})).unwrap();
     pump(&mut h);
     let shown = command(&mut h, "harness.inspect", json!({"harness":"Cable A"})).unwrap();
     assert_eq!(shown["harness"]["notes"][0]["designator"], "NT1", "{shown}");
@@ -1440,7 +1462,8 @@ fn lookalike_wiring() -> Harness<'static, PcbApp> {
 /// `(designator, monospace, rect)`; monospace text is an ident band, proportional a wire label.
 fn wire_texts(h: &mut Harness<'_, PcbApp>) -> Vec<(String, bool, egui::Rect)> {
     let names: Vec<String> = wires(h).iter().filter_map(|wire| wire["designator"].as_str().map(str::to_owned)).collect();
-    let canvas = rect_of(h, "harness.canvas.background");
+    // The shown part of the canvas: the cards (the Wires table among them) lie outside it.
+    let canvas = rect_of(h, "harness.canvas.view");
     h.output()
         .shapes
         .iter()
@@ -1511,8 +1534,8 @@ fn card_menu_picks_a_configuration() {
 #[test]
 fn pinout_pin_lights_in_wire_color_on_selection() {
     let mut h = lookalike_wiring();
-    // Tall enough for the table strip to show all nine wires.
-    h.set_size(egui::vec2(1400.0, 1400.0));
+    // Tall enough for the Wires card to show every wire.
+    h.set_size(egui::vec2(1400.0, 1700.0));
     h.run();
     assert!(handles(&mut h, "harness.pinout.").is_empty(), "no pinout without a selection");
     live_click(&mut h, "harness.table.row.W8");
@@ -1636,6 +1659,9 @@ fn browser_lists_the_harness_and_a_row_click_selects_and_frames_the_item() {
 #[test]
 fn properties_edit_the_selected_item_in_one_undo_step() {
     let mut h = one_wire();
+    // Tall enough for every field of a wire to show without scrolling the card.
+    h.set_size(egui::vec2(1400.0, 1100.0));
+    h.run();
     let view = h.state().views.active.id().0;
     // The test app starts with the card closed; the shipped app opens it.
     assert!(handles(&mut h, "harness.properties.").is_empty());
@@ -1646,7 +1672,20 @@ fn properties_edit_the_selected_item_in_one_undo_step() {
     for field in ["designator", "color", "gauge", "length", "plus", "minus"] {
         assert!(handles(&mut h, "harness.properties.").contains(&format!("harness.properties.{field}")), "wire field {field}");
     }
-    type_into(&mut h, "Color", "GN");
+    // Fields with a known set are dropdowns.
+    for field in ["stripe", "type"] {
+        assert!(handles(&mut h, "harness.properties.").contains(&format!("harness.properties.{field}")), "wire field {field}");
+    }
+    for title in ["WIRE", "LENGTH (MM)", "NOTES"] {
+        assert!(h.query_by_label(title).is_some(), "section {title}");
+    }
+    live_click(&mut h, "harness.properties.gauge");
+    live_click(&mut h, "harness.properties.gauge:22");
+    assert_eq!(wires(&mut h)[0]["gauge"], json!({"awg":22}));
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    h.run();
+    live_click(&mut h, "harness.properties.color");
+    live_click(&mut h, "harness.properties.color:GN");
     assert_eq!(wires(&mut h)[0]["color"], "GN");
     type_into(&mut h, "Length", "650");
     assert_eq!(wires(&mut h)[0]["length"]["nominal_um"], 650_000);
@@ -2116,7 +2155,7 @@ fn plug_splice_cable_segment_node_and_clip_menus_use_the_shared_menu() {
     command(&mut h, "ui.key", json!({"window":0,"key":"Escape"})).unwrap();
     pump(&mut h);
     open_menu(&mut h, "harness.layout.clip.K1");
-    assert_eq!(rows(&mut h, "clip:K1"), ["Select", "Delete"]);
+    assert_eq!(rows(&mut h, "clip:K1"), ["Properties", "Rename", "Delete"]);
     command(&mut h, "ui.key", json!({"window":0,"key":"Escape"})).unwrap();
     pump(&mut h);
     let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.layout.node.N2"), center(&mut h, "harness.layout.node.N4"));
@@ -2157,20 +2196,28 @@ fn plug_splice_cable_segment_node_and_clip_menus_use_the_shared_menu() {
 }
 
 #[test]
-fn table_strip_folds_to_give_the_canvas_room() {
+fn wires_table_is_a_floating_card_that_docks_and_folds() {
     let mut h = lookalike_layout();
     h.set_size(egui::vec2(1280.0, 800.0));
     h.run();
-    let open = rect_of(&mut h, "harness.canvas.view");
+    let (canvas, card) = (rect_of(&mut h, "harness.canvas.view"), rect_of(&mut h, "panel:Wires:drag"));
+    assert!(card.top() > canvas.center().y && card.right() < 1100.0, "the card floats at the bottom of the canvas: {card:?} in {canvas:?}");
+    let view = h.state().views.active.id().0;
+    let browser = rect_of(&mut h, &format!("browser:{view}:collapse"));
+    assert!(card.left() > browser.right(), "the card stands clear of the Browser: {card:?}, Browser to {}", browser.right());
     assert!(!handles(&mut h, "harness.table.row.").is_empty());
-    live_click(&mut h, "harness.table.collapse");
+    live_click(&mut h, "panel:Wires:collapse");
     h.run();
-    let folded = rect_of(&mut h, "harness.canvas.view");
-    assert!(folded.height() > open.height() + 100.0, "the canvas takes the strip's room: {} then {}", open.height(), folded.height());
     assert!(handles(&mut h, "harness.table.row.").is_empty(), "the rows are folded away");
     assert_eq!(pane(&h)["table_collapsed"], true);
-    live_click(&mut h, "harness.table.collapse");
+    live_click(&mut h, "panel:Wires:collapse");
     h.run();
+    assert!(!handles(&mut h, "harness.table.row.").is_empty());
+    live_click(&mut h, "panel:Wires:position");
+    live_click(&mut h, "panel:Wires:position:right");
+    h.run();
+    let docked = rect_of(&mut h, "panel:Wires:drag");
+    assert!(docked.right() > 1280.0 - 90.0 && docked.top() < canvas.center().y, "the card docks at the right edge: {docked:?}");
     assert!(!handles(&mut h, "harness.table.row.").is_empty());
 }
 
@@ -2215,4 +2262,171 @@ fn harness_workspace_takes_fonts_and_colors_from_the_shared_theme() {
     }
     assert!(files >= 10, "read {files} files of {}", folder.display());
     assert!(found.is_empty(), "hard-coded fonts or colours, use the shared theme:\n{}", found.join("\n"));
+}
+
+#[test]
+fn browser_harness_menu_renames_deletes_and_opens_properties() {
+    let mut h = one_wire();
+    let view = h.state().views.active.id().0;
+    let scope = format!("browser_menu:{view}:harness:Cable A:");
+    open_menu(&mut h, &format!("browser:{view}:harness:Cable A"));
+    let rows: Vec<String> = handles(&mut h, &scope).iter().filter_map(|name| name.strip_prefix(&scope)).map(str::to_owned).collect();
+    assert_eq!(rows, ["Rename", "Properties", "Delete"]);
+    live_click(&mut h, &format!("{scope}Rename"));
+    h.run();
+    assert!(handles(&mut h, "harness.properties.").contains(&"harness.properties.name".to_owned()), "Rename opens the card on the harness name");
+    type_into(&mut h, "Name", "Cable B");
+    let names = |h: &mut Harness<'_, PcbApp>| -> Vec<String> {
+        let listed = command(h, LIST, json!({})).unwrap();
+        listed["harnesses"].as_array().unwrap().iter().map(|harness| harness["name"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(names(&mut h), ["Cable B"]);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(names(&mut h), ["Cable A"]);
+    h.run();
+    open_menu(&mut h, &format!("browser:{view}:harness:Cable A"));
+    live_click(&mut h, &format!("{scope}Delete"));
+    assert_eq!(harness_count(&mut h), 0, "Delete removes the harness");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(harness_count(&mut h), 1, "and one undo brings it back");
+}
+
+#[test]
+fn view_toggles_are_icon_buttons_in_the_bottom_bar() {
+    let mut h = two_wire_segment();
+    let view = h.state().views.active.id().0;
+    let zoom = rect_of(&mut h, &format!("canvas_navigation:{view}:zoom_in"));
+    for name in handles(&mut h, "harness.view.") {
+        let button = rect_of(&mut h, &name);
+        assert!((button.center().y - zoom.center().y).abs() < 6.0, "{name} sits in the bottom bar: {button:?}, zoom {zoom:?}");
+        assert!(button.width() <= 32.0 && (button.width() - button.height()).abs() < 1.0, "{name} is an icon button: {button:?}");
+    }
+    assert!(h.query_by_label("Show").is_none(), "the Show row is gone from the top bar");
+    let icons = tool_textures(&mut h, "harness.view.");
+    assert!(icons.len() == 8 && icons.iter().all(|(_, textures)| !textures.is_empty()), "each toggle paints an icon: {icons:?}");
+}
+
+#[test]
+fn layout_node_and_clip_drag_move_them_and_the_label_tool_places_a_label() {
+    let mut h = empty_segment();
+    let node = |h: &mut Harness<'_, PcbApp>, index: usize| inspected(h)["nodes"][index]["position"].clone();
+    // A node dragged to an empty place moves there.
+    let (x, y) = center(&mut h, "harness.layout.node.N2");
+    drag(&mut h, (x, y), (x - 40.0, y + 120.0), json!({}));
+    let moved = node(&mut h, 1);
+    assert!(moved[1].as_i64().unwrap() > 0 && moved != json!([1_000_000, 0]), "N2 moved down: {moved}");
+    assert_eq!(inspected(&mut h)["segments"].as_array().map(Vec::len), Some(1), "a move adds no segment");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(node(&mut h, 1), json!([1_000_000, 0]), "one move is one undo step");
+    h.run();
+    // A clip dragged along its segment moves along it.
+    harness_edit(
+        &mut h,
+        "harness.dress",
+        json!({"segment":"N1-N2","clip":{"part":{"library":"harness-basics","id":"clip-fir-tree-8-12","revision":1},"at_um":200_000}}),
+    );
+    h.run();
+    let (x, y) = center(&mut h, "harness.layout.clip.K1");
+    let (far, _) = center(&mut h, "harness.layout.node.N2");
+    drag(&mut h, (x, y), (x + (far - x) * 0.5, y), json!({}));
+    let at = inspected(&mut h)["clips"][0]["at_um"].as_i64().unwrap();
+    assert!(at > 400_000 && at < 900_000, "K1 moved along N1-N2: {at}");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(inspected(&mut h)["clips"][0]["at_um"], 200_000);
+    h.run();
+    // The Label tool places a label with no text typed first.
+    live_click(&mut h, "toolbar:Dress:Label");
+    let ((x1, y1), (x2, _)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
+    command(&mut h, "ui.click", json!({"window":0,"target":{"x":x1 + (x2 - x1) * 0.7,"y":y1}})).unwrap();
+    pump(&mut h);
+    let labels = inspected(&mut h)["labels"].clone();
+    assert_eq!((labels.as_array().map(Vec::len), labels[0]["text"].as_str()), (Some(1), Some("Label")), "{labels}");
+    assert!(handles(&mut h, "harness.layout.label.").len() == 1, "the label can be picked on the layout");
+}
+
+#[test]
+fn shield_properties_set_drain_and_termination_and_the_menu_removes_it() {
+    let mut h = two_open_wires();
+    let view = h.state().views.active.id().0;
+    harness_edit(&mut h, "harness.group", json!({"kind":"shield","members":["W1"]}));
+    h.run();
+    live_click(&mut h, "tab:View");
+    live_click(&mut h, "toolbar:Panels:Properties");
+    live_click(&mut h, "harness.canvas.group.SH1");
+    let shield = |h: &mut Harness<'_, PcbApp>| inspected(h)["groups"][0]["kind"]["shield"].clone();
+    live_click(&mut h, "harness.properties.drain");
+    live_click(&mut h, "harness.properties.drain:W2");
+    assert_eq!(shield(&mut h)["drain"], wires(&mut h)[1]["id"]);
+    live_click(&mut h, "harness.properties.termination");
+    live_click(&mut h, "harness.properties.termination:X1:8");
+    assert_eq!(shield(&mut h)["termination"]["cavity"]["cavity"], "8");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(shield(&mut h)["termination"], "open", "one field is one undo step");
+    h.run();
+    open_menu(&mut h, "harness.canvas.group.SH1");
+    live_click(&mut h, &format!("canvas_menu:{view}:harness:group:SH1:Remove shield"));
+    assert!(inspected(&mut h).get("groups").is_none(), "Remove shield deletes the shield and keeps its wires");
+    assert_eq!(wires(&mut h).len(), 2);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(inspected(&mut h)["groups"][0]["designator"], "SH1");
+}
+
+/// Click the handle `name` with Ctrl (Cmd on a Mac) held.
+fn ctrl_click(h: &mut Harness<'_, PcbApp>, name: &str) {
+    h.run();
+    command(h, "ui.click", json!({"window":0,"target":{"handle":name},"modifiers":{"command":true}})).unwrap();
+    pump(h);
+}
+
+#[test]
+fn ctrl_click_on_the_canvas_adds_to_the_selection() {
+    let mut h = two_open_wires();
+    let ids: Vec<Value> = wires(&mut h).iter().map(|wire| wire["id"].clone()).collect();
+    live_click(&mut h, "harness.canvas.wire.W1");
+    ctrl_click(&mut h, "harness.canvas.wire.W2");
+    assert_eq!((pane(&h)["selection"].clone(), pane(&h)["marked"].clone()), (ids[0].clone(), json!([ids[1]])));
+    ctrl_click(&mut h, "harness.canvas.card.X1");
+    assert_eq!(pane(&h)["marked"].as_array().map(Vec::len), Some(2), "a plug joins the selection");
+    ctrl_click(&mut h, "harness.canvas.wire.W2");
+    assert_eq!(pane(&h)["marked"].as_array().map(Vec::len), Some(1), "a second Ctrl click takes the wire out");
+    // The table follows the canvas, and a plain click starts over.
+    live_click(&mut h, "harness.canvas.wire.W2");
+    assert_eq!((pane(&h)["selection"].clone(), pane(&h)["marked"].clone()), (ids[1].clone(), json!([])));
+    // On the layout too: a node, then a second with Ctrl.
+    harness_edit(&mut h, "harness.add_node", json!({"position":[0,0]}));
+    harness_edit(&mut h, "harness.add_node", json!({"position":[500_000,0]}));
+    h.run();
+    live_click(&mut h, "tab:Layout");
+    live_click(&mut h, "harness.layout.node.N1");
+    ctrl_click(&mut h, "harness.layout.node.N2");
+    assert_eq!(pane(&h)["marked"].as_array().map(Vec::len), Some(1), "Ctrl click adds a layout node");
+}
+
+#[test]
+fn dragging_a_plug_and_a_splice_moves_them_in_one_undo_step() {
+    let mut h = two_open_wires();
+    harness_edit(&mut h, "harness.add_splice", json!({"wires":["W1","W2"]}));
+    h.run();
+    let plug =
+        |h: &mut Harness<'_, PcbApp>| inspected(h)["plugs"].as_array().unwrap().iter().find(|plug| plug["designator"] == "T1").cloned().unwrap();
+    assert!(plug(&mut h).get("position").is_none());
+    let before = rect_of(&mut h, "harness.canvas.card.T1");
+    let (x, y) = center(&mut h, "harness.canvas.card.T1");
+    drag(&mut h, (x, y), (x - 150.0, y + 90.0), json!({}));
+    assert!(plug(&mut h)["position"].is_array(), "the drop saves where T1 stands: {}", plug(&mut h));
+    h.run();
+    let after = rect_of(&mut h, "harness.canvas.card.T1");
+    let moved = after.center() - before.center();
+    assert!((moved.x + 150.0).abs() < 12.0 && (moved.y - 90.0).abs() < 12.0, "T1 moved with the pointer: {moved:?}");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(plug(&mut h).get("position").is_none(), "one move is one undo step");
+    h.run();
+    let (x, y) = center(&mut h, "harness.canvas.splice.S1");
+    drag(&mut h, (x, y), (x + 60.0, y + 80.0), json!({}));
+    assert!(inspected(&mut h)["splices"][0]["position"].is_array(), "the drop saves where S1 stands");
+    h.run();
+    let (nx, ny) = center(&mut h, "harness.canvas.splice.S1");
+    assert!((nx - x - 60.0).abs() < 12.0 && (ny - y - 80.0).abs() < 12.0, "S1 moved with the pointer");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(inspected(&mut h)["splices"][0].get("position").is_none());
 }

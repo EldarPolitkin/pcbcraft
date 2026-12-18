@@ -26,6 +26,11 @@ pub(super) enum Pick {
     Harness(Uuid),
     /// Select these items, the first as the selection; `true` for a double click, which frames it.
     Items(Vec<Uuid>, bool),
+    /// A row of a harness's right-click menu: rename it or show its Properties (true puts the
+    /// keyboard in the name field), by its UUID.
+    Edit(Uuid, bool),
+    /// The Delete row of a harness's right-click menu, by its UUID.
+    Delete(Uuid),
 }
 
 /// One branch of the shown harness: its key, title, icon and rows (handle key, label, accessible
@@ -165,9 +170,24 @@ pub(super) fn show(
                     tip: "",
                     selected: open && chosen.is_empty(),
                 };
-                if workspace::browser_row(ui, ui.make_persistent_id(&key), &row, Some(key.clone())).clicked {
+                let shown_row = workspace::browser_row(ui, ui.make_persistent_id(&key), &row, Some(key.clone()));
+                if shown_row.clicked {
                     pick = Some(if open { Pick::Items(Vec::new(), false) } else { Pick::Harness(*id) });
                 }
+                // A right click on a harness: rename it, open its Properties, or delete it (one undo step).
+                pcbcraft_chrome::menu::named_context(&shown_row.response, format!("browser_menu:{}:harness:{name}", view.0), |ui| {
+                    use pcbcraft_chrome::menu::MenuItem;
+                    if MenuItem::new("Rename").tool_icon(ToolIcon::Text).show(ui) {
+                        pick = Some(Pick::Edit(*id, true));
+                    }
+                    if MenuItem::new("Properties").tool_icon(ToolIcon::Settings).show(ui) {
+                        pick = Some(Pick::Edit(*id, false));
+                    }
+                    pcbcraft_chrome::menu::separator(ui);
+                    if MenuItem::new("Delete").tool_icon(ToolIcon::Delete).danger().show(ui) {
+                        pick = Some(Pick::Delete(*id));
+                    }
+                });
                 let Some(harness) = shown.filter(|_| open) else { continue };
                 for branch in branches(harness, &state.search) {
                     let folded = state.search.trim().is_empty() && state.folded.contains(branch.key);

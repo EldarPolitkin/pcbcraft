@@ -84,10 +84,14 @@ alone build a harness whose BOM equals its WireViz import.
 
 | Item | Fields |
 |---|---|
-| Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity), `config` (a configuration the part offers, null clears; else `harness.unknown_config`) |
+| Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity), `position` (`[x, y]` µm on the wiring canvas, null puts the card back in its column), `terminal_kind`, `config` (a configuration the part offers, null clears; else `harness.unknown_config`) |
 | Wire | `designator`, `color`, `stripe`, `idents` (up to 8 band texts), `net` (null clears), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn`, `od_um` (outer diameter, null clears), `length_um`, `plus_um`, `minus_um`, `strip_um`, `slack_um` |
 | Note | `designator`, `text`, `position`, `picture` |
-| Cable, pair, shield, splice | `designator`, `description`, `manufacturer`, `mpn` |
+| Cable, pair, shield | `designator`, `description`, `manufacturer`, `mpn`, `members`; a shield also `drain` (a wire, null clears) and `termination` (a cavity such as `X1:8`, a splice, `open` or null) |
+| Splice | `designator`, `description`, `manufacturer`, `mpn`, `position` (`[x, y]` µm on the wiring canvas, null puts the dot back in its column) |
+| Clip | `designator`, `description`, `manufacturer`, `mpn`, `at_um` (along its segment) |
+| Label | `designator`, `description`, `manufacturer`, `mpn`, `text`, `at_um` (a label on a segment) |
+| Node | `name`, `position` (`[x, y]` µm on the layout) |
 
 Any other field is refused with `harness.unknown_field`.
 
@@ -372,6 +376,10 @@ WireViz, so a WireViz project's `.bom.tsv` compares line for line:
 - A plug counts one: `Connector, <type>, <n> pins`; a terminal has no pin count.
 - An accessory counts its quantity, or one per populated, any or empty cavity of its plug.
 - A wire row is `Wire, <gauge>, <color>` with the sum of the wire lengths in `m`.
+  A wire's length is its set or routed length; with neither, the length of its path over the
+  layout segments between its two ends (as `harness.auto_layout` routes it); else 0.
+- A shield over wires is one row `Shield, <description>` with the length of its longest wire in
+  `m`; a shield over a cable shows in the cable's row instead.
 - A cable is one row `Cable, <type>, <n> x <gauge>` (`shielded` when a shield covers it) with the
   length of its longest member; its members list no rows of their own.
 - A cavity contact counts one; a plugged cavity counts one cavity plug only when the plug's
@@ -418,7 +426,7 @@ base64, and a PDF reply adds `pages`.
 - **Wiring and Layout sheets**: A3 landscape with the default sheet frame: zone border (columns
   1-8, rows A-F) and a title block with the revision, `Status` (`released` or `draft`), the release
   date and, when released, `SHA-256 <digest>`. The Wiring sheet draws the plug cards, splices,
-  wires in their colours (dashed when spare or not routed on a laid-out harness), inline parts,
+  wires in their colours (dashed when spare), inline parts,
   frames and notes; the connection tables follow on their own sheets. The Layout sheet draws the
   segments as bundles, with `(drawn N mm, not to scale)` after the length of an off-scale segment.
 - **Test netlist**: wires joined at splices form one net, named by the first wire with a net, else
@@ -567,8 +575,39 @@ puts a node on it.
 The Color cell of the from-to table has a red outline when its color code is not known; the check
 lists it as `unknown_color`.
 
-The table strip has a title row with a **Hide table** / **Show table** button
-(`harness.table.collapse`); folded, the canvas takes the whole pane. Running the check unfolds it.
+## Wires card, view toggles, moving items and multi-select
+
+The from-to table is the **Wires** card. It floats at the bottom of the canvas, and docks left or
+right by a drag of its title or its position menu (`panel:Wires:drag`, `panel:Wires:position`,
+`panel:Wires:collapse`), as the Properties card does. Every cell is centred. The Color cell
+(`harness.table.color.<wire>`) shows a swatch and the full colour name (`White / Blue`); a wire with
+a stripe has a two-tone swatch. A click opens the swatch picker: `...:base:<code>` sets `color` and
+`...:stripe:<code>` (or `...:stripe:none`) sets `stripe`, each as one `harness.set_item`.
+On Analyze, a strip under the canvas holds the Fit table and the check results.
+
+The view toggles are icon buttons in the bottom bar, beside the zoom buttons
+(`harness.view.<name>`); the tooltip names the view, its state and its key. Dashes mean a spare
+wire only. With **Unrouted** on, a wire not yet routed on the layout keeps its solid line and gets
+a hollow diamond after its name (`harness.canvas.unrouted.<wire>`).
+
+A plug card drags by its title and a splice by its dot; the drop is one `harness.set_item`
+(`position`). **Auto place** in the plug menu clears it. On the layout, a node dragged to an empty
+place moves there (dropped on a node, it joins the two with a segment), and a clip drags along its
+segment by its name (`at_um`). The **Label** tool puts a label on the segment clicked; with no text
+typed it reads `Label`, and the Properties card edits it (`harness.layout.label.<designator>`).
+
+Ctrl or Shift with a click adds an item to the selection, or takes it out, on both canvases and in
+the Wires card. The selection is the same in all three.
+
+A right click on a harness in the Browser (`browser_menu:<view>:harness:<name>`) gives **Rename**,
+**Properties** and **Delete** (`harness.rename`, `harness.delete`; one undo step each). The
+Properties card with nothing selected shows the harness and its name field.
+
+The Properties card groups its fields under section titles. A field with a known set of values is a
+dropdown: a wire's color, stripe, gauge and type, a terminal's kind, a plug's rotation, and a
+shield's drain wire and what it connects to. A shield with a termination draws its drain lead to
+that cavity or splice. **Remove shield** in the shield's or the wire's menu deletes the shield and
+keeps its wires.
 
 ## The harness-basics library
 

@@ -1912,6 +1912,18 @@ pub(crate) fn paint_workspace_glyph(p: &egui::Painter, icon: WorkspaceIcon, cent
     }
 }
 
+/// An icon toggle button for a bar over a canvas: the shared quiet glyph target with `icon`
+/// painted in it, drawn selected and in full ink while `on`, faded while off. `label` is its
+/// accessible name, `hover` its one tooltip and `handle` its live automation name.
+pub fn icon_toggle(ui: &mut egui::Ui, icon: ToolIcon, label: &str, hover: &str, on: bool, handle: &str) -> egui::Response {
+    let t = Tokens::get();
+    let (id, bounds) = ui.allocate_space(vec2(t.control_height, t.control_height));
+    let response = crate::controls::glyph_target_with_hover(ui, id, bounds, label, hover, true, on);
+    paint_icon(ui.painter(), icon, bounds.center(), t.control_height - t.space_8, t, on);
+    crate::automation::publish(ui, &response, handle);
+    response
+}
+
 /// Draw a ribbon glyph in the theme's icon palette, faded when the action is unavailable.
 /// Generic commands draw the pinned shared master through the toolkit's renderer; EDA commands
 /// with a registered SVG master use the embedded loader with PCBcraft's icon roles. The other

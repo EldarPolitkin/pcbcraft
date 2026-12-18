@@ -1,85 +1,130 @@
 //! The from-to table: one row per wire (designator, from, to, gauge, colour, length, net, and the cable,
-//! pair or shield it is in). A row click selects the wire on the canvas too, and a Ctrl or Shift
-//! click adds it to the selection; the colour cell edits the wire through `harness.set_item`. The
-//! Fit table lists each segment's bundle diameter and each covering's fill.
-use super::Action;
+//! pair or shield it is in), every cell centred in its column. A row click selects the wire on
+//! the canvas too, and a Ctrl or Shift click adds it to the selection. The colour cell shows a
+//! swatch (two tones for a wire with a stripe) and the colour's full name; a click opens the
+//! swatch picker, which sets the base colour or the stripe through `harness.set_item`. The Fit
+//! table lists each segment's bundle diameter and each covering's fill.
+use super::{Action, colors};
 use egui::{RichText, Ui};
-use pcbcraft_engine::harness::Harness;
+use pcbcraft_engine::harness::{Harness, commands::SET_ITEM, model::Wire};
+use serde_json::json;
 use uuid::Uuid;
 
-/// The height of the strip folded to its title row, in points.
-pub(super) const TITLE_ROW: f32 = 36.0;
+/// The side of a colour swatch in a cell, in points.
+const SWATCH: f32 = 14.0;
+/// How many swatches one row of the picker holds.
+const PICKER_COLUMNS: usize = 7;
 
-/// Paint the strip's title row: the fold button, then what the table lists. True when the button
-/// was clicked. The button publishes `harness.table.collapse`.
-pub(super) fn title(ui: &mut Ui, title: &str, collapsed: bool) -> bool {
-    ui.horizontal(|ui| {
-        let button = pcbcraft_chrome::controls::small_button(ui, if collapsed { "Show table" } else { "Hide table" }).on_hover_text(if collapsed {
-            "Show the table under the canvas"
-        } else {
-            "Fold the table away to give the canvas its room"
-        });
-        pcbcraft_chrome::automation::publish(ui, &button, "harness.table.collapse");
-        ui.label(pcbcraft_chrome::shell::dim(title));
-        button.clicked()
-    })
-    .inner
+/// One cell, its content centred in the column.
+fn cell<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.vertical_centered(add).inner
 }
 
-/// The colour cell being typed: the wire and its draft text.
-pub(super) type Draft = Option<(Uuid, String)>;
-
-/// Paint the from-to table of `harness` and return the person's action, if any. `draft` holds
-/// the colour being typed; it commits when the cell loses focus.
-pub(super) fn show(ui: &mut Ui, harness: &Harness, chosen: &[Uuid], draft: &mut Draft) -> Option<Action> {
+/// The swatch picker of `wire`: a row of base colours and a row of stripe colours with None.
+/// Swatches publish `harness.table.color.<wire>:base:<code>` and `...:stripe:<code>` (`none`).
+fn picker(ui: &mut Ui, wire: &Wire) -> Option<Action> {
     let t = pcbcraft_chrome::Tokens::get();
     let mut action = None;
-    egui::ScrollArea::vertical().id_salt("harness_from_to").show(ui, |ui| {
-        egui::Grid::new("harness_from_to_grid").striped(true).num_columns(8).spacing([12.0, 4.0]).show(ui, |ui| {
+    let set = |fields: serde_json::Value| Some(Action::Command(SET_ITEM, json!({"item":wire.id,"fields":fields})));
+    for (kind, title, current) in [("base", "Base colour", wire.color.as_str()), ("stripe", "Stripe", wire.stripe.as_str())] {
+        ui.label(pcbcraft_chrome::shell::dim(title));
+        for row in colors::WIRE_COLORS.chunks(PICKER_COLUMNS) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (code, name) in row {
+                    let label = format!("{} {kind} {name}", wire.designator);
+                    let (rect, swatch) = ui.allocate_exact_size(egui::Vec2::splat(t.control_height), egui::Sense::click());
+                    swatch.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &label));
+                    pcbcraft_chrome::automation::publish(ui, &swatch, format!("harness.table.color.{}:{kind}:{code}", wire.designator));
+                    let picked = current.eq_ignore_ascii_case(code);
+                    if picked || swatch.hovered() {
+                        ui.painter().rect_filled(rect, 4.0, if picked { t.accent_soft } else { t.hover });
+                    }
+                    colors::swatch(
+                        ui.painter(),
+                        rect.shrink(t.space_6),
+                        (super::canvas::wire_color(code), None),
+                        if picked { t.accent } else { t.border },
+                    );
+                    if swatch.on_hover_text(format!("{name} ({code})")).clicked() {
+                        action = set(json!({ if kind == "base" { "color" } else { "stripe" }: code }));
+                    }
+                }
+            });
+        }
+        if kind == "stripe" {
+            let none = pcbcraft_chrome::controls::small_button(ui, "No stripe");
+            pcbcraft_chrome::automation::publish(ui, &none, format!("harness.table.color.{}:stripe:none", wire.designator));
+            if none.clicked() {
+                action = set(json!({"stripe":""}));
+            }
+        }
+    }
+    action
+}
+
+/// The colour cell of `wire`: its swatch and full colour name as one button that opens the
+/// picker. A code that is no colour (such as BLE) gets the error outline; the check lists it too.
+fn color_cell(ui: &mut Ui, wire: &Wire) -> Option<Action> {
+    let t = pcbcraft_chrome::Tokens::get();
+    let name = colors::full_name(&wire.color, &wire.stripe);
+    let galley = ui.painter().layout_no_wrap(if name.is_empty() { "None".to_owned() } else { name.clone() }, super::style::body(), t.text);
+    let size = egui::vec2(SWATCH + 6.0 + galley.size().x + 8.0, galley.size().y.max(SWATCH) + 4.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("{} color {name}", wire.designator)));
+    pcbcraft_chrome::automation::publish(ui, &response, format!("harness.table.color.{}", wire.designator));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 3.0, t.hover);
+    }
+    let swatch = egui::Rect::from_min_size(egui::pos2(rect.left() + 3.0, rect.center().y - SWATCH / 2.0), egui::Vec2::splat(SWATCH));
+    colors::swatch(ui.painter(), swatch, colors::tones(&wire.color, &wire.stripe), t.border);
+    ui.painter().galley(egui::pos2(swatch.right() + 6.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
+    let unknown = [wire.color.as_str(), wire.stripe.as_str()].into_iter().find_map(pcbcraft_engine::harness::wiring::unknown_color);
+    if unknown.is_some() {
+        ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.5, t.error), egui::StrokeKind::Outside);
+    }
+    let hint = match unknown {
+        Some(part) => format!("{part} is not a colour code (BK, RD, GN/YE) or a colour name. Click to pick a colour."),
+        None => "Click to pick the base colour and the stripe".to_owned(),
+    };
+    egui::Popup::menu(&response.clone().on_hover_text(hint))
+        .frame(pcbcraft_chrome::menu::frame())
+        .show(|ui| picker(ui, wire))
+        .and_then(|shown| shown.inner)
+}
+
+/// Paint the from-to table of `harness` and return the person's action, if any.
+pub(super) fn show(ui: &mut Ui, harness: &Harness, chosen: &[Uuid]) -> Option<Action> {
+    let mut action = None;
+    // The Wires card scrolls the rows; a narrow card scrolls the columns here.
+    egui::ScrollArea::horizontal().id_salt("harness_from_to").auto_shrink([false, true]).show(ui, |ui| {
+        // One line per row: a centred cell would wrap its text to the column's first width.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        egui::Grid::new("harness_from_to_grid").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
             for heading in ["Wire", "From", "To", "Gauge", "Color", "Length", "Net", "Group"] {
-                ui.label(RichText::new(heading).strong());
+                cell(ui, |ui| ui.label(RichText::new(heading).strong()));
             }
             ui.end_row();
             for wire in &harness.wires {
                 let selected = chosen.contains(&wire.id);
                 let name = if wire.spare { format!("{} (spare)", wire.designator) } else { wire.designator.clone() };
-                let row = ui.selectable_label(selected, name);
+                let row = cell(ui, |ui| ui.selectable_label(selected, name));
                 pcbcraft_chrome::automation::publish(ui, &row, format!("harness.table.row.{}", wire.designator));
                 if row.clicked() {
-                    let adding = ui.input(|input| input.modifiers.command || input.modifiers.shift);
+                    let adding = ui.input(|input| input.modifiers.command || input.modifiers.ctrl || input.modifiers.shift);
                     action = Some(if adding { Action::Toggle(wire.id) } else { Action::Select(Some(wire.id)) });
                 }
-                ui.label(harness.end_text(&wire.from));
-                ui.label(harness.end_text(&wire.to));
-                ui.label(wire.gauge.to_string());
-                ui.horizontal(|ui| {
-                    let (swatch, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().rect_filled(swatch, 2.0, super::canvas::wire_color(&wire.color));
-                    ui.painter().rect_stroke(swatch, 2.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
-                    let editing = draft.as_ref().is_some_and(|(id, _)| *id == wire.id);
-                    let mut text = if editing { draft.as_ref().map(|(_, text)| text.clone()).unwrap_or_default() } else { wire.color.clone() };
-                    let response = ui.add_sized([48.0, 18.0], egui::TextEdit::singleline(&mut text)).labelled_by(row.id);
-                    pcbcraft_chrome::automation::publish(ui, &response, format!("harness.table.color.{}", wire.designator));
-                    // A code that is no colour (such as BLE) gets the error outline; the check lists it too.
-                    if let Some(part) = pcbcraft_engine::harness::wiring::unknown_color(&text) {
-                        ui.painter().rect_stroke(response.rect, 2.0, egui::Stroke::new(1.5, t.error), egui::StrokeKind::Outside);
-                        response.clone().on_hover_text(format!("{part} is not a colour code (BK, RD, GN/YE) or a colour name."));
-                    }
-                    if response.has_focus() || response.changed() {
-                        *draft = Some((wire.id, text.clone()));
-                    }
-                    if response.lost_focus() {
-                        *draft = None;
-                        if text.trim() != wire.color {
-                            action = Some(Action::SetColor(wire.id, text.trim().to_owned()));
-                        }
-                    }
-                });
-                ui.label(wire.length.as_ref().map(super::layout::with_tolerance).unwrap_or_default());
-                ui.label(wire.net.as_deref().unwrap_or(""));
+                cell(ui, |ui| ui.label(harness.end_text(&wire.from)));
+                cell(ui, |ui| ui.label(harness.end_text(&wire.to)));
+                cell(ui, |ui| ui.label(wire.gauge.to_string()));
+                if let Some(picked) = cell(ui, |ui| color_cell(ui, wire)) {
+                    action = Some(picked);
+                }
+                cell(ui, |ui| ui.label(wire.length.as_ref().map(super::layout::with_tolerance).unwrap_or_default()));
+                cell(ui, |ui| ui.label(wire.net.as_deref().unwrap_or("")));
                 let groups: Vec<&str> =
                     harness.groups.iter().filter(|group| group.members.contains(&wire.id)).map(|group| group.designator.as_str()).collect();
-                ui.label(groups.join(", "));
+                cell(ui, |ui| ui.label(groups.join(", ")));
                 ui.end_row();
             }
         });

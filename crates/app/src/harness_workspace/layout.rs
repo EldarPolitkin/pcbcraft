@@ -7,7 +7,9 @@
 //! everything else dims. Node positions are only where the drawing puts them; the lengths are the
 //! true ones. Clips show as bars across the segment and segment labels as flags. A click on a
 //! segment reports the point clicked, and a drag along one the range dragged, for the Dress tools.
-//! Direct drawing: a drag from one node to another joins them with a segment, a right click on a
+//! Direct drawing: a drag from one node to another joins them with a segment and a drag to an
+//! empty place moves the node there; a clip drags along its segment by its name; a label's flag
+//! picks it (`harness.layout.label.<designator>`); a right click on a
 //! segment splits it with a node, a double click adds a bend point, and a selected segment shows
 //! its bend points as handles to drag (move) or double-click (remove). Nodes publish
 //! `harness.layout.node.<name>` and the background `harness.layout.canvas`.
@@ -563,6 +565,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     // The length tag of each segment drawn off its length, where the scale view puts its Fit button.
     let mut off_scale: Vec<(&Segment, Rect)> = Vec::new();
     let mut clips: Vec<(&pcbcraft_engine::harness::model::Clip, Rect)> = Vec::new();
+    let mut flags: Vec<(&pcbcraft_engine::harness::model::Label, Rect)> = Vec::new();
     let mut avoid: Vec<Rect> =
         harness.nodes.iter().map(|node| Rect::from_center_size(view.screen(node.position), vec2(NODE * 4.0, NODE * 4.0))).collect();
     // The clip marks and their names, so no bundle name or length tag lands on them.
@@ -652,7 +655,11 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             let ((at, tip), flag) = label_flag(line, outer, segment, um, galley.size());
             painter.line_segment([at, tip], Stroke::new(1.0, t.text));
             painter.rect_filled(flag, 2.0, t.accent_soft);
+            if chosen.contains(&label.id) {
+                painter.rect_stroke(flag, 2.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Outside);
+            }
             painter.galley(flag.min + vec2(4.0, 2.0), galley, t.text);
+            flags.push((label, flag));
         }
     }
     // A selected wire runs alone along the bundle centres.
@@ -665,12 +672,42 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         }
     }
     let mut action = None;
-    // A clip's name picks it; a right click opens its menu.
+    // A label's flag picks it, for the Properties card and Delete.
+    for (label, flag) in flags {
+        let response = ui.interact(flag, ui.scope_id().with(("harness_label", label.id)), Sense::click());
+        pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.label.{}", label.designator));
+        if response.clicked() {
+            action = Some(Action::Select(Some(label.id)));
+        }
+    }
+    // A clip's name picks it, a drag moves it along its segment, a right click opens its menu.
     for (clip, name) in clips {
-        let response = ui.interact(name, ui.scope_id().with(("harness_clip", clip.id)), Sense::click());
+        let response = ui.interact(name, ui.scope_id().with(("harness_clip", clip.id)), Sense::click_and_drag());
         pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.clip.{}", clip.designator));
         if response.clicked() {
             action = Some(Action::Select(Some(clip.id)));
+        }
+        let run = harness.segments.iter().find(|segment| segment.id == clip.segment).and_then(|segment| Some((segment, lines.get(&segment.id)?)));
+        if let Some((segment, line)) = run {
+            let dropped = |end: Pos2| ((segment.length.nominal_um as f64 * f64::from(project(line, end).0)) / 1000.0).round() as i64 * 1000;
+            if response.dragged()
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                // Preview where the clip lands on its segment.
+                let (at, dir) = point_on(line, project(line, pointer).0);
+                painter.line_segment([at - dir.rot90() * 9.0, at + dir.rot90() * 9.0], Stroke::new(3.0, t.accent));
+            }
+            if response.drag_stopped()
+                && let Some(end) = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos()))
+            {
+                let at_um = dropped(end).clamp(0, segment.length.nominal_um);
+                if at_um != clip.at_um {
+                    action = Some(Action::Command(
+                        pcbcraft_engine::harness::commands::SET_ITEM,
+                        serde_json::json!({"item":clip.id,"fields":{"at_um":at_um}}),
+                    ));
+                }
+            }
         }
         if let Some(picked) = menus::on(&response, overlay, "clip", &clip.designator, |ui| menus::clip(ui, clip)) {
             action = Some(picked);
@@ -779,6 +816,8 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             && let Some(pointer) = response.interact_pointer_pos()
         {
             painter.add(Shape::dashed_line(&[point, pointer], Stroke::new(2.0, t.accent), 6.0, 4.0));
+            // Where the node lands when the drag ends on no other node.
+            painter.circle_stroke(pointer, NODE, Stroke::new(2.0, t.accent));
         }
         if response.drag_stopped() {
             ui.data_mut(|data| data.remove::<Uuid>(join_key));
@@ -795,6 +834,9 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             if let Some((other, _)) = target {
                 let drawn = ((other.position[0] - node.position[0]) as f64).hypot((other.position[1] - node.position[1]) as f64).round() as i64;
                 action = Some(Action::Join(node.name.clone(), other.name.clone(), drawn));
+            } else if let Some(end) = end.filter(|end| end.distance(point) > NODE) {
+                // Dropped on no node: the node moves there.
+                action = Some(Action::Moved(node.id, view.drawing(end)));
             }
         }
     }

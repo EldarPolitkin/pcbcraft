@@ -318,6 +318,10 @@ pub struct Splice {
     pub item: ItemPart,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<Uuid>,
+    /// Where the splice stands on the wiring canvas, in canvas micrometres; `None` leaves it to
+    /// the canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[Um; 2]>,
 }
 
 /// A point of the harness topology.

@@ -1,12 +1,15 @@
-//! The Harness Properties card body: the fields of the selected plug, wire, cable, splice,
-//! segment or node, with the Schematic inspector's field rows. A field commits when it loses
-//! focus (Tab, Enter or a click away) as one `harness.set_item` with that field alone, so each
+//! The Harness Properties card body: the fields of the selected plug, wire, cable, shield,
+//! splice, segment, node, clip or label (the harness itself with nothing selected), in titled
+//! sections with the Schematic inspector's field rows. A field with a known set of values
+//! (colour, stripe, gauge, wire type, terminal kind, a shield's drain and termination) is a
+//! dropdown. A text field commits when it loses focus (Tab, Enter or a click away) and a
+//! dropdown when a value is picked, as one `harness.set_item` with that field alone, so each
 //! edit is one undo step. Fields publish `harness.properties.<field>`.
 use egui::Ui;
 use pcbcraft_chrome::properties;
 use pcbcraft_engine::harness::{
     Harness,
-    model::{Gauge, Length, PlugKind},
+    model::{Gauge, GroupKind, LabelOn, Length, PlugKind, TerminalKind},
     units::parse_length_um,
 };
 use serde_json::{Value, json};
@@ -34,6 +37,8 @@ impl Draft {
 pub(super) enum Commit {
     /// Run `harness.set_item` on this item (a UUID, or a segment as `N1-N2`) with these fields.
     Set(String, Value),
+    /// Run `harness.rename` on the shown harness with this name.
+    Rename(String),
     /// The typed text does not read as the field's value; show why.
     Refused(String),
 }
@@ -86,6 +91,24 @@ fn edit(ui: &mut Ui, draft: &mut Draft, field: &'static str, label: &str, curren
     None
 }
 
+/// One dropdown row of `options` (key and text): returns the key picked when it is not `current`.
+/// A `current` value outside the set shows as itself, so a typed or imported value stays visible.
+fn choose(ui: &mut Ui, field: &'static str, label: &str, current: &str, options: &[(&str, String)]) -> Option<String> {
+    let mut all = options.to_vec();
+    let current = options.iter().find(|(key, _)| key.eq_ignore_ascii_case(current)).map_or(current, |(key, _)| key);
+    if !options.iter().any(|(key, _)| *key == current) {
+        all.push((current, current.to_owned()));
+    }
+    let mut value = current.to_owned();
+    properties::named_choice(ui, label, ("harness_properties", field), &mut value, &all, &format!("harness.properties.{field}"));
+    (value != current).then_some(value)
+}
+
+/// The colour options of a dropdown: each code with its name, such as `White (WH)`.
+fn color_options() -> Vec<(&'static str, String)> {
+    super::colors::WIRE_COLORS.iter().map(|(code, name)| (*code, format!("{name} ({code})"))).collect()
+}
+
 /// A row that only reads.
 fn shown(ui: &mut Ui, label: &str, text: impl Into<String>) {
     properties::field(ui, label, |ui| ui.add(egui::Label::new(text.into()).truncate()));
@@ -133,17 +156,19 @@ pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, mark
     let set = |item: String, fields: Option<Value>| fields.map(|fields| Commit::Set(item, fields));
     let Some(id) = selection else {
         properties::identity(ui, &harness.name, "Harness");
-        properties::section(ui, "CONTENTS");
-        for (label, count) in [
-            ("Plugs", harness.plugs.len()),
-            ("Wires", harness.wires.len()),
-            ("Cables", harness.groups.len()),
-            ("Splices", harness.splices.len()),
-            ("Segments", harness.segments.len()),
-        ] {
-            shown(ui, label, count.to_string());
-        }
-        return None;
+        let renamed = properties::group(ui, "Harness", |ui| edit(ui, draft, "name", "Name", &harness.name));
+        properties::group(ui, "Contents", |ui| {
+            for (label, count) in [
+                ("Plugs", harness.plugs.len()),
+                ("Wires", harness.wires.len()),
+                ("Cables", harness.groups.len()),
+                ("Splices", harness.splices.len()),
+                ("Segments", harness.segments.len()),
+            ] {
+                shown(ui, label, count.to_string());
+            }
+        });
+        return renamed.map(Commit::Rename);
     };
     if marked > 0 {
         ui.label(format!("{} items selected", marked + 1));
@@ -153,62 +178,129 @@ pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, mark
     if let Some(plug) = harness.plugs.iter().find(|plug| plug.id == id) {
         let kind = if plug.kind == PlugKind::Terminal { "Terminal".to_owned() } else { format!("Plug, {} cavities", plug.cavities.len()) };
         properties::identity(ui, &plug.designator, &kind);
-        properties::section(ui, "PART");
-        let fields = part_rows(ui, draft, &plug.designator, &plug.item);
-        if let Some(part) = &plug.item.part {
-            shown(ui, "Library part", format!("{}/{}", part.library, part.id));
-        }
+        let mut fields = properties::group(ui, "Part", |ui| {
+            let fields = part_rows(ui, draft, &plug.designator, &plug.item);
+            if let Some(part) = &plug.item.part {
+                shown(ui, "Library part", format!("{}/{}", part.library, part.id));
+            }
+            fields
+        });
+        properties::group(ui, "Drawing", |ui| {
+            if plug.kind == PlugKind::Terminal {
+                let kinds = [
+                    ("", "Automatic"),
+                    ("ring", "Ring"),
+                    ("spade", "Spade"),
+                    ("ferrule", "Ferrule"),
+                    ("quick_connect", "Quick connect"),
+                    ("loose", "Loose end"),
+                ];
+                let current = kinds
+                    .iter()
+                    .find(|(key, _)| plug.terminal_kind.is_some() && TerminalKind::parse(key) == plug.terminal_kind)
+                    .map_or("", |(key, _)| key);
+                let options: Vec<(&str, String)> = kinds.iter().map(|(key, text)| (*key, (*text).to_owned())).collect();
+                if let Some(kind) = choose(ui, "terminal_kind", "Terminal", current, &options) {
+                    fields = Some(json!({"terminal_kind": if kind.is_empty() { Value::Null } else { json!(kind) }}));
+                }
+            }
+            let turns: Vec<(&str, String)> = ["0", "90", "180", "270"].iter().map(|turn| (*turn, format!("{turn} degrees"))).collect();
+            if let Some(turn) = choose(ui, "rotation", "Rotation", &plug.rotation.to_string(), &turns) {
+                fields = Some(json!({"rotation": turn.parse::<u16>().unwrap_or(0)}));
+            }
+        });
         return set(reference, fields);
     }
     if let Some(wire) = harness.wires.iter().find(|wire| wire.id == id) {
         properties::identity(ui, &wire.designator, &format!("Wire, {} - {}", harness.end_text(&wire.from), harness.end_text(&wire.to)));
-        properties::section(ui, "WIRE");
         let mut commit = None;
-        if let Some(text) = edit(ui, draft, "designator", "Designator", &wire.designator) {
-            commit = Some(Commit::Set(reference.clone(), json!({"designator": text})));
-        }
-        if let Some(text) = edit(ui, draft, "color", "Color", &wire.color) {
-            commit = Some(Commit::Set(reference.clone(), json!({"color": text})));
-        }
-        let shown_gauge = match wire.gauge {
-            Gauge::Awg(awg) => awg.to_string(),
-            Gauge::Mm2Milli(_) => wire.gauge.to_string().replace('²', "2"),
-        };
-        if let Some(text) = edit(ui, draft, "gauge", "Gauge", &shown_gauge) {
-            commit = Some(gauge(&text).map_or_else(Commit::Refused, |value| Commit::Set(reference.clone(), json!({"gauge": value}))));
-        }
-        if let Some(text) = edit(ui, draft, "net", "Net", wire.net.as_deref().unwrap_or_default()) {
-            commit = Some(Commit::Set(reference.clone(), json!({"net": if text.is_empty() { Value::Null } else { json!(text) }})));
-        }
-        properties::section(ui, "LENGTH (MM)");
-        if wire.path.is_empty() {
-            if let Some(fields) = length_rows(ui, draft, wire.length.as_ref(), true) {
-                commit = Some(fields.map_or_else(Commit::Refused, |fields| Commit::Set(reference.clone(), fields)));
+        properties::group(ui, "Wire", |ui| {
+            if let Some(text) = edit(ui, draft, "designator", "Designator", &wire.designator) {
+                commit = Some(Commit::Set(reference.clone(), json!({"designator": text})));
             }
-        } else {
-            // A routed wire takes its length from its segments.
-            shown(ui, "Length", wire.length.as_ref().map(super::layout::with_tolerance).unwrap_or_default());
-            shown(ui, "Source", "Path of its segments");
-        }
-        properties::section(ui, "NOTES");
-        for (field, label, current) in [
-            ("description", "Description", wire.spec.description.as_str()),
-            ("manufacturer", "Manufacturer", wire.spec.manufacturer.as_str()),
-            ("mpn", "MPN", wire.spec.mpn.as_str()),
-        ] {
-            if let Some(text) = edit(ui, draft, field, label, current) {
-                commit = Some(Commit::Set(reference.clone(), json!({ field: text })));
+            if let Some(code) = choose(ui, "color", "Color", &wire.color, &color_options()) {
+                commit = Some(Commit::Set(reference.clone(), json!({"color": code})));
             }
-        }
+            let mut stripes = vec![("", "None".to_owned())];
+            stripes.extend(color_options());
+            if let Some(code) = choose(ui, "stripe", "Stripe", &wire.stripe, &stripes) {
+                commit = Some(Commit::Set(reference.clone(), json!({"stripe": code})));
+            }
+            let shown_gauge = match wire.gauge {
+                Gauge::Awg(awg) => awg.to_string(),
+                Gauge::Mm2Milli(_) => wire.gauge.to_string().replace('²', "2"),
+            };
+            let mut gauges: Vec<(&str, String)> = super::menus::GAUGE_KEYS.iter().map(|awg| (*awg, format!("{awg} AWG"))).collect();
+            gauges.extend(super::menus::AREA_KEYS.iter().map(|area| (*area, (*area).to_owned())));
+            if let Some(text) = choose(ui, "gauge", "Gauge", &shown_gauge, &gauges) {
+                commit = Some(gauge(&text).map_or_else(Commit::Refused, |value| Commit::Set(reference.clone(), json!({"gauge": value}))));
+            }
+            let mut types = vec![("", "No type".to_owned())];
+            types.extend(super::menus::WIRE_TYPES.iter().map(|(label, id)| (*id, (*label).to_owned())));
+            let part = wire.spec.part.as_ref().map_or("", |part| part.id.as_str());
+            if let Some(id) = choose(ui, "type", "Type", part, &types) {
+                let spec = if id.is_empty() { Value::Null } else { json!({"library":"harness-basics","id":id,"revision":1}) };
+                commit = Some(Commit::Set(reference.clone(), json!({"spec": spec})));
+            }
+            if let Some(text) = edit(ui, draft, "net", "Net", wire.net.as_deref().unwrap_or_default()) {
+                commit = Some(Commit::Set(reference.clone(), json!({"net": if text.is_empty() { Value::Null } else { json!(text) }})));
+            }
+        });
+        properties::group(ui, "Length (mm)", |ui| {
+            if wire.path.is_empty() {
+                if let Some(fields) = length_rows(ui, draft, wire.length.as_ref(), true) {
+                    commit = Some(fields.map_or_else(Commit::Refused, |fields| Commit::Set(reference.clone(), fields)));
+                }
+            } else {
+                // A routed wire takes its length from its segments.
+                shown(ui, "Length", wire.length.as_ref().map(super::layout::with_tolerance).unwrap_or_default());
+                shown(ui, "Source", "Path of its segments");
+            }
+        });
+        properties::group(ui, "Notes", |ui| {
+            for (field, label, current) in [
+                ("description", "Description", wire.spec.description.as_str()),
+                ("manufacturer", "Manufacturer", wire.spec.manufacturer.as_str()),
+                ("mpn", "MPN", wire.spec.mpn.as_str()),
+            ] {
+                if let Some(text) = edit(ui, draft, field, label, current) {
+                    commit = Some(Commit::Set(reference.clone(), json!({ field: text })));
+                }
+            }
+        });
         return commit;
     }
     if let Some(group) = harness.groups.iter().find(|group| group.id == id) {
         let members: Vec<&str> = harness.wires.iter().filter(|wire| group.members.contains(&wire.id)).map(|wire| wire.designator.as_str()).collect();
         let kind = super::browser::kind_name(&group.kind);
         properties::identity(ui, &group.designator, &format!("{}{}", kind[..1].to_uppercase(), &kind[1..]));
-        properties::section(ui, "PART");
-        let fields = part_rows(ui, draft, &group.designator, &group.item);
-        shown(ui, "Wires", members.join(", "));
+        let mut fields = properties::group(ui, "Part", |ui| {
+            let fields = part_rows(ui, draft, &group.designator, &group.item);
+            shown(ui, "Wires", members.join(", "));
+            fields
+        });
+        // A shield: the drain wire that carries it and the cavity or splice it ends on.
+        if let GroupKind::Shield { drain, termination } = &group.kind {
+            properties::group(ui, "Shield", |ui| {
+                let mut wires = vec![("", "None".to_owned())];
+                wires.extend(harness.wires.iter().map(|wire| (wire.designator.as_str(), wire.designator.clone())));
+                let current = harness.wires.iter().find(|wire| Some(wire.id) == *drain).map_or("", |wire| wire.designator.as_str());
+                if let Some(wire) = choose(ui, "drain", "Drain wire", current, &wires) {
+                    fields = Some(json!({"drain": if wire.is_empty() { Value::Null } else { json!(wire) }}));
+                }
+                let ends: Vec<String> = harness
+                    .plugs
+                    .iter()
+                    .flat_map(|plug| plug.cavities.iter().map(move |cavity| format!("{}:{}", plug.designator, cavity.name)))
+                    .chain(harness.splices.iter().map(|splice| splice.designator.clone()))
+                    .collect();
+                let mut options = vec![("open", "Not connected".to_owned())];
+                options.extend(ends.iter().map(|end| (end.as_str(), end.clone())));
+                if let Some(end) = choose(ui, "termination", "Connect to", &harness.end_text(termination), &options) {
+                    fields = Some(json!({"termination": end}));
+                }
+            });
+        }
         return set(reference, fields);
     }
     if let Some(splice) = harness.splices.iter().find(|splice| splice.id == id) {
@@ -221,24 +313,64 @@ pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, mark
             .map(|wire| wire.designator.as_str())
             .collect();
         properties::identity(ui, &splice.designator, "Splice");
-        properties::section(ui, "PART");
-        let fields = part_rows(ui, draft, &splice.designator, &splice.item);
-        shown(ui, "Wires", wires.join(", "));
+        let fields = properties::group(ui, "Part", |ui| {
+            let fields = part_rows(ui, draft, &splice.designator, &splice.item);
+            shown(ui, "Wires", wires.join(", "));
+            fields
+        });
         return set(reference, fields);
     }
     if let Some(segment) = harness.segments.iter().find(|segment| segment.id == id) {
         let name = harness.segment_name(segment);
         properties::identity(ui, &name, "Segment");
-        properties::section(ui, "LENGTH (MM)");
-        let fields = length_rows(ui, draft, Some(&segment.length), false);
-        shown(ui, "Coverings", segment.coverings.len().to_string());
+        let fields = properties::group(ui, "Length (mm)", |ui| {
+            let fields = length_rows(ui, draft, Some(&segment.length), false);
+            shown(ui, "Coverings", segment.coverings.len().to_string());
+            fields
+        });
         return fields.map(|fields| fields.map_or_else(Commit::Refused, |fields| Commit::Set(name.clone(), fields)));
     }
     if let Some(node) = harness.nodes.iter().find(|node| node.id == id) {
         properties::identity(ui, &node.name, "Node");
-        let fields = edit(ui, draft, "name", "Name", &node.name).map(|text| json!({"name": text}));
-        shown(ui, "Position", format!("{} mm, {} mm", mm(node.position[0]), mm(node.position[1])));
+        let fields = properties::group(ui, "Node", |ui| {
+            let fields = edit(ui, draft, "name", "Name", &node.name).map(|text| json!({"name": text}));
+            shown(ui, "Position", format!("{} mm, {} mm", mm(node.position[0]), mm(node.position[1])));
+            fields
+        });
         return set(reference, fields);
+    }
+    // A clip or a label: its part, and where it sits along its segment.
+    let along = |ui: &mut Ui, draft: &mut Draft, at_um: i64| {
+        edit(ui, draft, "at", "At (mm)", &mm(at_um)).map(|text| length(&text, "At", false).map(|value| json!({"at_um": value})))
+    };
+    if let Some(clip) = harness.clips.iter().find(|clip| clip.id == id) {
+        properties::identity(ui, &clip.designator, "Clip");
+        let mut commit = properties::group(ui, "Part", |ui| part_rows(ui, draft, &clip.designator, &clip.item))
+            .map(|fields| Commit::Set(reference.clone(), fields));
+        properties::group(ui, "Position", |ui| {
+            if let Some(fields) = along(ui, draft, clip.at_um) {
+                commit = Some(fields.map_or_else(Commit::Refused, |fields| Commit::Set(reference.clone(), fields)));
+            }
+        });
+        return commit;
+    }
+    if let Some(label) = harness.labels.iter().find(|label| label.id == id) {
+        properties::identity(ui, &label.designator, "Label");
+        let mut commit = None;
+        properties::group(ui, "Label", |ui| {
+            if let Some(text) = edit(ui, draft, "text", "Text", &label.text) {
+                commit = Some(Commit::Set(reference.clone(), json!({"text": text})));
+            }
+            if let LabelOn::Segment(_, at_um) = label.on
+                && let Some(fields) = along(ui, draft, at_um)
+            {
+                commit = Some(fields.map_or_else(Commit::Refused, |fields| Commit::Set(reference.clone(), fields)));
+            }
+        });
+        if let Some(fields) = properties::group(ui, "Part", |ui| part_rows(ui, draft, &label.designator, &label.item)) {
+            commit = Some(Commit::Set(reference, fields));
+        }
+        return commit;
     }
     ui.label("Nothing selected");
     None

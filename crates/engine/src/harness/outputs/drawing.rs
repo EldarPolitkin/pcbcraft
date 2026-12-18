@@ -232,7 +232,7 @@ fn curve(a: [f64; 2], b: [f64; 2], a_out: [f64; 2], b_out: [f64; 2]) -> Vec<[f64
 }
 
 /// The Wiring sheet: plug cards with their cavities and part pills, splices, wires in their
-/// colours (dashed when spare or not yet routed on a laid-out harness), inline parts, frames and
+/// colours (dashed when spare), inline parts, frames and
 /// notes.
 fn wiring_page(harness: &Harness, libraries: &Catalog, count: usize) -> Result<Page, PdfError> {
     let (mut page, area) = sheet(harness, "Wiring", 1, count)?;
@@ -260,7 +260,6 @@ fn wiring_page(harness: &Harness, libraries: &Catalog, count: usize) -> Result<P
             End::Open => None,
         }
     };
-    let laid_out = !harness.segments.is_empty();
     let mut middles: BTreeMap<Uuid, [f64; 2]> = BTreeMap::new();
     for wire in &harness.wires {
         let line: Vec<[f64; 2]> = match (end(&wire.from), end(&wire.to)) {
@@ -273,7 +272,8 @@ fn wiring_page(harness: &Harness, libraries: &Catalog, count: usize) -> Result<P
             (None, None) => continue,
         };
         let points: Vec<[f64; 2]> = line.iter().map(|&point| fit.point(point)).collect();
-        let pieces = if wire.spare || (laid_out && wire.path.is_empty()) { dashes(&points, 6. * k, 4. * k) } else { vec![points.clone()] };
+        // Dashes mean a spare wire, and nothing else.
+        let pieces = if wire.spare { dashes(&points, 6. * k, 4. * k) } else { vec![points.clone()] };
         let code = wire.color.split(['/', '-', '+']).next().unwrap_or_default().trim().to_ascii_uppercase();
         if matches!(code.as_str(), "WH" | "WHITE" | "BK" | "BLACK") {
             page.set_ink(GREY);

@@ -8,7 +8,11 @@
 //! menu with `harness.canvas.plug_cavity`. The Trace tool's wires draw in the selection outline
 //! and its cavities get an accent fill. A drag from one cavity to another draws a wire; a Ctrl-drag
 //! moves the first cavity's wires to the second, with dots running along them while the rest dims.
-//! A wire not yet routed on the layout is dashed. A double click on a wire adds a bend point; a
+//! Dashes mean a spare wire only: a wire not yet routed on the layout stays solid and gets a
+//! hollow diamond after its name (`harness.canvas.unrouted.<wire>`, the Unrouted view toggle).
+//! A plug card drags by its title and a splice by its dot; the drop saves the place as one
+//! `harness.set_item` (`position`). A shield with a termination draws its drain lead to it.
+//! A double click on a wire adds a bend point; a
 //! selected wire shows its bend points, which drag to move and double-click to remove.
 //! Each connector card lists its cavities as number, signal and a round handle where a wire ends;
 //! a signal that came over the net shows dim and slanted, a not-connected cavity a dim `n.c.`.
@@ -226,7 +230,11 @@ fn pill_groups(loads: &pcbcraft_engine::harness::config::PlugLoads) -> Vec<Pill>
 /// terminals and connectors wired to the left column in the right column with their wires leaving
 /// left, each turned by its own rotation, in designator order, wrapping to a new column pair when
 /// a column is full.
-fn layout(harness: &Harness, area: Rect, pills: &BTreeMap<Uuid, Vec<Pill>>) -> BTreeMap<Uuid, Card> {
+///
+/// A card dragged by hand stands where it was dropped (`Plug::position`, from the canvas corner);
+/// its place in the column stays free, so the other cards do not jump. `moving` is the card being
+/// dragged and how far, so its wires follow the pointer.
+fn layout(harness: &Harness, area: Rect, pills: &BTreeMap<Uuid, Vec<Pill>>, moving: Option<(Uuid, Vec2)>) -> BTreeMap<Uuid, Card> {
     let right = pcbcraft_engine::harness::wiring::right_connectors(harness);
     let mut cards = BTreeMap::new();
     // Room above the first card for a frame's header bar.
@@ -244,7 +252,9 @@ fn layout(harness: &Harness, area: Rect, pills: &BTreeMap<Uuid, Vec<Pill>>) -> B
                 y = top;
                 shift += if column == 0 { BOX_WIDTH + GAP } else { -(BOX_WIDTH + GAP) };
             }
-            cards.insert(plug.id, Card { rect: Rect::from_min_size(Pos2::new(x + shift, y), size), out });
+            let placed = plug.position.map_or(Pos2::new(x + shift, y), |um| from_um(area.min, um));
+            let offset = moving.filter(|(item, _)| *item == plug.id).map_or(Vec2::ZERO, |(_, offset)| offset);
+            cards.insert(plug.id, Card { rect: Rect::from_min_size(placed + offset, size), out });
             y += size.y + GAP;
         }
     }
@@ -271,15 +281,35 @@ fn frame_rects(harness: &Harness, cards: &BTreeMap<Uuid, Card>) -> BTreeMap<Uuid
         .collect()
 }
 
-/// Where each splice dot sits: a column in the middle of `area`, in designator order.
-fn splice_points(harness: &Harness, area: Rect) -> BTreeMap<Uuid, Pos2> {
+/// Where each splice dot sits: a column in the middle of `area`, in designator order, or where it
+/// was dropped by hand (`Splice::position`). `moving` is the splice being dragged and how far.
+fn splice_points(harness: &Harness, area: Rect, moving: Option<(Uuid, Vec2)>) -> BTreeMap<Uuid, Pos2> {
     let step = (area.height() - 2.0 * MARGIN) / (harness.splices.len() as f32 + 1.0);
     harness
         .splices
         .iter()
         .enumerate()
-        .map(|(index, splice)| (splice.id, Pos2::new(area.center().x, area.top() + MARGIN + step * (index as f32 + 1.0))))
+        .map(|(index, splice)| {
+            let column = Pos2::new(area.center().x, area.top() + MARGIN + step * (index as f32 + 1.0));
+            let offset = moving.filter(|(item, _)| *item == splice.id).map_or(Vec2::ZERO, |(_, offset)| offset);
+            (splice.id, splice.position.map_or(column, |um| from_um(area.min, um)) + offset)
+        })
         .collect()
+}
+
+/// Follow a drag of movable item `item` (a plug card or a splice dot) on `response`: while it is
+/// dragged the offset so far is kept under `key`, where the next paint reads it; true on the
+/// frame the drag ends after the item moved.
+fn drag_move(ui: &Ui, response: &egui::Response, key: egui::Id, item: Uuid) -> bool {
+    if response.dragged() {
+        let so_far = ui.data(|data| data.get_temp::<(Uuid, Vec2)>(key)).filter(|(moved, _)| *moved == item).map_or(Vec2::ZERO, |(_, offset)| offset);
+        // Read the delta before the write: both lock the context.
+        let offset = so_far + response.drag_delta();
+        ui.data_mut(|data| data.insert_temp(key, (item, offset)));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    response.drag_stopped()
+        && ui.data_mut(|data| data.remove_temp::<(Uuid, Vec2)>(key)).is_some_and(|(moved, offset)| moved == item && offset != Vec2::ZERO)
 }
 
 /// The pointwise middle of several curves sampled the same way: where a bundle of them runs.
@@ -530,7 +560,7 @@ fn paint_note(ui: &mut Ui, painter: &egui::Painter, note: &pcbcraft_engine::harn
     if response.drag_stopped() {
         let moved = ui.data(|data| data.get_temp::<Vec2>(response.id)).unwrap_or_default();
         ui.data_mut(|data| data.remove::<Vec2>(response.id));
-        return Some(Action::NoteMoved(note.id, to_um(origin, at + moved)));
+        return Some(Action::Moved(note.id, to_um(origin, at + moved)));
     }
     response.clicked().then_some(Action::Select(Some(note.id)))
 }
@@ -588,12 +618,15 @@ pub(super) fn show(
     }
     let pills: BTreeMap<Uuid, Vec<Pill>> =
         overlay.loads.iter().filter(|_| view.parts).map(|loads| (loads.plug, pill_groups(loads))).filter(|(_, groups)| !groups.is_empty()).collect();
-    let boxes = layout(harness, area, &pills);
+    // The plug card or splice dot being dragged, and how far: it and its wires follow the pointer.
+    let move_key = ui.scope_id().with("harness_item_move");
+    let moved_item = ui.data(|data| data.get_temp::<(Uuid, Vec2)>(move_key));
+    let boxes = layout(harness, area, &pills, moved_item);
     let frames = frame_rects(harness, &boxes);
     // The plugs of a collapsed frame are hidden; their wires end on the frame's bar.
     let hidden: BTreeMap<Uuid, &Frame> =
         harness.frames.iter().filter(|frame| frame.collapsed).flat_map(|frame| frame.members.iter().map(move |member| (*member, frame))).collect();
-    let splices = splice_points(harness, area);
+    let splices = splice_points(harness, area, moved_item);
     let plugs: BTreeMap<Uuid, &Plug> = harness.plugs.iter().map(|plug| (plug.id, plug)).collect();
     let signals = signals(harness);
     let end_point = |end: &End| -> Option<(Pos2, Vec2)> {
@@ -664,9 +697,8 @@ pub(super) fn show(
             [&wire.from, &wire.to].into_iter().any(|end| matches!(end, End::Cavity { plug: p, cavity: c } if p == plug && c == cavity))
         });
         let color = if moved == Some(false) { wire_color(&wire.color).gamma_multiply(super::layout::DIM) } else { wire_color(&wire.color) };
-        // Not yet routed on a layout that has segments: dashed until it is.
-        let unrouted = view.dash && wire.path.is_empty() && !harness.segments.is_empty();
-        if wire.spare || unrouted {
+        // Dashes mean a spare wire, and nothing else.
+        if wire.spare {
             painter.extend(egui::Shape::dashed_line(&line, Stroke::new(width, color), 8.0, 5.0));
         } else {
             painter.add(egui::Shape::line(line.clone(), Stroke::new(width + 2.0, if selected { t.accent } else { t.text_dim })));
@@ -775,11 +807,18 @@ pub(super) fn show(
                     painter.add(egui::Shape::line(wave, Stroke::new(2.0, t.accent)));
                 }
             }
-            GroupKind::Shield { .. } => {
+            GroupKind::Shield { ref termination, .. } => {
                 for edge in [&upper, &lower] {
                     painter.extend(egui::Shape::dashed_line(edge, Stroke::new(1.5, t.accent), 4.0, 3.0));
                 }
                 painter.extend(egui::Shape::dashed_line(&[upper[0], lower[0]], Stroke::new(1.5, t.accent), 4.0, 3.0));
+                // The drain lead: from the end of the band nearest to the cavity or splice the shield ends on.
+                if let Some((to, _)) = end_point(termination) {
+                    let ends = [lower[0], lower[lower.len() - 1]];
+                    let from = if ends[0].distance(to) <= ends[1].distance(to) { ends[0] } else { ends[1] };
+                    painter.line_segment([from, to], Stroke::new(1.5, t.accent));
+                    painter.circle_filled(to, 3.0, t.accent);
+                }
             }
         }
         // The name sits above a cable or a pair and below a shield, so a shield over them keeps its own spot.
@@ -864,6 +903,18 @@ pub(super) fn show(
         if view.warnings && overlay.warned.contains(&wire.id) {
             painter.circle_filled(label.right_top() + vec2(2.0, 0.0), 4.0, WARNING);
         }
+        // Not yet routed on a layout that has segments: a hollow diamond after the name. The
+        // wire itself stays solid; dashes mean spare.
+        if view.dash && wire.path.is_empty() && !wire.spare && !harness.segments.is_empty() {
+            let at = label.right_center() + vec2(9.0, 0.0);
+            let mark = Rect::from_center_size(at, Vec2::splat(12.0));
+            let corners = vec![at - vec2(0.0, 5.0), at + vec2(5.0, 0.0), at + vec2(0.0, 5.0), at - vec2(5.0, 0.0)];
+            painter.add(egui::Shape::convex_polygon(corners, t.canvas, Stroke::new(1.5, WARNING)));
+            taken.push(mark);
+            let marker = ui.interact(mark, ui.scope_id().with(("harness_unrouted", wire.id)), Sense::hover());
+            pcbcraft_chrome::automation::publish(ui, &marker, format!("harness.canvas.unrouted.{}", wire.designator));
+            marker.on_hover_text(format!("{} is not routed on the layout yet. Right-click it and pick Reroute.", wire.designator));
+        }
         let handle = ui.interact(label, ui.scope_id().with(("harness_wire", wire.id)), Sense::click());
         pcbcraft_chrome::automation::publish(ui, &handle, format!("harness.canvas.wire.{}", wire.designator));
         if handle.clicked() {
@@ -882,11 +933,15 @@ pub(super) fn show(
         let dot = ui.interact(
             Rect::from_center_size(point, Vec2::splat(3.0 * SPLICE_DOT)),
             ui.scope_id().with(("harness_splice", splice.id)),
-            Sense::click(),
+            Sense::click_and_drag(),
         );
         pcbcraft_chrome::automation::publish(ui, &dot, format!("harness.canvas.splice.{}", splice.designator));
         if dot.clicked() {
             action = Some(Action::Select(Some(splice.id)));
+        }
+        // A drag moves the splice; the drop saves where it stands, as one undo step.
+        if drag_move(ui, &dot, move_key, splice.id) {
+            action = Some(Action::Moved(splice.id, to_um(area.min, point)));
         }
         if let Some(picked) = menus::on(&dot, overlay, "splice", &splice.designator, |ui| menus::splice(ui, harness, splice)) {
             action = Some(picked);
@@ -941,10 +996,14 @@ pub(super) fn show(
             painter.rect_stroke(rect, 3.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
             painter.galley(rect.min + vec2(4.0, 2.0), galley, t.accent);
         }
-        let title = ui.interact(header, ui.scope_id().with(("harness_plug", plug.id)), Sense::click());
+        let title = ui.interact(header, ui.scope_id().with(("harness_plug", plug.id)), Sense::click_and_drag());
         pcbcraft_chrome::automation::publish(ui, &title, format!("harness.canvas.card.{}", plug.designator));
         if title.clicked() {
             action = Some(Action::Select(Some(plug.id)));
+        }
+        // A drag by the title moves the card; the drop saves where it stands, as one undo step.
+        if drag_move(ui, &title, move_key, plug.id) {
+            action = Some(Action::Moved(plug.id, to_um(area.min, plug_box.min)));
         }
         if let Some(picked) = menus::on(&title, overlay, "plug", &plug.designator, |ui| menus::plug(ui, plug, BOX_WIDTH as u32)) {
             action = Some(picked);

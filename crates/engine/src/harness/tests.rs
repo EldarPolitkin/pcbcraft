@@ -7,6 +7,7 @@ mod drawing;
 mod dress;
 mod groups;
 mod import;
+mod moves;
 mod outputs;
 mod release;
 mod section;

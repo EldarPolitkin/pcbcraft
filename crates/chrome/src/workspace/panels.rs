@@ -337,7 +337,8 @@ impl Panel {
         let room = (canvas.size() - vec2(2.0 * gap, 2.0 * gap)).max(vec2(1.0, 1.0));
         let width = if slot && floating { requested[0].clamp(240.0_f32.min(room.x), room.x) } else { requested[0].min(room.x) };
         let height = if slot && floating {
-            requested[1].clamp(180.0_f32.min(room.y), room.y)
+            // A caller may ask for a card lower than a resize allows, such as a table of one row.
+            requested[1].clamp(96.0_f32.min(room.y), room.y)
         } else if floating {
             requested[1].min(room.y)
         } else {

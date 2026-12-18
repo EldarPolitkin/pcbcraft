@@ -20,8 +20,10 @@ use serde_json::json;
 
 /// The gauges, colour codes and harness-basics wire types the Edit spec rows offer.
 const GAUGES: [u8; 7] = [14, 16, 18, 20, 22, 24, 26];
-const COLORS: [&str; 12] = ["BK", "BN", "RD", "OG", "YE", "GN", "BU", "VT", "GY", "WH", "PK", "TQ"];
-const WIRE_TYPES: [(&str, &str); 3] = [("GXL 18 AWG", "wire-gxl-18"), ("TXL 20 AWG", "wire-txl-20"), ("TXL 22 AWG", "wire-txl-22")];
+/// The same gauges as the Properties dropdown lists them, and the metric cross-sections beside them.
+pub(super) const GAUGE_KEYS: [&str; 7] = ["14", "16", "18", "20", "22", "24", "26"];
+pub(super) const AREA_KEYS: [&str; 7] = ["0.22 mm2", "0.35 mm2", "0.5 mm2", "0.75 mm2", "1 mm2", "1.5 mm2", "2.5 mm2"];
+pub(super) const WIRE_TYPES: [(&str, &str); 3] = [("GXL 18 AWG", "wire-gxl-18"), ("TXL 20 AWG", "wire-txl-20"), ("TXL 22 AWG", "wire-txl-22")];
 
 /// Open the menu of one item on a right click on `response`. `kind` and `item` name it in the
 /// row handles, such as `wire` and `W1`.
@@ -88,7 +90,7 @@ pub(super) fn wire(ui: &mut Ui, harness: &Harness, wire: &Wire) -> Option<Action
     let mut action = None;
     let set = |fields: serde_json::Value| Some(Action::Command(SET_ITEM, json!({"item":wire.id,"fields":fields})));
     let member_of = |wanted: fn(&GroupKind) -> bool| harness.groups.iter().any(|group| wanted(&group.kind) && group.members.contains(&wire.id));
-    let (paired, shielded) = (member_of(|kind| matches!(kind, GroupKind::Pair { .. })), member_of(|kind| matches!(kind, GroupKind::Shield { .. })));
+    let paired = member_of(|kind| matches!(kind, GroupKind::Pair { .. }));
     if row(ui, "Properties", ToolIcon::Settings, true) {
         action = Some(Action::Edit(wire.id, ""));
     }
@@ -101,8 +103,8 @@ pub(super) fn wire(ui: &mut Ui, harness: &Harness, wire: &Wire) -> Option<Action
             }
         });
         MenuItem::new("Color").submenu(ui, |ui| {
-            for code in COLORS {
-                if MenuItem::new(code).choice(wire.color.eq_ignore_ascii_case(code)).show(ui) {
+            for (code, name) in super::colors::WIRE_COLORS {
+                if MenuItem::new(&format!("{name} ({code})")).choice(wire.color.eq_ignore_ascii_case(code)).show(ui) {
                     action = set(json!({"color":code}));
                 }
             }
@@ -148,8 +150,19 @@ pub(super) fn wire(ui: &mut Ui, harness: &Harness, wire: &Wire) -> Option<Action
             }
         }
     });
-    if row(ui, "Add shield", ToolIcon::Harness("shield"), !shielded) {
-        action = Some(Action::Command(GROUP, json!({"kind":"shield","members":[wire.id]})));
+    // A shielded wire offers to take its shield off; the wires under it stay.
+    let shield = harness.groups.iter().find(|group| matches!(group.kind, GroupKind::Shield { .. }) && group.members.contains(&wire.id));
+    match shield {
+        Some(shield) => {
+            if row(ui, "Remove shield", ToolIcon::Harness("shield"), true) {
+                action = Some(Action::Command(DELETE_ITEMS, json!({"items":[shield.id]})));
+            }
+        }
+        None => {
+            if row(ui, "Add shield", ToolIcon::Harness("shield"), true) {
+                action = Some(Action::Command(GROUP, json!({"kind":"shield","members":[wire.id]})));
+            }
+        }
     }
     if row(ui, "Split with splice", ToolIcon::Harness("splice"), true) {
         action = Some(Action::Command(SPLIT_WIRE, json!({"wire":wire.id})));
@@ -209,6 +222,10 @@ pub(super) fn plug(ui: &mut Ui, plug: &Plug, default_width: u32) -> Option<Actio
             action = Some(Action::PlugFields(plug.id, json!({"config": if on { None } else { Some(name) }})));
         }
     }
+    // A card dragged by hand goes back to its place in the column.
+    if row(ui, "Auto place", ToolIcon::Harness("tidy"), plug.position.is_some()) {
+        action = Some(Action::PlugFields(plug.id, json!({"position": null})));
+    }
     menu::separator(ui);
     delete(ui, "Delete", json!(plug.id)).or(action)
 }
@@ -262,7 +279,8 @@ pub(super) fn group(ui: &mut Ui, group: &Group) -> Option<Action> {
     }
     menu::separator(ui);
     // The wires stay; only the cable, pair or shield goes.
-    if MenuItem::new("Ungroup").tool_icon(ToolIcon::Break).danger().show(ui) {
+    let remove = if matches!(group.kind, GroupKind::Shield { .. }) { "Remove shield" } else { "Ungroup" };
+    if MenuItem::new(remove).tool_icon(ToolIcon::Break).danger().show(ui) {
         action = Some(Action::Command(DELETE_ITEMS, json!({"items":[group.id]})));
     }
     action
@@ -325,8 +343,11 @@ pub(super) fn segment(ui: &mut Ui, harness: &Harness, segment: &Segment, at: &On
 /// The rows of a clip's menu.
 pub(super) fn clip(ui: &mut Ui, clip: &Clip) -> Option<Action> {
     let mut action = None;
-    if row(ui, "Select", ToolIcon::Select, true) {
-        action = Some(Action::Select(Some(clip.id)));
+    if row(ui, "Properties", ToolIcon::Settings, true) {
+        action = Some(Action::Edit(clip.id, ""));
+    }
+    if row(ui, "Rename", ToolIcon::Text, true) {
+        action = Some(Action::Edit(clip.id, "designator"));
     }
     menu::separator(ui);
     delete(ui, "Delete", json!(clip.id)).or(action)

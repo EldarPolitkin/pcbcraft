@@ -307,6 +307,8 @@ fn set_plug(harness: &Harness, mut plug: Plug, fields: &Map<String, Value>) -> R
                     plug.cavities.retain(|cavity| cavity.name != SHELL);
                 }
             }
+            "position" if value.is_null() => plug.position = None,
+            "position" => plug.position = Some(point(value)?),
             "config" if value.is_null() => plug.item.config.clear(),
             "config" => plug.item.config = field_text(name, value)?,
             other => return Err(refuse("harness.unknown_field", format!("A plug has no field {other}."))),
@@ -601,14 +603,68 @@ fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Ha
                 }
             }
         }
+        // A shield also takes its drain wire and where it terminates.
+        if let GroupKind::Shield { drain, termination } = &mut group.kind {
+            if let Some(value) = fields.remove("drain") {
+                *drain = match value.as_str() {
+                    Some(wire) => {
+                        Some(harness.wire(wire).ok_or_else(|| refuse("harness.unknown_item", format!("No drain wire {wire} in this harness.")))?.id)
+                    }
+                    None if value.is_null() => None,
+                    None => return Err(CommandError::InvalidParams("Field drain must be a wire or null.".into())),
+                };
+            }
+            if let Some(value) = fields.remove("termination") {
+                *termination = match value.as_str() {
+                    Some(text) => endpoint(harness, text)?,
+                    None if value.is_null() => End::Open,
+                    None => return Err(CommandError::InvalidParams("Field termination must be a cavity, a splice, open or null.".into())),
+                };
+            }
+        }
         set_part_item(harness, group.id, &mut group.designator, &mut group.item, &fields)?;
     } else if let Some(index) =
         harness.splices.iter().position(|splice| splice.designator.eq_ignore_ascii_case(reference) || splice.id.to_string() == reference)
     {
+        let mut fields = fields.clone();
         let splice = &mut next.splices[index];
-        set_part_item(harness, splice.id, &mut splice.designator, &mut splice.item, fields)?;
+        if let Some(value) = fields.remove("position") {
+            splice.position = if value.is_null() { None } else { Some(point(&value)?) };
+        }
+        set_part_item(harness, splice.id, &mut splice.designator, &mut splice.item, &fields)?;
+    } else if let Some(index) =
+        harness.clips.iter().position(|clip| clip.designator.eq_ignore_ascii_case(reference) || clip.id.to_string() == reference)
+    {
+        let mut fields = fields.clone();
+        let clip = &mut next.clips[index];
+        if let Some(value) = fields.remove("at_um") {
+            let segment = harness.segments.iter().find(|segment| segment.id == clip.segment);
+            let at_um = um("at_um", &value)?;
+            clip.at_um = segment.map_or(Ok(at_um), |segment| on_segment(segment, "at_um", at_um))?;
+        }
+        set_part_item(harness, clip.id, &mut clip.designator, &mut clip.item, &fields)?;
+    } else if let Some(index) =
+        harness.labels.iter().position(|label| label.designator.eq_ignore_ascii_case(reference) || label.id.to_string() == reference)
+    {
+        let mut fields = fields.clone();
+        let label = &mut next.labels[index];
+        if let Some(value) = fields.remove("text") {
+            label.text = field_text("text", &value)?;
+        }
+        if let Some(value) = fields.remove("at_um") {
+            let LabelOn::Segment(on, _) = label.on else {
+                return Err(refuse("harness.unknown_field", format!("{} is on a wire or a plug, not at a point of a segment.", label.designator)));
+            };
+            let at_um = um("at_um", &value)?;
+            let at_um = harness.segments.iter().find(|segment| segment.id == on).map_or(Ok(at_um), |segment| on_segment(segment, "at_um", at_um))?;
+            label.on = LabelOn::Segment(on, at_um);
+        }
+        set_part_item(harness, label.id, &mut label.designator, &mut label.item, &fields)?;
     } else {
-        return Err(refuse("harness.unknown_item", format!("No plug, wire, cable, splice, segment, node or note {reference} in this harness.")));
+        return Err(refuse(
+            "harness.unknown_item",
+            format!("No plug, wire, cable, splice, clip, label, segment, node or note {reference} in this harness."),
+        ));
     }
     Ok(next)
 }
@@ -626,7 +682,7 @@ fn set_part_item(harness: &Harness, id: Uuid, designator: &mut String, item: &mu
             "description" => item.description = field_text(name, value)?,
             "manufacturer" => item.manufacturer = field_text(name, value)?,
             "mpn" => item.mpn = field_text(name, value)?,
-            _ => return Err(refuse("harness.unknown_field", format!("Field {name} cannot be set on a cable or a splice."))),
+            _ => return Err(refuse("harness.unknown_field", format!("Field {name} cannot be set on this item."))),
         }
     }
     Ok(())
@@ -999,7 +1055,7 @@ fn add_splice(harness: &Harness, params: &Value) -> Result<Harness, CommandError
             wire.to = End::Splice { splice };
         }
     }
-    next.splices.push(super::model::Splice { id: splice, designator, item: item_part(params)?, node: None });
+    next.splices.push(super::model::Splice { id: splice, designator, item: item_part(params)?, node: None, position: None });
     Ok(next)
 }
 
@@ -1019,6 +1075,7 @@ fn split_wire(harness: &Harness, params: &Value) -> Result<Harness, CommandError
         designator: next_designator("S", harness.designators().chain([designator.as_str()])),
         item: ItemPart::default(),
         node: None,
+        position: None,
     };
     let half = |length: Length, second: bool| {
         let part = |um: Um| if second { um - um / 2 } else { um / 2 };
