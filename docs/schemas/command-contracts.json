@@ -1066,6 +1066,27 @@
         "type": "object"
       }
     },
+    "harness.auto_layout": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
     "harness.bom": {
       "params": {
         "additionalProperties": false,
@@ -2388,6 +2409,37 @@
           "harness",
           "segment",
           "at_um"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.split_wire": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "designator": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "wire": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "wire"
         ],
         "type": "object"
       }

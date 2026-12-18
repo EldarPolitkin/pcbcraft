@@ -7,6 +7,25 @@ use egui::{RichText, Ui};
 use pcbcraft_engine::harness::Harness;
 use uuid::Uuid;
 
+/// The height of the strip folded to its title row, in points.
+pub(super) const TITLE_ROW: f32 = 36.0;
+
+/// Paint the strip's title row: the fold button, then what the table lists. True when the button
+/// was clicked. The button publishes `harness.table.collapse`.
+pub(super) fn title(ui: &mut Ui, title: &str, collapsed: bool) -> bool {
+    ui.horizontal(|ui| {
+        let button = pcbcraft_chrome::controls::small_button(ui, if collapsed { "Show table" } else { "Hide table" }).on_hover_text(if collapsed {
+            "Show the table under the canvas"
+        } else {
+            "Fold the table away to give the canvas its room"
+        });
+        pcbcraft_chrome::automation::publish(ui, &button, "harness.table.collapse");
+        ui.label(pcbcraft_chrome::shell::dim(title));
+        button.clicked()
+    })
+    .inner
+}
+
 /// The colour cell being typed: the wire and its draft text.
 pub(super) type Draft = Option<(Uuid, String)>;
 
@@ -15,7 +34,6 @@ pub(super) type Draft = Option<(Uuid, String)>;
 pub(super) fn show(ui: &mut Ui, harness: &Harness, chosen: &[Uuid], draft: &mut Draft) -> Option<Action> {
     let t = pcbcraft_chrome::Tokens::get();
     let mut action = None;
-    ui.label(pcbcraft_chrome::shell::dim(format!("Wires ({})", harness.wires.len())));
     egui::ScrollArea::vertical().id_salt("harness_from_to").show(ui, |ui| {
         egui::Grid::new("harness_from_to_grid").striped(true).num_columns(8).spacing([12.0, 4.0]).show(ui, |ui| {
             for heading in ["Wire", "From", "To", "Gauge", "Color", "Length", "Net", "Group"] {
@@ -42,6 +60,11 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, chosen: &[Uuid], draft: &mut 
                     let mut text = if editing { draft.as_ref().map(|(_, text)| text.clone()).unwrap_or_default() } else { wire.color.clone() };
                     let response = ui.add_sized([48.0, 18.0], egui::TextEdit::singleline(&mut text)).labelled_by(row.id);
                     pcbcraft_chrome::automation::publish(ui, &response, format!("harness.table.color.{}", wire.designator));
+                    // A code that is no colour (such as BLE) gets the error outline; the check lists it too.
+                    if let Some(part) = pcbcraft_engine::harness::wiring::unknown_color(&text) {
+                        ui.painter().rect_stroke(response.rect, 2.0, egui::Stroke::new(1.5, t.error), egui::StrokeKind::Outside);
+                        response.clone().on_hover_text(format!("{part} is not a colour code (BK, RD, GN/YE) or a colour name."));
+                    }
                     if response.has_focus() || response.changed() {
                         *draft = Some((wire.id, text.clone()));
                     }
@@ -70,7 +93,6 @@ pub(super) fn fit(ui: &mut Ui, harness: &Harness) {
     let rows = pcbcraft_engine::harness::geometry::fit(harness);
     let rows = rows.as_array().map(Vec::as_slice).unwrap_or_default();
     let mm = |um: &serde_json::Value| format!("{:.2} mm", um.as_i64().unwrap_or(0) as f64 / 1000.0);
-    ui.label(pcbcraft_chrome::shell::dim(format!("Fit ({} segments)", rows.len())));
     egui::ScrollArea::vertical().id_salt("harness_fit").show(ui, |ui| {
         egui::Grid::new("harness_fit_grid").striped(true).num_columns(5).spacing([12.0, 4.0]).show(ui, |ui| {
             for heading in ["Segment", "Wires", "Bundle", "Dressed", "Covering fill"] {

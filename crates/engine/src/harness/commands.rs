@@ -78,6 +78,10 @@ pub const MOVE_CONNECTIONS: &str = "harness.move_connections";
 pub const SET_WAYPOINTS: &str = "harness.set_waypoints";
 /// Move the far side of an off-scale segment so it is drawn at its set length.
 pub const FIT_SEGMENT: &str = "harness.fit_segment";
+/// Lay out every plug and splice that has no node, join each wired pair and route the wires, Batch 23.
+pub const AUTO_LAYOUT: &str = "harness.auto_layout";
+/// Split one wire in two with a new splice, Batch 23.
+pub const SPLIT_WIRE: &str = "harness.split_wire";
 /// Read the cross section of one segment: its wires packed as circles, Batch 17.
 pub const CROSS_SECTION: &str = "harness.cross_section";
 /// Fill cavity signal names from a pasted column, in one undo step, Batch 18.
@@ -459,7 +463,7 @@ const REPLACE: Param =
     param("replace", false, "Parts the variant swaps: item UUID or designator to {part?, description?, manufacturer?, mpn?}", Parameter::Replace);
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 40] = [
+pub(crate) const COMMANDS: [Command; 42] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -532,7 +536,7 @@ pub(crate) const COMMANDS: [Command; 40] = [
     Command {
         id: SET_ITEM,
         title: "Set Harness Item",
-        summary: "Change fields of one plug, wire, cable (or pair or shield), splice, segment or node in one undo step. Cable and splice fields: designator, description, manufacturer, mpn. Plug fields: designator, description, manufacturer, mpn, part, labels, terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind), config (a configuration of the plug's housing part, null clears; one the part does not offer is refused with harness.unknown_config). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
+        summary: "Change fields of one plug, wire, cable (or pair or shield), splice, segment or node in one undo step. Cable and splice fields: designator, description, manufacturer, mpn. A cable, pair or shield also takes members (the full list of its wires, and for a shield its groups too, with the rules of harness.group: harness.unknown_item, harness.pair_needs_two, harness.already_grouped). Plug fields: designator, description, manufacturer, mpn, part, labels, terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind), config (a configuration of the plug's housing part, null clears; one the part does not offer is refused with harness.unknown_config). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -872,6 +876,23 @@ pub(crate) const COMMANDS: [Command; 40] = [
         title: "Fit Harness Segment",
         summary: "Make one segment drawn at its set length on the layout, in one undo step: the nodes on its far (to) side move along its last drawn piece, with the bend points of the segments among them, so the drawn length equals the nominal length. Bend points of the segment that leave no room are dropped. A segment already at its length changes nothing. An unknown segment is refused with harness.unknown_item.",
         params: &[EXPECTED_REVISION, HARNESS, param("segment", true, "Segment as N1-N2 or its UUID", Parameter::Item)],
+    },
+    Command {
+        id: AUTO_LAYOUT,
+        title: "Auto Layout Harness",
+        summary: "Build the layout from the wiring in one undo step: a node for every plug and splice that has none, a segment for every pair of them that a wire joins, and every unrouted wire routed on its tree path. New nodes stand in three columns below the nodes already there: left connectors, splices, then terminals and right connectors. A segment is as long as the longest wire of its pair, with that wire's tolerance, or 300 mm when none has a length; a routed wire then takes its length from the path. Pairs with the most wires are joined first, and a pair that would close a loop gets no segment: its wires take the tree path. Nodes, segments and routes already there stay. A layout that lacks nothing changes nothing.",
+        params: &[EXPECTED_REVISION, HARNESS],
+    },
+    Command {
+        id: SPLIT_WIRE,
+        title: "Split Harness Wire",
+        summary: "Put a new splice on one wire in one undo step. The wire keeps its from end and now ends at the splice; a new wire of the same gauge, colour, spec and net runs from the splice to the old to end and is in no cable, pair or shield. Each half takes half the length and tolerance as a typed length, and both are unrouted. Deleting the splice joins the halves again. An unknown wire is refused with harness.unknown_item. Returns the new wire's `id` and `designator` in `wire`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("wire", true, "Wire UUID or designator", Parameter::Item),
+            param("designator", false, "Designator of the new wire; default the next free W<number>", Parameter::Text),
+        ],
     },
     Command {
         id: CROSS_SECTION,

@@ -1070,6 +1070,9 @@ fn right_click_splits_a_segment_and_delete_merges_it_back() {
     let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
     command(&mut h, "ui.click", json!({"window":0,"button":"right","target":{"x":x1 + (x2 - x1) * 0.4,"y":y1 + (y2 - y1) * 0.4}})).unwrap();
     pump(&mut h);
+    // The right click opens the segment's menu; Split here puts the branch point under the pointer.
+    let view = h.state().views.active.id().0;
+    live_click(&mut h, &format!("canvas_menu:{view}:harness:segment:N1-N2:Split here"));
     let shown = inspected(&mut h);
     let lengths: Vec<_> = shown["segments"].as_array().unwrap().iter().map(|segment| segment["length"]["nominal_um"].as_i64().unwrap()).collect();
     assert_eq!(lengths.iter().sum::<i64>(), 1_000_000, "{shown}");
@@ -1262,11 +1265,12 @@ fn view_toggles_run_from_their_buttons_and_keys() {
             "harness.view.ids",
             "harness.view.warnings",
             "harness.view.inline",
-            "harness.view.scale"
+            "harness.view.scale",
+            "harness.view.cables"
         ]
     );
     let view = |h: &mut Harness<'_, PcbApp>| pane_state(&crate::window_commands::inspect_editor(h.state()))["view"].clone();
-    assert_eq!(view(&mut h), json!({"net":false,"dash":true,"parts":true,"ids":true,"warnings":true,"inline":true,"scale":false}));
+    assert_eq!(view(&mut h), json!({"net":false,"dash":true,"parts":true,"ids":true,"warnings":true,"inline":true,"scale":false,"cables":true}));
     live_click(&mut h, "harness.view.ids");
     assert_eq!(view(&mut h)["ids"], false);
     // The I key turns IDs back on; each toggle has its own key.
@@ -1378,6 +1382,9 @@ fn inline_tools_put_a_diode_on_a_wire_and_a_note_on_the_canvas() {
 
 /// Right-click `handle` and run frames until the context menu is open.
 fn open_menu(h: &mut Harness<'_, PcbApp>, handle: &str) {
+    // A click needs fresh geometry: an edit or an undo before it moved the handles.
+    h.run();
+    command(h, "ui.inspect", Value::Null).unwrap();
     command(h, "ui.click", json!({"window":0,"target":{"handle":handle},"button":"right"})).unwrap();
     let ctx = h.ctx.clone();
     for _ in 0..32 {
@@ -1780,4 +1787,432 @@ fn every_harness_ribbon_tool_paints_its_own_icon() {
         let own = textures.iter().any(|texture| tools.iter().filter(|(_, others)| others.contains(texture)).count() == 1);
         assert!(own, "{name} has no icon of its own: {textures:?}");
     }
+}
+
+/// The open paths painted with a stroke of `width` and `color`, as their points.
+fn open_paths(h: &Harness<'_, PcbApp>, width: f32, color: egui::Color32) -> Vec<Vec<egui::Pos2>> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Path(path)
+                if !path.closed
+                    && (path.stroke.width - width).abs() < 0.01
+                    && matches!(path.stroke.color, egui::epaint::ColorMode::Solid(solid) if solid == color) =>
+            {
+                Some(path.points.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The piece of `line` nearest to `point`: the distance to it and its unit direction.
+fn nearest_piece(line: &[egui::Pos2], point: egui::Pos2) -> (f32, egui::Vec2) {
+    line.windows(2)
+        .map(|pair| {
+            let step = pair[1] - pair[0];
+            let along = if step.length_sq() > 0.0 { ((point - pair[0]).dot(step) / step.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+            ((pair[0] + step * along).distance(point), step.normalized())
+        })
+        .fold((f32::INFINITY, egui::Vec2::ZERO), |best, next| if next.0 < best.0 { next } else { best })
+}
+
+/// `Cable A` on the Capture tab: X1 (8 cavities) on the left, X2 (16 cavities) on the right, W1
+/// X1:1-X2:15 red and W2 X1:2-X2:16 blue, so both wires run down at an angle between the cards.
+fn angled_wires() -> Harness<'static, PcbApp> {
+    let mut h = project();
+    h.set_size(egui::vec2(1400.0, 1000.0));
+    enter(&mut h);
+    let revision = h.state().session.revision();
+    command(&mut h, "harness.create", json!({"name":"Cable A","expected_revision":revision})).unwrap();
+    for cavities in [8, 16] {
+        harness_edit(&mut h, "harness.add_plug", json!({"kind":"connector","cavities":cavities}));
+    }
+    for (from, to, color) in [("X1:1", "X2:15", "RD"), ("X1:2", "X2:16", "BU")] {
+        harness_edit(&mut h, "harness.add_wire", json!({"from":from,"to":to,"gauge":20,"color":color}));
+    }
+    h.run();
+    h
+}
+
+/// The red and the blue wire of `angled_wires`, as painted.
+fn red_and_blue(h: &Harness<'_, PcbApp>) -> Vec<Vec<egui::Pos2>> {
+    let color = crate::harness_workspace::canvas::wire_color;
+    ["RD", "BU"].iter().map(|code| open_paths(h, 3.5, color(code)).into_iter().next().unwrap_or_else(|| panic!("no {code} wire"))).collect()
+}
+
+/// Check the twist glyph of the one pair: its two waves run along both wires where it sits and
+/// reach across to each. Returns the angle of the wires there, in degrees from the horizontal.
+#[track_caller]
+fn twist_angle(h: &Harness<'_, PcbApp>) -> f32 {
+    let accent = pcbcraft_chrome::Tokens::get().accent;
+    let waves: Vec<Vec<egui::Pos2>> = open_paths(h, 2.0, accent).into_iter().filter(|points| points.len() == 49).collect();
+    assert_eq!(waves.len(), 2, "the twist glyph is two crossing waves");
+    let (first, last) = (waves[0][0], waves[0][48]);
+    let (center, chord) = (first + (last - first) / 2.0, (last - first).normalized());
+    // How far the waves swing to each side of their own axis.
+    let reach = waves.iter().flatten().map(|point| ((*point - center).dot(chord.rot90())).abs()).fold(0.0, f32::max);
+    let wires = red_and_blue(h);
+    for wire in &wires {
+        let (away, along) = nearest_piece(wire, center);
+        let turned = (chord.x * along.y - chord.y * along.x).abs();
+        assert!(turned < 0.09, "the glyph runs along the wire: glyph {chord:?}, wire {along:?}");
+        assert!(reach + 1.0 >= away, "the glyph spans the wire: it swings {reach} and the wire is {away} away");
+    }
+    let along = nearest_piece(&wires[0], center).1;
+    along.y.abs().atan2(along.x.abs()).to_degrees()
+}
+
+#[test]
+fn twist_glyph_follows_the_pair_at_an_angle() {
+    let mut h = angled_wires();
+    harness_edit(&mut h, "harness.group", json!({"kind":"pair","members":["W1","W2"]}));
+    h.run();
+    let angle = twist_angle(&h);
+    assert!(angle > 20.0, "the curved wires run at an angle where the glyph sits: {angle}");
+    // Bend points put both wires on one straight run at 30 degrees, W2 14 points beside W1.
+    let (sin, cos) = 30f32.to_radians().sin_cos();
+    for (wire, beside) in [("W1", 0.0), ("W2", 14.0)] {
+        let start = egui::vec2(200.0 - sin * beside, 40.0 + cos * beside);
+        let points: Vec<[i64; 2]> =
+            [0.0, 700.0].iter().map(|along| [((start.x + cos * along) * 1000.0) as i64, ((start.y + sin * along) * 1000.0) as i64]).collect();
+        harness_edit(&mut h, "harness.set_waypoints", json!({"item":wire,"points":points}));
+    }
+    h.run();
+    let angle = twist_angle(&h);
+    assert!((angle - 30.0).abs() < 2.0, "two wires at 30 degrees: the glyph lies along them, at {angle}");
+}
+
+#[test]
+fn cable_and_shield_bands_run_along_their_wires() {
+    let mut h = angled_wires();
+    harness_edit(&mut h, "harness.group", json!({"kind":"cable","members":["W1","W2"]}));
+    harness_edit(&mut h, "harness.group", json!({"kind":"shield","members":["W1","W2"]}));
+    h.run();
+    // The band view of a cable: its cores stay on their own curves.
+    live_click(&mut h, "harness.view.cables");
+    let t = pcbcraft_chrome::Tokens::get();
+    let wires = red_and_blue(&h);
+    let clear = |point: egui::Pos2| wires.iter().map(|wire| nearest_piece(wire, point).0).fold(f32::INFINITY, f32::min);
+    // The jacket band: two edges of nine points, each 5 points clear of the wires, measured across them.
+    let edges: Vec<Vec<egui::Pos2>> = open_paths(&h, 1.5, t.text_dim).into_iter().filter(|points| points.len() == 9).collect();
+    assert_eq!(edges.len(), 2, "the cable band has two edges");
+    for point in edges.iter().flatten() {
+        assert!((4.5..=6.0).contains(&clear(*point)), "a jacket edge point is {} from the nearest wire, not 5", clear(*point));
+    }
+    // The shield band: dashes 9 points clear of the wires.
+    let dashes: Vec<egui::Pos2> =
+        layout_lines(&h).into_iter().filter(|(_, stroke)| stroke.color == t.accent && stroke.width == 1.5).flat_map(|(points, _)| points).collect();
+    assert!(dashes.len() >= 12, "the shield band is dashed: {} dash ends", dashes.len());
+    let off = dashes.iter().filter(|point| !(8.5..=24.0).contains(&clear(**point))).count();
+    assert!(off <= dashes.len() / 6, "the shield dashes run 9 points beside the wires: {off} of {} do not", dashes.len());
+}
+
+/// `Cable A` on the Capture tab as in the report: X1 (8 cavities), X2 (4 cavities) and four
+/// wires X1:5..8 to X2:1..4 in red, black, yellow and green.
+fn four_wires() -> Harness<'static, PcbApp> {
+    let mut h = project();
+    h.set_size(egui::vec2(1400.0, 1000.0));
+    enter(&mut h);
+    let revision = h.state().session.revision();
+    command(&mut h, "harness.create", json!({"name":"Cable A","expected_revision":revision})).unwrap();
+    for cavities in [8, 4] {
+        harness_edit(&mut h, "harness.add_plug", json!({"kind":"connector","cavities":cavities}));
+    }
+    for (index, color) in ["RD", "BK", "YE", "GN"].into_iter().enumerate() {
+        harness_edit(
+            &mut h,
+            "harness.add_wire",
+            json!({"from":format!("X1:{}", index + 5),"to":format!("X2:{}", index + 1),"gauge":20,"color":color}),
+        );
+    }
+    h.run();
+    h
+}
+
+#[test]
+fn cable_draws_as_one_jacket_with_cores_fanning_out_at_the_plugs() {
+    let mut h = four_wires();
+    harness_edit(&mut h, "harness.group", json!({"kind":"cable","members":["W1","W2","W3","W4"]}));
+    h.run();
+    let color = crate::harness_workspace::canvas::wire_color;
+    // The cores as drawn; a selected cable lights them, which draws them wider.
+    let cores = |h: &Harness<'_, PcbApp>, width: f32| -> Vec<Vec<egui::Pos2>> {
+        ["RD", "BK", "YE", "GN"]
+            .iter()
+            .map(|code| open_paths(h, width, color(code)).into_iter().next().unwrap_or_else(|| panic!("no {code} core")))
+            .collect()
+    };
+    // How far apart the cores are at `at` of the way along.
+    let spread = |cores: &[Vec<egui::Pos2>], at: f32| {
+        let points: Vec<egui::Pos2> = cores.iter().map(|core| core[((core.len() - 1) as f32 * at).round() as usize]).collect();
+        points.iter().flat_map(|a| points.iter().map(move |b| a.distance(*b))).fold(0.0, f32::max)
+    };
+    let jackets =
+        |h: &Harness<'_, PcbApp>| open_paths(h, pcbcraft_chrome::theme::harness::JACKET_WIDTH, pcbcraft_chrome::theme::harness::CABLE).len();
+    let drawn = cores(&h, 3.5);
+    assert!(spread(&drawn, 0.5) < 1.0, "the cores run as one line in the middle: {} apart", spread(&drawn, 0.5));
+    assert!(spread(&drawn, 0.0) > 40.0 && spread(&drawn, 1.0) > 40.0, "the cores fan out to their cavities at both plugs");
+    assert_eq!(jackets(&h), 1, "one jacket line over the cable");
+    // The jacket picks the cable.
+    live_click(&mut h, "harness.canvas.group.C1");
+    assert_eq!(pane(&h)["selection"], inspected(&mut h)["groups"][0]["id"]);
+    // View > Cables off: every core on its own curve, under the band.
+    assert_eq!(pane(&h)["view"]["cables"], true);
+    live_click(&mut h, "harness.view.cables");
+    assert_eq!(pane(&h)["view"]["cables"], false);
+    assert!(spread(&cores(&h, 6.0), 0.5) > 40.0, "with Cables off the cores stay apart");
+    assert_eq!(jackets(&h), 0);
+}
+
+/// A pair inside a cable: the cable's name, the pair's name and the twist mark keep clear of
+/// each other, and a core's label stays off the jacket, drawn as one jacket and as a band.
+#[test]
+fn cable_and_pair_marks_keep_clear_of_each_other() {
+    let mut h = four_wires();
+    harness_edit(&mut h, "harness.group", json!({"kind":"cable","members":["W1","W2","W3","W4"]}));
+    harness_edit(&mut h, "harness.group", json!({"kind":"pair","members":["W1","W2"]}));
+    h.run();
+    let jacket = open_paths(&h, pcbcraft_chrome::theme::harness::JACKET_WIDTH, pcbcraft_chrome::theme::harness::CABLE).remove(0);
+    for wire in ["W1", "W2", "W3", "W4"] {
+        let label = rect_of(&mut h, &format!("harness.canvas.wire.{wire}"));
+        let (gap, _) = nearest_piece(&jacket, label.center());
+        assert!(gap > label.height(), "{wire}'s label sits on the jacket ({gap} px from its middle)");
+    }
+    for cables in [true, false] {
+        assert_eq!(pane(&h)["view"]["cables"], cables);
+        let (cable, pair) = (rect_of(&mut h, "harness.canvas.group.C1"), rect_of(&mut h, "harness.canvas.group.P1"));
+        assert!(!cable.intersects(pair), "C1 {cable:?} overlaps P1 {pair:?} (cables {cables})");
+        live_click(&mut h, "harness.view.cables");
+    }
+}
+
+/// How many nodes and segments `Cable A` has, and whether every wire is routed.
+fn laid_out(h: &mut Harness<'_, PcbApp>) -> (usize, usize, bool) {
+    let shown = inspected(h);
+    let count = |name: &str| shown[name].as_array().map_or(0, Vec::len);
+    let routed = shown["wires"].as_array().unwrap().iter().all(|wire| wire["path"].as_array().is_some_and(|path| !path.is_empty()));
+    (count("nodes"), count("segments"), routed)
+}
+
+#[test]
+fn layout_opens_laid_out_from_the_wiring_and_auto_layout_is_one_undo_step() {
+    let mut h = four_wires();
+    assert_eq!(laid_out(&mut h), (0, 0, false));
+    // The first time the Layout view opens on an empty layout it is built from the wiring.
+    live_click(&mut h, "tab:Layout");
+    h.run();
+    assert_eq!(laid_out(&mut h), (2, 1, true), "a node per plug, a segment per connected pair, the wires routed");
+    assert_eq!(handles(&mut h, "harness.layout.node.").len(), 2);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    h.run();
+    h.run();
+    assert_eq!(laid_out(&mut h), (0, 0, false), "one undo step, and the view does not build it again");
+    // The plugs with no node show as chips, so the layout can be built by hand too.
+    assert_eq!(handles(&mut h, "harness.layout.unplaced."), ["harness.layout.unplaced.X1", "harness.layout.unplaced.X2"]);
+    live_click(&mut h, "toolbar:Topology:Auto layout");
+    assert_eq!(laid_out(&mut h), (2, 1, true));
+    assert!(handles(&mut h, "harness.layout.unplaced.").is_empty());
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(laid_out(&mut h), (0, 0, false), "the button is one undo step");
+}
+
+#[test]
+fn node_tool_drops_a_node_on_an_unplaced_plug() {
+    let mut h = four_wires();
+    live_click(&mut h, "tab:Layout");
+    h.run();
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    h.run();
+    live_click(&mut h, "toolbar:Topology:Node");
+    live_click(&mut h, "harness.layout.unplaced.X2");
+    let shown = inspected(&mut h);
+    let x2 = shown["plugs"].as_array().unwrap().iter().find(|plug| plug["designator"] == "X2").unwrap()["id"].clone();
+    assert_eq!(shown["nodes"].as_array().map(Vec::len), Some(1), "{shown}");
+    assert_eq!(shown["nodes"][0]["at"], json!({"plug": x2}), "the node sits at the plug");
+    assert_eq!(handles(&mut h, "harness.layout.unplaced."), ["harness.layout.unplaced.X1"]);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(laid_out(&mut h).0, 0, "one node is one undo step");
+}
+
+#[test]
+fn color_cell_is_red_for_an_unknown_color_code() {
+    let mut h = one_wire();
+    let red = |h: &mut Harness<'_, PcbApp>| {
+        let (cell, error) = (rect_of(h, "harness.table.color.W1"), pcbcraft_chrome::Tokens::get().error);
+        h.output().shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke.color == error && cell.expand(4.0).contains_rect(rect.rect) && rect.rect.width() > cell.width() * 0.8)
+        })
+    };
+    assert!(!red(&mut h), "BK is a colour code");
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"color":"BLE"}}));
+    h.run();
+    assert!(red(&mut h), "BLE is no colour code: its cell is outlined in the error colour");
+}
+
+#[test]
+fn right_click_on_a_wire_opens_the_schematic_style_menu() {
+    let mut h = one_wire();
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:7","to":"open","gauge":20,"color":"RD"}));
+    h.run();
+    let view = h.state().views.active.id().0;
+    open_menu(&mut h, "harness.canvas.wire.W1");
+    let scope = format!("canvas_menu:{view}:harness:wire:W1:");
+    let rows: Vec<String> = handles(&mut h, &scope).iter().filter_map(|name| name.strip_prefix(&scope)).map(str::to_owned).collect();
+    assert_eq!(
+        rows,
+        [
+            "Properties",
+            "Edit spec",
+            "Rename",
+            "Set length/tolerance",
+            "Twist with...",
+            "Add to cable",
+            "Add shield",
+            "Split with splice",
+            "Reroute",
+            "Highlight net",
+            "Select connected",
+            "Copy",
+            "Delete"
+        ]
+    );
+    // Every row carries its icon, as the rows of the Schematic canvas menu do.
+    for (name, textures) in tool_textures(&mut h, &scope) {
+        assert!(!textures.is_empty(), "{name} has no icon");
+    }
+    // A row runs its harness command as one undo step.
+    live_click(&mut h, &format!("{scope}Split with splice"));
+    assert_eq!(inspected(&mut h)["splices"][0]["designator"], "S1");
+    assert_eq!(wires(&mut h).len(), 3);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(inspected(&mut h).get("splices").is_none(), "one split is one undo step");
+    // Rename opens the Properties card on the wire's designator.
+    open_menu(&mut h, "harness.canvas.wire.W1");
+    live_click(&mut h, &format!("{scope}Rename"));
+    h.run();
+    assert_eq!(pane(&h)["selection"], wires(&mut h)[0]["id"]);
+    assert!(handles(&mut h, "harness.properties.").contains(&"harness.properties.designator".to_owned()), "the Properties card is open");
+}
+
+#[test]
+fn plug_splice_cable_segment_node_and_clip_menus_use_the_shared_menu() {
+    let mut h = lookalike_layout();
+    let view = h.state().views.active.id().0;
+    let rows = |h: &mut Harness<'_, PcbApp>, item: &str| -> Vec<String> {
+        let scope = format!("canvas_menu:{view}:harness:{item}:");
+        handles(h, &scope).iter().filter_map(|name| name.strip_prefix(&scope)).map(str::to_owned).collect()
+    };
+    // Layout: a node, a segment and a clip.
+    harness_edit(
+        &mut h,
+        "harness.dress",
+        json!({"segment":"N2-N4","clip":{"part":{"library":"harness-basics","id":"clip-fir-tree-8-12","revision":1},"at_um":2_000_000}}),
+    );
+    h.run();
+    open_menu(&mut h, "harness.layout.node.N2");
+    assert_eq!(rows(&mut h, "node:N2"), ["Properties", "Rename", "Delete"]);
+    command(&mut h, "ui.key", json!({"window":0,"key":"Escape"})).unwrap();
+    pump(&mut h);
+    open_menu(&mut h, "harness.layout.clip.K1");
+    assert_eq!(rows(&mut h, "clip:K1"), ["Select", "Delete"]);
+    command(&mut h, "ui.key", json!({"window":0,"key":"Escape"})).unwrap();
+    pump(&mut h);
+    let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.layout.node.N2"), center(&mut h, "harness.layout.node.N4"));
+    command(&mut h, "ui.click", json!({"window":0,"button":"right","target":{"x":x1 + (x2 - x1) * 0.5,"y":y1 + (y2 - y1) * 0.5}})).unwrap();
+    pump(&mut h);
+    assert_eq!(
+        rows(&mut h, "segment:N2-N4"),
+        ["Properties", "Set length/tolerance", "Split here", "Add bend point", "Tidy", "Fit to length", "Delete"]
+    );
+    command(&mut h, "ui.key", json!({"window":0,"key":"Escape"})).unwrap();
+    pump(&mut h);
+    // Capture: a plug, a cavity, a splice and a cable.
+    live_click(&mut h, "tab:Capture");
+    harness_edit(&mut h, "harness.group", json!({"kind":"cable","members":["W1","W2"]}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:8","to":"open","gauge":20}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X2:8","to":"open","gauge":20}));
+    harness_edit(&mut h, "harness.add_splice", json!({"wires":["W8","W9"]}));
+    h.run();
+    open_menu(&mut h, "harness.canvas.card.X1");
+    let plug = rows(&mut h, "plug:X1");
+    assert_eq!(plug[..6], ["Properties", "Rename", "Rotate", "Wider", "Narrower", "Add shell"], "{plug:?}");
+    assert_eq!(plug.last().map(String::as_str), Some("Delete"));
+    command(&mut h, "ui.key", json!({"window":0,"key":"Escape"})).unwrap();
+    pump(&mut h);
+    open_menu(&mut h, "harness.canvas.cavity.X1.3");
+    assert_eq!(rows(&mut h, "cavity:X1.3"), ["Not connected", "Plug cavity"]);
+    command(&mut h, "ui.key", json!({"window":0,"key":"Escape"})).unwrap();
+    pump(&mut h);
+    open_menu(&mut h, "harness.canvas.splice.S1");
+    assert_eq!(rows(&mut h, "splice:S1"), ["Properties", "Rename", "Select connected", "Delete"]);
+    command(&mut h, "ui.key", json!({"window":0,"key":"Escape"})).unwrap();
+    pump(&mut h);
+    open_menu(&mut h, "harness.canvas.group.C1");
+    assert_eq!(rows(&mut h, "group:C1"), ["Properties", "Rename", "Select wires", "Ungroup"]);
+    live_click(&mut h, &format!("canvas_menu:{view}:harness:group:C1:Ungroup"));
+    assert!(inspected(&mut h).get("groups").is_none(), "Ungroup deletes the cable and keeps its wires");
+    assert_eq!(wires(&mut h).len(), 9);
+}
+
+#[test]
+fn table_strip_folds_to_give_the_canvas_room() {
+    let mut h = lookalike_layout();
+    h.set_size(egui::vec2(1280.0, 800.0));
+    h.run();
+    let open = rect_of(&mut h, "harness.canvas.view");
+    assert!(!handles(&mut h, "harness.table.row.").is_empty());
+    live_click(&mut h, "harness.table.collapse");
+    h.run();
+    let folded = rect_of(&mut h, "harness.canvas.view");
+    assert!(folded.height() > open.height() + 100.0, "the canvas takes the strip's room: {} then {}", open.height(), folded.height());
+    assert!(handles(&mut h, "harness.table.row.").is_empty(), "the rows are folded away");
+    assert_eq!(pane(&h)["table_collapsed"], true);
+    live_click(&mut h, "harness.table.collapse");
+    h.run();
+    assert!(!handles(&mut h, "harness.table.row.").is_empty());
+}
+
+/// A hard-coded font size or colour in `crates/app/src/harness_workspace`: the Harness workspace
+/// takes both from the shared theme (`pcbcraft_chrome::Tokens` and `pcbcraft_chrome::theme::harness`),
+/// as the Schematic does. A colour made from values (`Color32::from_rgb(r, g, b)`) is fine.
+#[test]
+fn harness_workspace_takes_fonts_and_colors_from_the_shared_theme() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/harness_workspace");
+    let digit_after = |line: &str, call: &str| {
+        line.match_indices(call).any(|(at, _)| line[at + call.len()..].trim_start().starts_with(|next: char| next.is_ascii_digit()))
+    };
+    let mut found = Vec::new();
+    let mut files = 0;
+    for entry in std::fs::read_dir(&folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+        files += 1;
+        for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+            let code = line.split("//").next().unwrap_or_default();
+            let font = ["FontId::proportional(", "FontId::monospace(", "FontId::new(", ".size("].iter().any(|call| digit_after(code, call));
+            let made = [
+                "Color32::from_rgb(",
+                "Color32::from_rgba_unmultiplied(",
+                "Color32::from_rgba_premultiplied(",
+                "Color32::from_gray(",
+                "Color32::from_black_alpha(",
+                "Color32::from_white_alpha(",
+            ]
+            .iter()
+            .any(|call| digit_after(code, call));
+            let named = code.match_indices("Color32::").any(|(at, _)| {
+                let name: String = code[at + 9..].chars().take_while(|next| next.is_ascii_uppercase() || *next == '_').collect();
+                name.len() > 1 && !["TRANSPARENT", "PLACEHOLDER"].contains(&name.as_str())
+            });
+            if font || made || named {
+                found.push(format!("{}:{}: {}", path.file_name().unwrap().to_string_lossy(), number + 1, line.trim()));
+            }
+        }
+    }
+    assert!(files >= 10, "read {files} files of {}", folder.display());
+    assert!(found.is_empty(), "hard-coded fonts or colours, use the shared theme:\n{}", found.join("\n"));
 }

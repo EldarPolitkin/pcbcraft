@@ -25,35 +25,20 @@ use pcbcraft_engine::harness::{
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// The dashes of a segment no wire runs through.
-pub(crate) const EMPTY: Color32 = Color32::from_rgb(128, 128, 128);
-/// The warning hatch of a segment drawn off its length, in the scale view.
-pub(crate) const OFF_SCALE: Color32 = Color32::from_rgb(232, 160, 32);
-/// How much an item outside the lit selection keeps of its colour.
-pub(crate) const DIM: f32 = 0.25;
-/// A branch point with no covering at it.
-const JUNCTION: Color32 = Color32::from_rgb(96, 97, 104);
-/// A connector housing or a terminal's insulated barrel.
-const PART: Color32 = Color32::from_rgb(78, 80, 88);
-/// Tinned metal of a terminal.
-const METAL: Color32 = Color32::from_rgb(176, 178, 186);
-/// Bare copper of a loose wire end.
-const COPPER: Color32 = Color32::from_rgb(196, 120, 60);
-/// The thin outline that keeps a black or white wire visible on both themes.
-const OUTLINE: Color32 = Color32::from_rgb(118, 118, 124);
-/// A multicore cable's jacket band.
-const JACKET: Color32 = Color32::from_rgb(58, 60, 66);
+use super::menus;
+use pcbcraft_chrome::theme::harness::{self as palette, COPPER, JACKET, JUNCTION, METAL, OUTLINE, PART};
+pub(crate) use pcbcraft_chrome::theme::harness::{DIM, EMPTY, OFF_SCALE};
 
 /// The base colour of a covering of `kind`: quiet greys, told apart by their texture.
 pub(crate) fn covering_color(kind: CoveringKind) -> Color32 {
     match kind {
-        CoveringKind::HeatShrink => Color32::from_rgb(52, 52, 58),
-        CoveringKind::Tape => Color32::from_rgb(66, 66, 72),
-        CoveringKind::Corrugated => Color32::from_rgb(62, 64, 70),
-        CoveringKind::Spiral => Color32::from_rgba_unmultiplied(120, 122, 130, 90),
-        CoveringKind::Tubing => Color32::from_rgb(104, 106, 114),
-        CoveringKind::Braid => Color32::from_rgb(74, 80, 94),
-        CoveringKind::Other => Color32::from_rgb(92, 92, 98),
+        CoveringKind::HeatShrink => palette::HEAT_SHRINK,
+        CoveringKind::Tape => palette::TAPE,
+        CoveringKind::Corrugated => palette::CORRUGATED,
+        CoveringKind::Spiral => palette::spiral(),
+        CoveringKind::Tubing => palette::TUBING,
+        CoveringKind::Braid => palette::BRAID,
+        CoveringKind::Other => palette::OTHER_COVERING,
     }
 }
 
@@ -360,7 +345,7 @@ fn paint_texture(painter: &egui::Painter, kind: CoveringKind, a: Pos2, b: Pos2, 
     let dir = (b - a) / span.max(f32::EPSILON);
     let across = dir.rot90() * (width / 2.0);
     let base = covering_color(kind);
-    let ink = dim(Color32::from_rgb(base.r().saturating_add(56), base.g().saturating_add(56), base.b().saturating_add(56)));
+    let ink = dim(palette::texture(base));
     let at = |along: f32| a + dir * along.clamp(0.0, span);
     // Lines across, each leaning `lean` points along the bundle from one edge to the other.
     let hatch = |step: f32, lean: f32, stroke: f32| {
@@ -394,7 +379,7 @@ fn along_text(painter: &egui::Painter, text: String, center: Pos2, dir: Vec2, co
     } else if angle <= -std::f32::consts::FRAC_PI_2 {
         angle += std::f32::consts::PI;
     }
-    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(10.5), color);
+    let galley = painter.layout_no_wrap(text, super::style::small(), color);
     let half = galley.size() / 2.0;
     let pos = center - egui::emath::Rot2::from_angle(angle) * half;
     painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
@@ -519,8 +504,8 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         painter.text(
             area.center() + vec2(0.0, 24.0),
             egui::Align2::CENTER_CENTER,
-            "Add nodes with Layout > Topology > Node, then drag from one node to another to join them",
-            egui::FontId::proportional(14.0),
+            "Layout > Topology > Auto layout places every plug; or pick Node and click a plug, then drag from one node to another",
+            super::style::heading(),
             t.text_dim,
         );
     }
@@ -577,6 +562,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     let mut labels: Vec<Rect> = Vec::new();
     // The length tag of each segment drawn off its length, where the scale view puts its Fit button.
     let mut off_scale: Vec<(&Segment, Rect)> = Vec::new();
+    let mut clips: Vec<(&pcbcraft_engine::harness::model::Clip, Rect)> = Vec::new();
     let mut avoid: Vec<Rect> =
         harness.nodes.iter().map(|node| Rect::from_center_size(view.screen(node.position), vec2(NODE * 4.0, NODE * 4.0))).collect();
     // The clip marks and their names, so no bundle name or length tag lands on them.
@@ -591,7 +577,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             let (at, dir) = point_on(line, (clip.at_um as f32 / segment.length.nominal_um.max(1) as f32).clamp(0.0, 1.0));
             let across = dir.rot90();
             let below = if across.y < 0.0 { -across } else { across };
-            let size = painter.layout_no_wrap(clip.designator.clone(), egui::FontId::proportional(11.0), t.text).size();
+            let size = painter.layout_no_wrap(clip.designator.clone(), super::style::small(), t.text).size();
             let name = Rect::from_center_size(at + below * (outer / 2.0 + 22.0), size + vec2(6.0, 2.0));
             Some(name.union(Rect::from_center_size(at, Vec2::splat(outer + 10.0))))
         })
@@ -602,7 +588,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         let pcbcraft_engine::harness::model::LabelOn::Segment(on, um) = label.on else { continue };
         let Some((segment, line)) = harness.segments.iter().find(|segment| segment.id == on).zip(lines.get(&on)) else { continue };
         let text = format!("{} {}", label.designator, label.text);
-        let size = painter.layout_no_wrap(text, egui::FontId::proportional(11.0), t.text).size();
+        let size = painter.layout_no_wrap(text, super::style::small(), t.text).size();
         avoid.push(label_flag(line, widths.get(&on).copied().unwrap_or(4.0), segment, um, size).1);
     }
     for segment in &harness.segments {
@@ -613,9 +599,9 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         let below = if across.y < 0.0 { -across } else { across };
         let outer = widths.get(&segment.id).copied().unwrap_or(4.0);
         let name = harness.segment_name(segment);
-        let name_size = painter.layout_no_wrap(name.clone(), egui::FontId::proportional(10.5), t.text_dim).size();
+        let name_size = painter.layout_no_wrap(name.clone(), super::style::small(), t.text_dim).size();
         // The length tag goes under the dress marks, so a clip or label at mid-segment stays readable.
-        let galley = painter.layout_no_wrap(with_tolerance(&segment.length), egui::FontId::proportional(11.0), t.text);
+        let galley = painter.layout_no_wrap(with_tolerance(&segment.length), super::style::small(), t.text);
         let shown_name = if overlay.view.ids { name_size } else { Vec2::ZERO };
         let (center, dir, name_box, rect) = label_spot(line, outer, shown_name, galley.size() + vec2(8.0, 4.0), &labels, &avoid);
         if overlay.view.ids {
@@ -648,19 +634,21 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         for clip in harness.clips.iter().filter(|clip| clip.segment == segment.id) {
             let (at, dir) = point_on(line, fraction(clip.at_um));
             let across = dir.rot90();
-            painter.line_segment([at - across * (outer / 2.0 + 5.0), at + across * (outer / 2.0 + 5.0)], Stroke::new(3.0, dim(t.text)));
+            let mark = if chosen.contains(&clip.id) { t.accent } else { dim(t.text) };
+            painter.line_segment([at - across * (outer / 2.0 + 5.0), at + across * (outer / 2.0 + 5.0)], Stroke::new(3.0, mark));
             // The length tag sits above the segment, so the clip name goes on the lower side.
-            let galley = painter.layout_no_wrap(clip.designator.clone(), egui::FontId::proportional(11.0), t.text);
+            let galley = painter.layout_no_wrap(clip.designator.clone(), super::style::small(), t.text);
             let name = Rect::from_center_size(at + below * (outer / 2.0 + 22.0), galley.size() + vec2(6.0, 2.0));
             painter.rect_filled(name, 2.0, t.panel);
             painter.galley(name.min + vec2(3.0, 1.0), galley, t.text);
+            clips.push((clip, name));
         }
         for label in &harness.labels {
             let pcbcraft_engine::harness::model::LabelOn::Segment(on, um) = label.on else { continue };
             if on != segment.id {
                 continue;
             }
-            let galley = painter.layout_no_wrap(format!("{} {}", label.designator, label.text), egui::FontId::proportional(11.0), t.text);
+            let galley = painter.layout_no_wrap(format!("{} {}", label.designator, label.text), super::style::small(), t.text);
             let ((at, tip), flag) = label_flag(line, outer, segment, um, galley.size());
             painter.line_segment([at, tip], Stroke::new(1.0, t.text));
             painter.rect_filled(flag, 2.0, t.accent_soft);
@@ -677,8 +665,20 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         }
     }
     let mut action = None;
+    // A clip's name picks it; a right click opens its menu.
+    for (clip, name) in clips {
+        let response = ui.interact(name, ui.scope_id().with(("harness_clip", clip.id)), Sense::click());
+        pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.clip.{}", clip.designator));
+        if response.clicked() {
+            action = Some(Action::Select(Some(clip.id)));
+        }
+        if let Some(picked) = menus::on(&response, overlay, "clip", &clip.designator, |ui| menus::clip(ui, clip)) {
+            action = Some(picked);
+        }
+    }
     for (segment, tag) in off_scale {
-        let fit = ui.put(Rect::from_min_size(tag.right_top() + vec2(4.0, 0.0), vec2(30.0, tag.height())), egui::Button::new("Fit").small());
+        let beside = Rect::from_min_size(tag.right_top() + vec2(4.0, 0.0), vec2(44.0, tag.height()));
+        let fit = ui.scope_builder(egui::UiBuilder::new().max_rect(beside), |ui| pcbcraft_chrome::controls::small_button(ui, "Fit")).inner;
         pcbcraft_chrome::automation::publish(ui, &fit, format!("harness.layout.fit.{}", harness.segment_name(segment)));
         if fit.on_hover_text("Move the far end so the drawn length matches the nominal length").clicked() {
             action = Some(Action::FitSegment(segment.id));
@@ -758,7 +758,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             (false, _, true) => egui::Align2::CENTER_BOTTOM,
             (false, _, false) => egui::Align2::CENTER_TOP,
         };
-        let caption = painter.text(point + away * reach, anchor, caption, egui::FontId::proportional(11.0), t.text);
+        let caption = painter.text(point + away * reach, anchor, caption, super::style::small(), t.text);
         // The item box: the node mark, the plug body out past it and the caption.
         let body = if plug.is_some() { Rect::from_center_size(point, vec2(64.0, 64.0)) } else { hit };
         let item = body.union(caption);
@@ -767,6 +767,9 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         pcbcraft_chrome::automation::publish(ui, &boxed, format!("harness.layout.item.{}", node.name));
         if response.clicked() {
             action = Some(Action::Node(node.name.clone()));
+        }
+        if let Some(picked) = menus::on(&response, overlay, "node", &node.name, |ui| menus::node(ui, node)) {
+            action = Some(picked);
         }
         // A drag from this node to another joins them with a segment.
         if response.drag_started() {
@@ -794,6 +797,36 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
                 action = Some(Action::Join(node.name.clone(), other.name.clone(), drawn));
             }
         }
+    }
+    // Plugs and splices with no node yet show as dashed chips in the columns of the wiring
+    // canvas, so a layout can be built by hand: the Node tool drops a node on the one clicked.
+    let right = pcbcraft_engine::harness::wiring::right_connectors(harness);
+    let plugs_here = harness.plugs.iter().map(|plug| {
+        let column = if plug.kind == PlugKind::Terminal || right.contains(&plug.id) { 2 } else { 0 };
+        (NodeAt::Plug(plug.id), plug.id, plug.designator.as_str(), column)
+    });
+    let splices_here = harness.splices.iter().map(|splice| (NodeAt::Splice(splice.id), splice.id, splice.designator.as_str(), 1));
+    let mut rows = [0.0_f32; 3];
+    for (at, id, designator, column) in plugs_here.chain(splices_here) {
+        if harness.nodes.iter().any(|node| node.at == Some(at)) {
+            continue;
+        }
+        let galley = painter.layout_no_wrap(designator.to_owned(), super::style::small(), t.text);
+        let size = galley.size() + vec2(14.0, 8.0);
+        let x = [area.left() + 10.0, area.center().x - size.x / 2.0, area.right() - 10.0 - size.x][column];
+        let chip = Rect::from_min_size(Pos2::new(x, area.top() + 10.0 + rows[column]), size);
+        rows[column] += size.y + 6.0;
+        let response = ui.interact(chip, ui.scope_id().with(("harness_unplaced", id)), Sense::click());
+        pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.unplaced.{designator}"));
+        painter.rect_filled(chip, 4.0, if response.hovered() { t.hover } else { t.panel });
+        let corners = [chip.left_top(), chip.right_top(), chip.right_bottom(), chip.left_bottom(), chip.left_top()];
+        painter.extend(Shape::dashed_line(&corners, Stroke::new(1.0, if chosen.contains(&id) { t.accent } else { t.text_dim }), 4.0, 3.0));
+        painter.galley(chip.min + vec2(7.0, 4.0), galley, t.text);
+        items.push(chip);
+        if response.clicked() {
+            action = Some(Action::Unplaced(designator.to_owned(), id, view.drawing(chip.center())));
+        }
+        response.on_hover_text(format!("{designator} has no node. Pick Layout > Topology > Node and click it, or use Auto layout."));
     }
     // The bend points of a selected segment: drag one to move it, double-click it to remove it.
     for segment in harness.segments.iter().filter(|segment| chosen.contains(&segment.id)) {
@@ -832,13 +865,17 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         points.insert(piece.min(points.len()), view.drawing(pointer));
         action = Some(Action::Waypoints(segment.id, points));
     }
-    if action.is_none()
-        && background.secondary_clicked()
-        && let Some(pointer) = pointer
-        && let Some((name, fraction, _)) = nearest(harness, &view, pointer)
-        && let Some(line) = harness.segment(&name).and_then(|segment| lines.get(&segment.id))
+    // A right click on a segment opens its menu: split it there, add a bend point, fit, delete.
+    let on_segment = |pointer: Pos2| {
+        let (name, fraction, piece) = nearest(harness, &view, pointer)?;
+        let line = harness.segment(&name).and_then(|segment| lines.get(&segment.id))?;
+        Some(menus::OnSegment { name, fraction, piece, pointer: view.drawing(pointer), on_line: view.drawing(point_on(line, fraction).0) })
+    };
+    let rows = |ui: &mut Ui, at: &menus::OnSegment| harness.segment(&at.name).and_then(|segment| menus::segment(ui, harness, segment, at));
+    if let Some(picked) = menus::at_pointer(ui, &background, overlay, on_segment, |at| format!("segment:{}", at.name), rows)
+        && action.is_none()
     {
-        action = Some(Action::Split(name, fraction, view.drawing(point_on(line, fraction).0)));
+        action = Some(picked);
     }
     if action.is_none()
         && background.clicked()
@@ -867,7 +904,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         && let Some((_, from, to, line)) = range(start, now)
     {
         // Preview the range a drag along a segment covers.
-        let covering = Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 110);
+        let covering = palette::range(t.accent);
         polyline(&painter, &part(line, from.min(to), from.max(to)), Stroke::new(10.0, covering));
     }
     if background.drag_stopped()

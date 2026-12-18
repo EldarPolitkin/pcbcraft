@@ -69,6 +69,74 @@ pub const SCHEMATIC_BREAK_MARK_RADIUS: f32 = 4.0;
 /// Half the side of the square handles on a selected wire's corners and free ends.
 pub const SCHEMATIC_HANDLE_HALF_SIZE: f32 = 3.0;
 
+/// The drawing palette of the Harness workspace: the colours and line sizes its wiring and
+/// layout canvases, cross-section card and tables share. Wire insulation colours come from the
+/// engine's colour codes; text sizes and chrome colours come from [`Tokens`].
+pub mod harness {
+    use egui::Color32;
+
+    /// The dashes of a layout segment no wire runs through.
+    pub const EMPTY: Color32 = Color32::from_rgb(128, 128, 128);
+    /// The hatch of a layout segment drawn off its length, in the scale view.
+    pub const OFF_SCALE: Color32 = Color32::from_rgb(232, 160, 32);
+    /// How much an item outside the lit selection keeps of its colour.
+    pub const DIM: f32 = 0.25;
+    /// A branch point with no covering at it.
+    pub const JUNCTION: Color32 = Color32::from_rgb(96, 97, 104);
+    /// A connector housing or a terminal's insulated barrel.
+    pub const PART: Color32 = Color32::from_rgb(78, 80, 88);
+    /// Tinned metal of a terminal.
+    pub const METAL: Color32 = Color32::from_rgb(176, 178, 186);
+    /// Bare copper of a loose wire end, and of a conductor in the cross section.
+    pub const COPPER: Color32 = Color32::from_rgb(196, 120, 60);
+    /// The thin outline that keeps a black or white wire visible on both themes.
+    pub const OUTLINE: Color32 = Color32::from_rgb(118, 118, 124);
+    /// A multicore cable's jacket on the layout.
+    pub const JACKET: Color32 = Color32::from_rgb(58, 60, 66);
+    /// A cable drawn as one jacket line on the wiring canvas, and the width of that line in points.
+    pub const CABLE: Color32 = Color32::from_rgb(92, 94, 104);
+    pub const JACKET_WIDTH: f32 = 11.0;
+    /// The dot on an item with a check finding, and an error row of the check list.
+    pub const FINDING: Color32 = Color32::from_rgb(224, 74, 58);
+    /// A warning row of the check list.
+    pub const CAUTION: Color32 = Color32::from_rgb(222, 160, 40);
+    /// A covering fill or clip range inside the check limits.
+    pub const GOOD: Color32 = Color32::from_rgb(63, 163, 91);
+    /// A covering fill or clip range outside the check limits.
+    pub const AMBER: Color32 = Color32::from_rgb(224, 154, 42);
+    /// The paper behind a note's picture.
+    pub const PICTURE: Color32 = Color32::WHITE;
+    /// The grey of a wire with no colour, or one that is not a colour code.
+    pub const NO_COLOR: Color32 = Color32::from_rgb(120, 120, 120);
+    /// Covering base colours: quiet greys, told apart by their texture.
+    pub const HEAT_SHRINK: Color32 = Color32::from_rgb(52, 52, 58);
+    pub const TAPE: Color32 = Color32::from_rgb(66, 66, 72);
+    pub const CORRUGATED: Color32 = Color32::from_rgb(62, 64, 70);
+    pub const TUBING: Color32 = Color32::from_rgb(104, 106, 114);
+    pub const BRAID: Color32 = Color32::from_rgb(74, 80, 94);
+    pub const OTHER_COVERING: Color32 = Color32::from_rgb(92, 92, 98);
+
+    /// A spiral wrap, which shows the bundle through it.
+    pub fn spiral() -> Color32 {
+        Color32::from_rgba_unmultiplied(120, 122, 130, 90)
+    }
+
+    /// The fill of a cable's jacket band on the wiring canvas.
+    pub fn cable_band() -> Color32 {
+        Color32::from_rgba_unmultiplied(150, 150, 165, 70)
+    }
+
+    /// The lighter ink of a covering's texture over its base colour.
+    pub fn texture(base: Color32) -> Color32 {
+        Color32::from_rgb(base.r().saturating_add(56), base.g().saturating_add(56), base.b().saturating_add(56))
+    }
+
+    /// The preview of a range dragged along a segment, in the accent colour.
+    pub fn range(accent: Color32) -> Color32 {
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110)
+    }
+}
+
 /// Inks for the controls drawn directly on the app bar, when a shared theme's bar needs its own
 /// rather than the body inks: SolidCraft 95's white on navy, for example. The bar applies them
 /// only to its own contents ([`Tokens::for_ui`], [`crate::shell::app_bar`]); menus, dropdown

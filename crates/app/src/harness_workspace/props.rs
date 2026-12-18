@@ -18,6 +18,15 @@ use uuid::Uuid;
 pub(super) struct Draft {
     item: Option<Uuid>,
     typed: BTreeMap<&'static str, String>,
+    /// The field that takes the keyboard on the next paint, set by a menu row such as Rename.
+    focus: Option<&'static str>,
+}
+
+impl Draft {
+    /// Put the keyboard in `field` on the next paint.
+    pub(super) fn focus(&mut self, field: Option<&'static str>) {
+        self.focus = field;
+    }
 }
 
 /// What a finished field edit asks for.
@@ -63,6 +72,10 @@ fn length(text: &str, name: &str, clears: bool) -> Result<Value, String> {
 fn edit(ui: &mut Ui, draft: &mut Draft, field: &'static str, label: &str, current: &str) -> Option<String> {
     let mut text = draft.typed.get(field).cloned().unwrap_or_else(|| current.to_owned());
     let response = properties::named_text(ui, label, &mut text, format!("harness.properties.{field}"));
+    if draft.focus == Some(field) {
+        draft.focus = None;
+        response.request_focus();
+    }
     if response.changed() {
         draft.typed.insert(field, text.clone());
     }
@@ -115,7 +128,7 @@ fn length_rows(ui: &mut Ui, draft: &mut Draft, length: Option<&Length>, clears: 
 pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, marked: usize, draft: &mut Draft) -> Option<Commit> {
     properties::inspector_body(ui);
     if draft.item != selection {
-        *draft = Draft { item: selection, typed: BTreeMap::new() };
+        *draft = Draft { item: selection, typed: BTreeMap::new(), focus: draft.focus.take() };
     }
     let set = |item: String, fields: Option<Value>| fields.map(|fields| Commit::Set(item, fields));
     let Some(id) = selection else {

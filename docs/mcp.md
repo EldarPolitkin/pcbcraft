@@ -801,8 +801,11 @@ as csv), `test_netlist`, `cut_list`, `labels`, `wiring_pdf` or `layout_pdf`
 from the release record), in the formats each takes (csv, tsv, xlsx, html,
 pdf). Both only read. `harness.fit_segment` moves the far side of one segment
 so it is drawn at its set length on the layout, one undo step.
+`harness.auto_layout` builds the layout from the wiring (a node per plug and
+splice, a segment per wired pair, wires routed) and `harness.split_wire` puts a
+new splice on one wire; each is one undo step.
 
-`harness.check` runs the 13 harness rules (errors, warnings, info) and returns
+`harness.check` runs the 14 harness rules (errors, warnings, info) and returns
 `findings` with `code`, `severity`, `message`, `items`, `designators` and
 `location`, sorted the same way each run. It only reads.
 

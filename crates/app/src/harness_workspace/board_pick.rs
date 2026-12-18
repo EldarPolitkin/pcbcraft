@@ -39,7 +39,7 @@ pub(super) fn show(ui: &mut Ui, rows: &[(String, usize)]) -> Option<String> {
             ui.label(pcbcraft_chrome::shell::dim("The board has no connector footprints."));
         }
         for (reference, pads) in rows {
-            let response = ui.button(format!("{reference}  ({pads} pads)"));
+            let response = pcbcraft_chrome::controls::small_button(ui, format!("{reference}  ({pads} pads)"));
             pcbcraft_chrome::automation::publish(ui, &response, format!("harness.board_pick.{reference}"));
             if response.clicked() {
                 picked = Some(reference.clone());

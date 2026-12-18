@@ -165,6 +165,9 @@ schematic/PCB geometry and domain-specific graphics remain appropriate custom
 drawing. This reuse preference does not authorize dependency upgrades or change
 the source, licence and attribution requirements.
 
+New Harness UI reuses the Schematic widgets and theme: no font size or color literal in
+`crates/app/src/harness_workspace` (a test guards it).
+
 ### Menus and action choices
 
 Match the app's existing File, ribbon and context menus when presenting a list

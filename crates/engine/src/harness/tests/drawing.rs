@@ -5,8 +5,8 @@ use crate::{
     CommandError, Session,
     harness::{
         commands::{
-            ADD_NODE, ADD_SEGMENT, ADD_SPLICE, DELETE_ITEMS, DRESS, IMPORT_WIREVIZ, INSPECT, MOVE_CONNECTIONS, ROUTE_WIRE, SET_WAYPOINTS,
-            SPLIT_SEGMENT,
+            ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_WIRE, AUTO_LAYOUT, DELETE_ITEMS, DRESS, GROUP, IMPORT_WIREVIZ, INSPECT,
+            MOVE_CONNECTIONS, ROUTE_WIRE, SET_ITEM, SET_WAYPOINTS, SPLIT_SEGMENT, SPLIT_WIRE,
         },
         model::{End, LengthSource},
     },
@@ -241,4 +241,100 @@ fn add_segment_with_route_routes_the_wires_it_joins() {
     // Without the flag nothing routes.
     apply(&mut s, ADD_SEGMENT, json!({"from":"N1","to":"N2","length_um":800_000})).unwrap();
     assert!(wire(&s, "W1").path.is_empty());
+}
+
+#[test]
+fn auto_layout_makes_a_node_per_plug_and_a_segment_per_connected_pair() {
+    let mut s = lead();
+    let before = stored(&s);
+    let revision = s.revision();
+    apply(&mut s, AUTO_LAYOUT, json!({})).unwrap();
+    let harness = stored(&s);
+    // One node at each plug, and nothing else.
+    assert_eq!(harness.nodes.len(), 3, "{:?}", harness.nodes);
+    for plug in &harness.plugs {
+        assert_eq!(
+            harness.nodes.iter().filter(|node| node.at == Some(crate::harness::model::NodeAt::Plug(plug.id))).count(),
+            1,
+            "{}",
+            plug.designator
+        );
+    }
+    // One segment per connected pair, as long as the wire that joins the pair.
+    let mut lengths: Vec<i64> = harness.segments.iter().map(|segment| segment.length.nominal_um).collect();
+    lengths.sort_unstable();
+    assert_eq!(lengths, [1_200_000, 6_000_000]);
+    // Every wire runs on its new segment and keeps its length, now from the path.
+    for (designator, nominal) in [("W1", 1_200_000), ("W2", 6_000_000)] {
+        let wire = wire(&s, designator);
+        assert_eq!(wire.path.len(), 1, "{designator}");
+        let length = wire.length.unwrap();
+        assert_eq!((length.nominal_um, length.source), (nominal, LengthSource::Path), "{designator}");
+    }
+    // A layout that is complete changes nothing.
+    let laid_out = s.revision();
+    assert!(laid_out > revision);
+    apply(&mut s, AUTO_LAYOUT, json!({})).unwrap();
+    assert_eq!(s.revision(), laid_out, "nothing to add is no edit");
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(stored(&s), before, "one undo step");
+}
+
+#[test]
+fn auto_layout_adds_only_what_is_missing_and_keeps_the_tree() {
+    let mut s = lead();
+    // X1, X2 and X3 are wired in a loop of pairs: X1-X2 (W3), X2-X3 (W4) and X1-X3 (W5).
+    apply(&mut s, ADD_PLUG, json!({"kind":"connector","designator":"X2","cavities":2})).unwrap();
+    apply(&mut s, ADD_PLUG, json!({"kind":"connector","designator":"X3","cavities":2})).unwrap();
+    for (from, to) in [("X1:1", "X2:1"), ("X2:2", "X3:1"), ("X1:2", "X3:2")] {
+        apply(&mut s, ADD_WIRE, json!({"from":from,"to":to,"gauge":20})).unwrap();
+    }
+    apply(&mut s, ADD_NODE, json!({"position":[0,0],"at":"X1"})).unwrap();
+    let kept = stored(&s).nodes[0].clone();
+    apply(&mut s, AUTO_LAYOUT, json!({})).unwrap();
+    let harness = stored(&s);
+    assert_eq!(harness.nodes.len(), 5, "N1 stays and four are new: {:?}", harness.nodes);
+    assert!(harness.nodes.contains(&kept), "the node that was there is not moved");
+    assert_eq!(harness.segments.len(), 4, "a tree has one segment less than nodes; the pair that closes the loop gets none");
+    assert!(harness.wires.iter().all(|wire| !wire.path.is_empty()), "every wire is routed");
+    assert_eq!(wire(&s, "W5").path.len(), 2, "the wire of the loop pair takes the tree path over X2");
+}
+
+#[test]
+fn split_wire_puts_a_splice_on_the_wire_and_deleting_it_merges_back() {
+    let mut s = lead();
+    let before = stored(&s);
+    let reply = apply(&mut s, SPLIT_WIRE, json!({"wire":"W1"})).unwrap();
+    assert_eq!(reply["wire"]["designator"], "W3", "{reply}");
+    let harness = stored(&s);
+    let splice = harness.splices.first().expect("a splice").clone();
+    assert_eq!(splice.designator, "S1");
+    let (first, second) = (wire(&s, "W1"), wire(&s, "W3"));
+    assert_eq!(first.from, before.wires[0].from);
+    assert_eq!((first.to.clone(), second.from.clone()), (End::Splice { splice: splice.id }, End::Splice { splice: splice.id }));
+    assert_eq!(second.to, before.wires[0].to);
+    assert_eq!((second.gauge, second.color.as_str()), (first.gauge, first.color.as_str()), "the new half is the same wire");
+    assert_eq!((first.length.unwrap().nominal_um, second.length.unwrap().nominal_um), (600_000, 600_000), "the halves share the length");
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(stored(&s), before, "one undo step");
+    apply(&mut s, SPLIT_WIRE, json!({"wire":"W1"})).unwrap();
+    apply(&mut s, DELETE_ITEMS, json!({"items":["S1"]})).unwrap();
+    assert_eq!(wire(&s, "W1").length.unwrap().nominal_um, 1_200_000, "deleting the splice joins the halves");
+    refused(apply(&mut s, SPLIT_WIRE, json!({"wire":"W9"})), "harness.unknown_item");
+}
+
+#[test]
+fn set_item_changes_the_wires_of_a_cable() {
+    let mut s = lead();
+    apply(&mut s, GROUP, json!({"kind":"cable","members":["W1"]})).unwrap();
+    let before = stored(&s);
+    apply(&mut s, SET_ITEM, json!({"item":"C1","fields":{"members":["W1","W2"]}})).unwrap();
+    let harness = stored(&s);
+    assert_eq!(harness.groups[0].members.len(), 2);
+    assert_eq!(wire(&s, "W2").group, Some(harness.groups[0].id), "the wire belongs to the cable");
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(stored(&s), before, "one undo step");
+    refused(apply(&mut s, SET_ITEM, json!({"item":"C1","fields":{"members":["W1","W7"]}})), "harness.unknown_item");
+    apply(&mut s, GROUP, json!({"kind":"cable","members":["W2"]})).unwrap();
+    refused(apply(&mut s, SET_ITEM, json!({"item":"C1","fields":{"members":["W1","W2"]}})), "harness.already_grouped");
 }

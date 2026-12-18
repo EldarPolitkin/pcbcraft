@@ -31,6 +31,7 @@ pub(crate) fn install() {
 /// The Harness workspace's own masters (`assets/harness`), by name: original PCBCraft artwork on
 /// the ribbon masters' 64-point grid, with their stroke and palette roles.
 pub(crate) const HARNESS: &[(&str, &str)] = &[
+    ("auto-layout", include_str!("../assets/harness/auto-layout.svg")),
     ("board-changes", include_str!("../assets/harness/board-changes.svg")),
     ("cable", include_str!("../assets/harness/cable.svg")),
     ("check", include_str!("../assets/harness/check.svg")),

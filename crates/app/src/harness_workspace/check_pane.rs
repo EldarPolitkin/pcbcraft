@@ -5,7 +5,7 @@ use egui::{RichText, Ui};
 use serde_json::Value;
 
 /// The colour of a warning's severity mark: amber, between the error red and the dim info.
-const WARNING: egui::Color32 = egui::Color32::from_rgb(222, 160, 40);
+use pcbcraft_chrome::theme::harness::CAUTION as WARNING;
 
 /// The rule name a finding code reads as: `open_end` is `Open end`.
 fn rule(code: &str) -> String {

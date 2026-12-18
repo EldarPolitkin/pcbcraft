@@ -118,7 +118,7 @@ fn nc_cavity_wired_is_a_check_finding() {
     apply(&mut s, SET_CAVITY, json!({"plug":"X1","cavity":"6","nc":true})).unwrap();
     apply(&mut s, SET_CAVITY, json!({"plug":"X1","cavity":"8","nc":true})).unwrap();
     let report = apply(&mut s, CHECK, json!({})).unwrap();
-    assert_eq!(report["rules"], 13);
+    assert_eq!(report["rules"], 14);
     let found: Vec<_> = report["findings"]
         .as_array()
         .unwrap()

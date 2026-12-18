@@ -17,11 +17,10 @@ pub const MAX_PICTURE: usize = 512 * 1024;
 /// The longest note text.
 pub const MAX_NOTE: usize = 2000;
 
-/// The print colour of a wire colour code (DIN IEC 60757 two-letter codes, or a few names), as
-/// RGB. The first colour of a striped code counts; unknown codes are grey.
-pub fn wire_rgb(code: &str) -> [u8; 3] {
-    let first = code.split(['/', '-', '+']).next().unwrap_or_default().trim().to_ascii_uppercase();
-    match first.as_str() {
+/// The print colour of one colour word: a DIN IEC 60757 two-letter code or a few names. `None`
+/// for a word that is not a colour.
+pub fn known_rgb(word: &str) -> Option<[u8; 3]> {
+    Some(match word.trim().to_ascii_uppercase().as_str() {
         "BK" | "BLACK" => [40, 40, 40],
         "BN" | "BROWN" => [130, 80, 40],
         "RD" | "RED" => [220, 50, 47],
@@ -34,8 +33,25 @@ pub fn wire_rgb(code: &str) -> [u8; 3] {
         "WH" | "WHITE" => [240, 240, 240],
         "PK" | "PINK" => [240, 130, 180],
         "TQ" | "TURQUOISE" => [40, 200, 200],
-        _ => [120, 120, 120],
-    }
+        "GD" | "GOLD" => [200, 160, 60],
+        "SR" | "SILVER" => [190, 190, 195],
+        _ => return None,
+    })
+}
+
+/// The print colour of a wire colour code, as RGB. The first colour of a striped code counts;
+/// unknown codes are grey.
+pub fn wire_rgb(code: &str) -> [u8; 3] {
+    known_rgb(code.split(['/', '-', '+']).next().unwrap_or_default()).unwrap_or([120, 120, 120])
+}
+
+/// The first part of a colour code that is not a colour: `BLE` in `BLE`, `YEL` in `GN/YEL`.
+/// Parts are split at `/`, `-` and `+`; a part of joined two-letter codes (`GNYE`) is fine, and
+/// so is an empty code.
+pub fn unknown_color(code: &str) -> Option<&str> {
+    let joined =
+        |part: &str| part.len().is_multiple_of(2) && part.is_ascii() && (0..part.len()).step_by(2).all(|at| known_rgb(&part[at..at + 2]).is_some());
+    code.split(['/', '-', '+']).map(str::trim).find(|part| !part.is_empty() && known_rgb(part).is_none() && !joined(part))
 }
 
 /// The connectors that stand in the right column of the Wiring view: each one wired straight to

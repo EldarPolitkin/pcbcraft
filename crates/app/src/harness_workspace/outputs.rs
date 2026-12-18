@@ -72,7 +72,7 @@ pub(super) fn show(ui: &mut Ui, kind: &'static str, preview: &Result<Value, Stri
     ui.horizontal(|ui| {
         let heading = ui.label(RichText::new(format!("Harness {title}")).strong());
         pcbcraft_chrome::automation::publish(ui, &heading, format!("harness.{kind}.preview"));
-        let choice = egui::ComboBox::from_id_salt(("harness_output_format", kind)).selected_text(format).show_ui(ui, |ui| {
+        let choice = pcbcraft_chrome::controls::Choice::from_id_salt(("harness_output_format", kind)).selected_text(format).show_ui(ui, |ui| {
             for &option in formats(kind) {
                 if ui.selectable_label(option == format, option).clicked() {
                     request = Some(Request::Format(option));
@@ -81,7 +81,7 @@ pub(super) fn show(ui: &mut Ui, kind: &'static str, preview: &Result<Value, Stri
         });
         choice.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Export format"));
         pcbcraft_chrome::automation::publish(ui, &choice.response, format!("harness.{kind}.format"));
-        let export = ui.add_enabled(preview.is_ok(), egui::Button::new("Export..."));
+        let export = pcbcraft_chrome::controls::enabled_button(ui, preview.is_ok(), "Export...");
         pcbcraft_chrome::automation::publish(ui, &export, format!("harness.{kind}.export"));
         if export.clicked() {
             request = Some(Request::Export);

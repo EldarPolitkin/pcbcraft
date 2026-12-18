@@ -1,4 +1,4 @@
-//! `harness.check`: thirteen rules over one harness, like a DRC. Each finding names its rule
+//! `harness.check`: fourteen rules over one harness, like a DRC. Each finding names its rule
 //! (`code`), its severity, a message, the items it is about (UUIDs, for selection) with their
 //! designators, and a short location (`X1:6`, `W1`, `N2-N4`, `N2`) to zoom to. The report is
 //! sorted by severity, then location, then code and message, so it is the same on every run.
@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// How many rules the check runs.
-pub const RULES: usize = 13;
+pub const RULES: usize = 14;
 /// Contact part fields: the wire cross-section range in 0.001 mm² and the seal's wire OD range.
 const CROSS_SECTION_MIN: &str = "harness-basics:cross-section-min";
 const CROSS_SECTION_MAX: &str = "harness-basics:cross-section-max";
@@ -150,6 +150,7 @@ pub fn run(project: &Project, harness: &Harness, libraries: &Catalog) -> Vec<Fin
     empty_cavities(harness, libraries, &mut report);
     pairs(harness, &mut report);
     nc_cavities(harness, &mut report);
+    colors(harness, &mut report);
     let mut findings = report.0;
     findings.sort_by(|a, b| {
         a.severity.cmp(&b.severity).then_with(|| natural(&a.location, &b.location)).then(a.code.cmp(b.code)).then_with(|| a.message.cmp(&b.message))
@@ -165,6 +166,18 @@ pub fn reply(findings: &[Finding]) -> Value {
         "counts": {"error":count(Severity::Error),"warning":count(Severity::Warning),"info":count(Severity::Info)},
         "findings": findings.iter().map(Finding::json).collect::<Vec<_>>(),
     })
+}
+
+/// `unknown_color`: a wire colour or stripe that is not a colour code or name.
+fn colors(harness: &Harness, report: &mut Report) {
+    for wire in &harness.wires {
+        for (what, code) in [("colour", &wire.color), ("stripe", &wire.stripe)] {
+            if let Some(part) = super::wiring::unknown_color(code) {
+                let message = format!("{} has the {what} {part}, which is not a colour code (BK, RD, GN/YE) or name.", wire.designator);
+                report.add("unknown_color", Severity::Warning, message, vec![wire.id], vec![wire.designator.clone()], wire.designator.clone());
+            }
+        }
+    }
 }
 
 /// `open_end`: a wire that is not a spare and has an end on nothing.

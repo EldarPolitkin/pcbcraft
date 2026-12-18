@@ -5,11 +5,11 @@ use super::{
     commands::MAX_WAYPOINTS,
     edit::{check_free, check_node_name, endpoint, point, refuse, um},
     geometry,
-    model::{End, Harness, LabelOn, Length, LengthSource, MAX_ITEMS, Node, Segment, Um, Wire, next_designator},
+    model::{End, Harness, LabelOn, Length, LengthSource, MAX_ITEMS, Node, NodeAt, PlugKind, Segment, Um, Wire, next_designator},
 };
 use crate::CommandError;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// `part` of `whole`, rounded to the micrometre: the share of a tolerance that a split part keeps.
@@ -255,6 +255,88 @@ pub(super) fn fit_segment(harness: &Harness, params: &Value) -> Result<Harness, 
             item.waypoints = fitted.waypoints.clone();
         } else if far.contains(&item.from) && far.contains(&item.to) {
             item.waypoints.iter_mut().for_each(|point| *point = [point[0] + delta[0], point[1] + delta[1]]);
+        }
+    }
+    Ok(next)
+}
+
+/// The column pitch, the row pitch and the length of a segment whose wires have no length, on an
+/// automatic layout.
+const AUTO_COLUMN_UM: Um = 300_000;
+const AUTO_ROW_UM: Um = 150_000;
+const AUTO_LENGTH_UM: Um = 300_000;
+
+/// The harness after `harness.auto_layout`: a node for every plug and splice that has none, a
+/// segment for every pair of such nodes that a wire joins, and every unrouted wire routed on its
+/// tree path. New nodes stand in three columns below the nodes already there, as on the wiring
+/// canvas: left connectors, splices, then terminals and right connectors. A segment is as long
+/// as the longest wire of its pair, with that wire's tolerance, or 300 mm when none has a
+/// length. Pairs with the most wires are joined first and a pair that would close a loop gets no
+/// segment: its wires take the tree path. A layout that lacks nothing is left as it is.
+pub(super) fn auto_layout(harness: &Harness) -> Result<Harness, CommandError> {
+    let mut next = harness.clone();
+    let right = super::wiring::right_connectors(harness);
+    let below = harness.nodes.iter().map(|node| node.position[1]).max().map_or(0, |y| y.saturating_add(AUTO_ROW_UM));
+    let mut rows = [below; 3];
+    let plugs = harness.plugs.iter().map(|plug| {
+        let column = if plug.kind == PlugKind::Terminal || right.contains(&plug.id) { 2 } else { 0 };
+        (NodeAt::Plug(plug.id), column)
+    });
+    let items: Vec<(NodeAt, usize)> = plugs.chain(harness.splices.iter().map(|splice| (NodeAt::Splice(splice.id), 1))).collect();
+    for (at, column) in items {
+        if harness.nodes.iter().any(|node| node.at == Some(at)) {
+            continue;
+        }
+        if next.nodes.len() >= MAX_ITEMS {
+            return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} nodes.")));
+        }
+        let name = next_designator("N", next.nodes.iter().map(|node| node.name.as_str()).chain(next.designators()));
+        let x = AUTO_COLUMN_UM.saturating_mul(Um::try_from(column).unwrap_or(0));
+        next.nodes.push(Node { id: crate::fresh_id()?, name, position: [x, rows[column]], at: Some(at) });
+        rows[column] = rows[column].saturating_add(AUTO_ROW_UM);
+    }
+    // Each pair of end nodes with its wire count and longest wire, in wire order.
+    let mut pairs: Vec<([Uuid; 2], usize, Option<Length>)> = Vec::new();
+    let mut seen: BTreeMap<[Uuid; 2], usize> = BTreeMap::new();
+    for wire in &next.wires {
+        let (Some(a), Some(b)) = (geometry::end_node(&next, &wire.from), geometry::end_node(&next, &wire.to)) else { continue };
+        if a == b {
+            continue;
+        }
+        let key = [a.min(b), a.max(b)];
+        let index = *seen.entry(key).or_insert_with(|| {
+            pairs.push((key, 0, None));
+            pairs.len() - 1
+        });
+        let pair = &mut pairs[index];
+        pair.1 += 1;
+        if wire.length.is_some_and(|length| pair.2.is_none_or(|longest| length.nominal_um > longest.nominal_um)) {
+            pair.2 = wire.length;
+        }
+    }
+    pairs.sort_by_key(|pair| std::cmp::Reverse(pair.1));
+    for ([from, to], _, longest) in pairs {
+        if geometry::closes_loop(&next, from, to) {
+            continue;
+        }
+        if next.segments.len() >= MAX_ITEMS {
+            return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} segments.")));
+        }
+        let length = longest.map_or(Length { nominal_um: AUTO_LENGTH_UM, plus_um: 0, minus_um: 0, source: LengthSource::Typed }, |length| Length {
+            source: LengthSource::Typed,
+            ..length
+        });
+        next.segments.push(Segment { id: crate::fresh_id()?, from, to, length, coverings: Vec::new(), waypoints: Vec::new() });
+    }
+    let routes: Vec<(Uuid, Vec<Uuid>)> = next
+        .wires
+        .iter()
+        .filter(|wire| wire.path.is_empty())
+        .filter_map(|wire| geometry::auto_route(&next, wire).ok().filter(|path| !path.is_empty()).map(|path| (wire.id, path)))
+        .collect();
+    for (id, path) in routes {
+        if let Some(wire) = next.wires.iter_mut().find(|wire| wire.id == id) {
+            wire.path = path;
         }
     }
     Ok(next)

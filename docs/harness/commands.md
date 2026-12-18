@@ -33,6 +33,8 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.move_connections` | yes | `harness`, `from`, `to` (cavities such as `X1:6`) | `revision` |
 | `harness.set_waypoints` | yes | `harness`, `item` (wire or segment), `points` (`[[x, y], ...]` µm) | `revision` |
 | `harness.fit_segment` | yes | `harness`, `segment` | `revision` |
+| `harness.auto_layout` | yes | `harness` | `revision` |
+| `harness.split_wire` | yes | `harness`, `wire`, `designator?` | `wire` (`id`, `designator` of the new half) |
 | `harness.route_wire` | yes | `harness`, `wire`, `segments?` (absent: tree path; `[]`: unroute) | `revision` |
 | `harness.dress` | yes | `harness`, `segment?`, one of `covering`, `clip`, `label` | `covering` (`id`, segment name), `clip` or `label` (`id`, `designator`) |
 | `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
@@ -182,6 +184,16 @@ where the drawing shows it; the segment lengths are the true lengths.
   along its last drawn piece, with the bend points of the segments among them. A segment is off
   scale when its drawn length strays more than 10 % (or its tolerance, when wider) from its set
   length; the Layout view's 1:1 mode hatches those and offers **Fit**.
+- `harness.auto_layout` builds the layout from the wiring: a node for every plug and splice
+  that has none, a segment for every pair of them that a wire joins, and every unrouted wire
+  routed on its tree path. A segment is as long as the longest wire of its pair, or 300 mm when
+  none has a length. A pair that would close a loop gets no segment. What is already laid out
+  stays. The Layout view runs it once when it first opens on a harness with plugs and no nodes;
+  **Layout > Topology > Auto layout** runs it again.
+- `harness.split_wire` puts a new splice on a wire: the wire keeps its from end, a new wire of
+  the same spec runs from the splice to the old to end, and each half takes half the length.
+  Deleting the splice joins them again.
+- `harness.set_item` on a cable, pair or shield takes `members`: the full list of its wires.
 - A length field in the app reads sums and units: `40 + 30 + 40`, `1m 20cm`, `5' 3"` (a bare
   number is mm).
 - `harness.route_wire` puts a wire on segments. With no `segments` it takes the one tree path
@@ -416,14 +428,14 @@ base64, and a PDF reply adds `pages`.
 
 ## Check
 
-`harness.check` runs 13 rules and only reads. Each finding has `code`, `severity`, `message`,
+`harness.check` runs 14 rules and only reads. Each finding has `code`, `severity`, `message`,
 `items` (UUIDs), `designators` and `location` (such as `X1:6`, `N1-N2` or a node). Findings are
 sorted by severity, then location, so the report is the same each run.
 
 | Severity | Rules |
 | --- | --- |
 | error | `open_end` (a non-spare wire end is open), `missing_mate` (the mated footprint is gone), `pin_map` (a cavity maps to a pad the footprint lacks), `duplicate_id` (two items share a designator), `net_mismatch` (a wire joins two different board nets) |
-| warning | `contact_range` (wire cross-section outside its contact's range), `seal_range` (wire OD outside its contact's seal range), `covering_fill` (fill above 1.0 or below 0.3), `clip_size` (bundle outside the clip range), `empty_cavity` (an empty, unplugged cavity on a sealed housing), `nc_cavity_wired` (a wire ends on a cavity marked not connected) |
+| warning | `contact_range` (wire cross-section outside its contact's range), `seal_range` (wire OD outside its contact's seal range), `covering_fill` (fill above 1.0 or below 0.3), `clip_size` (bundle outside the clip range), `empty_cavity` (an empty, unplugged cavity on a sealed housing), `nc_cavity_wired` (a wire ends on a cavity marked not connected), `unknown_color` (a wire colour or stripe that is not a colour code such as `BK` or `GN/YE`, or a colour name) |
 | info | `pair_split` (a pair's wires take different segments), `bend_radius` (a node turn is tighter than the covering's minimum bend radius) |
 
 A contact set with `harness.set_cavity` `contact.part` (such as `contact-sealed-20`) gives the
@@ -518,6 +530,45 @@ moved note land on the grid. One wiring canvas point is one millimetre.
 The **Import** tab holds **WireViz** and **From-to sheet** (`toolbar:Import:WireViz`,
 `toolbar:Import:From-to sheet`); **Capture** keeps the drawing tools. Each Harness tool has its own
 icon, an SVG master in `crates/chrome/assets/harness`.
+
+## Context menus, cables, auto layout and the table strip
+
+A right click opens the Schematic context menu (the same component: icons, text size and group
+order). Every row runs a `harness.*` command as one undo step, or opens the Properties field it
+names. Rows are published as `canvas_menu:<view>:harness:<kind>:<item>:<row>`.
+
+| On | Rows |
+|---|---|
+| Wire (its line or label) | Properties, Edit spec (Gauge, Color, Type), Rename, Set length/tolerance, Twist with..., Add to cable, Add shield, Split with splice, Reroute, Highlight net, Select connected, Copy, Delete |
+| Plug header | Properties, Rename, Rotate, Wider, Narrower, Add or Remove shell, the configurations, Delete |
+| Cavity | Not connected, Plug cavity or Unplug cavity |
+| Splice | Properties, Rename, Select connected, Delete |
+| Cable, pair, shield | Properties, Rename, Select wires, Ungroup |
+| Layout node | Properties, Rename, Delete |
+| Layout segment | Properties, Set length/tolerance, Split here, Add bend point, Tidy, Fit to length, Delete |
+| Clip | Select, Delete |
+
+**Split with splice** is `harness.split_wire`; **Twist with...**, **Add to cable** and **Add
+shield** are `harness.add_group`, or `harness.set_item` with `members` when the group is there.
+
+A twisted pair's glyph, a cable's band and a shield's band lie along their wires at any angle.
+With **Cables** on in the top bar (`harness.view.cables`, on by default) a cable is one jacket
+line: its cores fan out only near the plugs, each with its label there, and a pair inside the
+cable shows its twist where its cores fan out. With it off every core keeps its own curve under a
+band. A click on a jacket, a twist or a group name selects the group
+(`harness.canvas.group.<designator>`).
+
+The Layout view of a harness with no nodes lays itself out once from the wiring
+(`harness.auto_layout`: one undo step). **Layout > Topology > Auto layout** runs it again for
+plugs and splices added since. A plug or splice with no node shows as a chip at the top left of the
+Layout view (`harness.layout.unplaced.<designator>`); with the **Node** tool, a click on the chip
+puts a node on it.
+
+The Color cell of the from-to table has a red outline when its color code is not known; the check
+lists it as `unknown_color`.
+
+The table strip has a title row with a **Hide table** / **Show table** button
+(`harness.table.collapse`); folded, the canvas takes the whole pane. Running the check unfolds it.
 
 ## The harness-basics library
 

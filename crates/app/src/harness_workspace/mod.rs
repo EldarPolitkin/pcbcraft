@@ -7,18 +7,20 @@ pub(crate) mod canvas;
 mod check_pane;
 pub(crate) mod dialogs;
 pub(crate) mod layout;
+mod menus;
 mod outputs;
 mod props;
 mod section;
+mod style;
 mod tables;
 pub(crate) mod tools;
 
 use crate::{Dialog, PcbApp, ViewId, editor_windows, keymap};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
-    ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CAVITY_LOADS, CHECK, CREATE, CROSS_SECTION,
-    DELETE_ITEMS, DRESS, EXPORT, FIT_SEGMENT, FRAME, GROUP, MOVE_CONNECTIONS, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS,
-    SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
+    ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, AUTO_LAYOUT, CAVITY_LOADS, CHECK, CREATE,
+    CROSS_SECTION, DELETE_ITEMS, DRESS, EXPORT, FIT_SEGMENT, FRAME, GROUP, MOVE_CONNECTIONS, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
+    SET_SIGNALS, SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
 };
 use pcbcraft_engine::harness::{Harness, model::End};
 use serde_json::json;
@@ -85,6 +87,18 @@ pub(super) enum Action {
     NoteMoved(Uuid, [i64; 2]),
     /// The Fit button of a segment drawn off its length, by its UUID: move its far end to match.
     FitSegment(Uuid),
+    /// A menu row: run this `harness.*` command with these parameters, as one undo step.
+    Command(&'static str, serde_json::Value),
+    /// A menu row: select this item and open the Properties card on it, with the keyboard in the
+    /// named field (none when empty).
+    Edit(Uuid, &'static str),
+    /// A menu row: select these items.
+    SelectMany(Vec<Uuid>),
+    /// A menu row: select this wire and light every wire on its net.
+    Highlight(Uuid),
+    /// A plug or splice with no node was clicked on the layout, by its designator and UUID, at
+    /// this drawing position: the Node tool drops a node on it there.
+    Unplaced(String, Uuid, [i64; 2]),
 }
 
 /// The pointer tool of the canvas.
@@ -179,6 +193,11 @@ pub(super) struct State {
     /// The Properties card: the fields being typed, and whether the card is folded.
     props: props::Draft,
     props_collapsed: bool,
+    /// Whether the table strip under the canvas is folded to its title row.
+    table_collapsed: bool,
+    /// The harnesses whose Layout view this pane has opened: a first open on an empty layout
+    /// builds it from the wiring, once.
+    laid_out: Vec<Uuid>,
     /// The pointer's position on the canvas in micrometres, and the points between grid points
     /// there, as last painted: the status bar shows them.
     pointer_um: Option<[i64; 2]>,
@@ -232,7 +251,7 @@ impl State {
             Tool::Note => "note",
         };
         let trace: Vec<_> = self.trace.iter().map(|hop| hop["designator"].clone()).collect();
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant, "view": self.view.inspect(), "section": self.section, "pinned": self.pinned, "camera": self.camera[usize::from(self.laying_out())].inspect()})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant, "view": self.view.inspect(), "section": self.section, "pinned": self.pinned, "table_collapsed": self.table_collapsed, "camera": self.camera[usize::from(self.laying_out())].inspect()})
     }
 
     /// Whether the pane shows the layout canvas (the Layout tab, or Analyze with Fit on) and not
@@ -505,6 +524,12 @@ impl PcbApp {
                     && (selected_wire
                         || shown.as_ref().is_some_and(|harness| harness.segments.iter().any(|segment| Some(segment.id) == state.selection))),
             ),
+            tool(
+                ToolIcon::Harness("auto-layout"),
+                "Auto layout",
+                "Place a node at every plug and splice that has none, join each wired pair with a segment and route the wires",
+                can_edit,
+            ),
         ];
         topology[0].active = state.tool == Tool::Node;
         topology[1].active = state.tool == Tool::Segment;
@@ -670,6 +695,9 @@ impl PcbApp {
         if topology_action == Some(3) {
             self.tidy_harness_selection(id);
         }
+        if topology_action == Some(4) {
+            self.harness_command(id, AUTO_LAYOUT, json!({}));
+        }
         if check_action == Some(2) {
             self.dialog = Dialog::HarnessBoardChanges(Box::new(dialogs::BoardChanges::new(id)));
         }
@@ -731,6 +759,8 @@ impl PcbApp {
             Ok(report) => {
                 if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
                     (state.check, state.finding, state.focus) = (Some(report), None, Vec::new());
+                    // The findings list in the table strip: unfold it.
+                    state.table_collapsed = false;
                 }
             }
             Err(error) => self.message = Some(error.to_string()),
@@ -917,6 +947,22 @@ impl PcbApp {
             }
             Action::Waypoints(item, points) => self.harness_command(id, SET_WAYPOINTS, json!({"item":item,"points":points})),
             Action::FitSegment(segment) => self.harness_command(id, FIT_SEGMENT, json!({"segment":segment})),
+            Action::Command(command, params) => self.harness_command(id, command, params),
+            Action::Edit(item, field) => {
+                (state.selection, state.marked) = (Some(item), Vec::new());
+                state.props_collapsed = false;
+                state.props.focus((!field.is_empty()).then_some(field));
+                self.properties_open = true;
+            }
+            Action::SelectMany(items) => (state.selection, state.marked) = (items.first().copied(), items.iter().skip(1).copied().collect()),
+            Action::Highlight(wire) => {
+                (state.selection, state.marked) = (Some(wire), Vec::new());
+                state.view.net = true;
+            }
+            Action::Unplaced(reference, _, position) if state.tool == Tool::Node => {
+                self.harness_command(id, ADD_NODE, json!({"position":snap(position),"at":reference}));
+            }
+            Action::Unplaced(_, item, _) => (state.selection, state.marked) = (Some(item), Vec::new()),
             Action::SetColor(wire, color) => self.harness_command(id, SET_ITEM, json!({"item":wire,"fields":{"color":color}})),
             Action::Layout(position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":snap(position)})),
             Action::Layout(_) => (state.selection, state.marked) = (None, Vec::new()),
@@ -1035,6 +1081,7 @@ impl PcbApp {
         let mut browser = std::mem::take(&mut state.browser);
         let mut props_draft = std::mem::take(&mut state.props);
         let (mut cameras, navigate, props_collapsed) = (state.camera, state.navigate.take(), state.props_collapsed);
+        let (table_collapsed, mut fold_table) = (state.table_collapsed, false);
         let (selection, marked) = (state.selection, state.marked.len());
         let chosen = state.chosen();
         // The preview belongs to the Outputs tab; the other tabs keep the canvas.
@@ -1043,6 +1090,8 @@ impl PcbApp {
         let fitting = state.tab == ANALYZE_TAB && state.fit;
         let mut laying_out = state.laying_out();
         let on_layout_tab = state.tab == LAYOUT_TAB;
+        // The first time the Layout view opens on a harness, an empty layout is built from the wiring.
+        let first_layout = on_layout_tab && state.harness.is_some_and(|harness| !state.laid_out.contains(&harness));
         let check = if state.tab == ANALYZE_TAB { state.check.clone() } else { None };
         let (finding, focus) = (state.finding, state.focus.clone());
         // shortcut: the trace is kept until the next click, so an edit in between can leave it stale; re-run it per revision if that confuses users.
@@ -1097,7 +1146,11 @@ impl PcbApp {
                 })
                 .and_then(|reply| serde_json::from_value(reply["plugs"].clone()).ok())
                 .unwrap_or_default(),
+            menu: format!("canvas_menu:{}:harness", id.0),
         };
+        let build_layout = first_layout
+            && variant.is_none()
+            && shown.as_ref().is_some_and(|harness| harness.nodes.is_empty() && !(harness.plugs.is_empty() && harness.splices.is_empty()));
         let mut cross_section = |segment: Uuid| {
             let harness = selected?;
             let key = (self.session.revision(), harness, variant.clone());
@@ -1142,8 +1195,10 @@ impl PcbApp {
             let listed = if fitting { harness.segments.len() } else { harness.wires.len() };
             let strip_height = if preview.is_some() {
                 0.0
+            } else if table_collapsed {
+                tables::TITLE_ROW
             } else {
-                let rows = (56.0 + 28.0 * listed as f32).clamp(96.0, (pane.height() * 0.3).max(96.0));
+                let rows = (66.0 + 28.0 * listed as f32).clamp(96.0, (pane.height() * 0.3).max(96.0));
                 if check.is_some() { rows.max(pane.height() * 0.3) } else { rows }
             };
             let canvas_rect = egui::Rect::from_min_max(pane.min, egui::pos2(pane.right(), (pane.bottom() - strip_height).max(pane.top())));
@@ -1334,6 +1389,15 @@ impl PcbApp {
             ui.painter().rect_filled(strip, 0, t.panel);
             ui.painter().hline(strip.x_range(), strip.top(), egui::Stroke::new(1.0, t.border));
             let mut table_rect = strip.shrink2(egui::vec2(12.0, 6.0));
+            // The title row folds the strip away, so the canvas takes its room.
+            let title = if fitting { format!("Fit ({} segments)", harness.segments.len()) } else { format!("Wires ({})", harness.wires.len()) };
+            let title_row = egui::Rect::from_min_size(table_rect.min, egui::vec2(table_rect.width(), tables::TITLE_ROW - 12.0));
+            fold_table = ui.scope_builder(egui::UiBuilder::new().id_salt("harness_table_title").max_rect(title_row), |ui| tables::title(ui, &title, table_collapsed)).inner;
+            table_rect.min.y = title_row.bottom() + 4.0;
+            if table_collapsed {
+                item_action = canvas_action;
+                return;
+            }
             if let Some(report) = &check {
                 let split = table_rect.left() + table_rect.width() * 0.55;
                 let results = egui::Rect::from_min_max(egui::pos2(split + 12.0, table_rect.top()), table_rect.max);
@@ -1371,6 +1435,10 @@ impl PcbApp {
             state.props = props_draft;
             state.camera = cameras;
             state.props_collapsed ^= props_toggle;
+            state.table_collapsed ^= fold_table;
+            if first_layout && let Some(harness) = state.harness {
+                state.laid_out.push(harness);
+            }
             (state.pointer_um, state.grid_step) = (pointer_um, grid_step);
             if matches!(state.tool, Tool::Wire | Tool::Segment) && state.pending.is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                 state.pending = None;
@@ -1424,6 +1492,9 @@ impl PcbApp {
         }
         if let Some(action) = view_clicked {
             self.harness_tool(id, action);
+        }
+        if build_layout {
+            self.harness_command(id, AUTO_LAYOUT, json!({}));
         }
         if let Some(item) = item_action.or(finding_clicked.map(Action::Finding)) {
             self.harness_action(id, item);
@@ -1491,7 +1562,7 @@ fn variant_choice(ui: &mut egui::Ui, variants: &[String], shown: Option<&str>) -
     let mut choice = None;
     ui.separator();
     let label = ui.label(pcbcraft_chrome::shell::dim("Variant"));
-    let combo = egui::ComboBox::from_id_salt("harness_variant").selected_text(shown.unwrap_or("Full harness")).show_ui(ui, |ui| {
+    let combo = pcbcraft_chrome::controls::Choice::from_id_salt("harness_variant").selected_text(shown.unwrap_or("Full harness")).show_ui(ui, |ui| {
         if ui.selectable_label(shown.is_none(), "Full harness").clicked() && shown.is_some() {
             choice = Some(None);
         }

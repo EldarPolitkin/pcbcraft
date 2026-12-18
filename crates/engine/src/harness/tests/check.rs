@@ -268,11 +268,35 @@ fn check_bend_radius_fires() {
 }
 
 #[test]
+fn check_unknown_color_fires() {
+    let mut s = lookalike();
+    apply(&mut s, SET_ITEM, json!({"item":"W1","fields":{"color":"BLE"}})).unwrap();
+    apply(&mut s, SET_ITEM, json!({"item":"W2","fields":{"color":"GN","stripe":"YEL"}})).unwrap();
+    let found = of(&mut s, "unknown_color");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!((found[0]["severity"].as_str(), found[0]["location"].as_str()), (Some("warning"), Some("W1")));
+    assert!(found[0]["message"].as_str().unwrap().contains("BLE"), "{}", found[0]);
+    assert!(found[1]["message"].as_str().unwrap().contains("YEL"), "{}", found[1]);
+}
+
+#[test]
+fn check_unknown_color_quiet_when_ok() {
+    let mut s = lookalike();
+    // Codes and names in any case, a two-colour code and no colour at all are fine.
+    for (wire, color) in [("W1", "gn/ye"), ("W2", "Blue")] {
+        apply(&mut s, SET_ITEM, json!({"item":wire,"fields":{"color":color}})).unwrap();
+    }
+    assert!(of(&mut s, "unknown_color").is_empty());
+    apply(&mut s, SET_ITEM, json!({"item":"W1","fields":{"color":""}})).unwrap();
+    assert!(of(&mut s, "unknown_color").is_empty());
+}
+
+#[test]
 fn check_lookalike_has_no_errors() {
     for mut s in [lookalike(), y_lead()] {
         let reply = apply(&mut s, CHECK, json!({})).unwrap();
         assert_eq!(reply["counts"]["error"], 0, "{reply}");
-        assert_eq!(reply["rules"], 13);
+        assert_eq!(reply["rules"], 14);
     }
 }
 

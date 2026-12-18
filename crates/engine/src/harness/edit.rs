@@ -1,10 +1,10 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
     commands::{
-        ADD_ACCESSORY, ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CAVITY_LOADS, CHECK, CREATE,
-        CROSS_SECTION, DELETE, DELETE_ITEMS, DRESS, EXPORT, FIT_SEGMENT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM,
-        MOVE_CONNECTIONS, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_VARIANT, SET_WAYPOINTS,
-        SPLIT_SEGMENT, SYNC_BOARDS, TRACE,
+        ADD_ACCESSORY, ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, AUTO_LAYOUT, BOM, CAVITY_LOADS,
+        CHECK, CREATE, CROSS_SECTION, DELETE, DELETE_ITEMS, DRESS, EXPORT, FIT_SEGMENT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE,
+        MAX_UM, MOVE_CONNECTIONS, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_VARIANT,
+        SET_WAYPOINTS, SPLIT_SEGMENT, SPLIT_WIRE, SYNC_BOARDS, TRACE,
     },
     model::{
         Accessory, Cavity, Clip, Covering, CoveringKind, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource,
@@ -587,8 +587,21 @@ fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Ha
     } else if let Some(index) =
         harness.groups.iter().position(|group| group.designator.eq_ignore_ascii_case(reference) || group.id.to_string() == reference)
     {
+        let mut fields = fields.clone();
         let group = &mut next.groups[index];
-        set_part_item(harness, group.id, &mut group.designator, &mut group.item, fields)?;
+        if let Some(references) = fields.remove("members") {
+            group.members = group_members(harness, &group.kind, &references, Some(group.id))?;
+            if matches!(group.kind, GroupKind::Cable { .. }) {
+                for wire in &mut next.wires {
+                    match (group.members.contains(&wire.id), wire.group == Some(group.id)) {
+                        (true, _) => wire.group = Some(group.id),
+                        (false, true) => wire.group = None,
+                        (false, false) => {}
+                    }
+                }
+            }
+        }
+        set_part_item(harness, group.id, &mut group.designator, &mut group.item, &fields)?;
     } else if let Some(index) =
         harness.splices.iter().position(|splice| splice.designator.eq_ignore_ascii_case(reference) || splice.id.to_string() == reference)
     {
@@ -874,25 +887,29 @@ fn new_designator(harness: &Harness, params: &Value, prefix: &str) -> Result<Str
     Ok(designator)
 }
 
-/// The harness after `harness.group`: a cable or a pair of wires, or a shield over wires and
-/// groups. A wire is in at most one cable and one pair, and an item under at most one shield.
-fn group(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
-    if harness.groups.len() >= MAX_ITEMS {
-        return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} groups.")));
-    }
-    let kind_name = params["kind"].as_str().unwrap_or_default();
+/// The members of a new or changed group of `kind`: wires, or wires and groups under a shield.
+/// A group needs a member, a pair exactly two, and no member may be in another group of the
+/// kind; `except` is the group being changed.
+fn group_members(harness: &Harness, kind: &GroupKind, references: &Value, except: Option<Uuid>) -> Result<Vec<Uuid>, CommandError> {
+    let kind_name = match kind {
+        GroupKind::Cable { .. } => "cable",
+        GroupKind::Pair { .. } => "pair",
+        GroupKind::Shield { .. } => "shield",
+    };
     let members: Vec<Uuid> = if kind_name == "shield" {
         let mut members = Vec::new();
-        for reference in params["members"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for reference in references.as_array().into_iter().flatten().filter_map(Value::as_str) {
             let id = harness.wire(reference).map(|wire| wire.id).or_else(|| harness.group(reference).map(|group| group.id));
-            let id = id.ok_or_else(|| refuse("harness.unknown_item", format!("No wire or group {reference} in this harness.")))?;
+            let id = id
+                .filter(|id| Some(*id) != except)
+                .ok_or_else(|| refuse("harness.unknown_item", format!("No wire or group {reference} in this harness.")))?;
             if !members.contains(&id) {
                 members.push(id);
             }
         }
         members
     } else {
-        wire_ids(harness, &params["members"])?
+        wire_ids(harness, references)?
     };
     if members.is_empty() {
         return Err(refuse("harness.unknown_item", "A group needs at least one member.".into()));
@@ -900,7 +917,7 @@ fn group(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
     if kind_name == "pair" && members.len() != 2 {
         return Err(refuse("harness.pair_needs_two", format!("A twisted pair has two wires, not {}.", members.len())));
     }
-    let same_kind = |group: &&super::model::Group| std::mem::discriminant(&group.kind).eq(&std::mem::discriminant(&kind(kind_name)));
+    let same_kind = |group: &&super::model::Group| Some(group.id) != except && std::mem::discriminant(&group.kind).eq(&std::mem::discriminant(kind));
     if let Some((group, member)) = harness
         .groups
         .iter()
@@ -910,6 +927,17 @@ fn group(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
         let name = harness.designated().find(|(id, _)| *id == member).map_or("?", |(_, name)| name);
         return Err(refuse("harness.already_grouped", format!("{name} is already in {} {}.", kind_name, group.designator)));
     }
+    Ok(members)
+}
+
+/// The harness after `harness.group`: a cable or a pair of wires, or a shield over wires and
+/// groups. A wire is in at most one cable and one pair, and an item under at most one shield.
+fn group(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
+    if harness.groups.len() >= MAX_ITEMS {
+        return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} groups.")));
+    }
+    let kind_name = params["kind"].as_str().unwrap_or_default();
+    let members = group_members(harness, &kind(kind_name), &params["members"], None)?;
     let (kind, prefix) = match kind_name {
         "cable" => (GroupKind::Cable { jacket_od_um: params["jacket_od_um"].as_i64().unwrap_or(0) }, "C"),
         "pair" => {
@@ -972,6 +1000,54 @@ fn add_splice(harness: &Harness, params: &Value) -> Result<Harness, CommandError
         }
     }
     next.splices.push(super::model::Splice { id: splice, designator, item: item_part(params)?, node: None });
+    Ok(next)
+}
+
+/// The harness after `harness.split_wire`: a new splice on the wire. The wire keeps its `from`
+/// end and now ends at the splice; a new wire of the same spec, colour and net runs from the
+/// splice to the old `to` end and is in no group. Each half takes half the length and tolerance
+/// as a typed one, the strip and slack of its own old end, and no route.
+fn split_wire(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
+    let reference = params["wire"].as_str().unwrap_or_default();
+    let wire = harness.wire(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No wire {reference} in this harness.")))?;
+    if harness.wires.len() >= MAX_ITEMS || harness.splices.len() >= MAX_ITEMS {
+        return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} wires and {MAX_ITEMS} splices.")));
+    }
+    let designator = new_designator(harness, params, "W")?;
+    let splice = super::model::Splice {
+        id: crate::fresh_id()?,
+        designator: next_designator("S", harness.designators().chain([designator.as_str()])),
+        item: ItemPart::default(),
+        node: None,
+    };
+    let half = |length: Length, second: bool| {
+        let part = |um: Um| if second { um - um / 2 } else { um / 2 };
+        Length { nominal_um: part(length.nominal_um), plus_um: part(length.plus_um), minus_um: part(length.minus_um), source: LengthSource::Typed }
+    };
+    let far = Wire {
+        id: crate::fresh_id()?,
+        designator,
+        from: End::Splice { splice: splice.id },
+        length: wire.length.map(|length| half(length, true)),
+        path: Vec::new(),
+        group: None,
+        strip_um: [0, wire.strip_um[1]],
+        slack_um: [0, wire.slack_um[1]],
+        waypoints: Vec::new(),
+        idents: Vec::new(),
+        ..wire.clone()
+    };
+    let mut next = harness.clone();
+    if let Some(near) = next.wires.iter_mut().find(|item| item.id == wire.id) {
+        near.to = End::Splice { splice: splice.id };
+        near.length = wire.length.map(|length| half(length, false));
+        near.path.clear();
+        near.strip_um[1] = 0;
+        near.slack_um[1] = 0;
+        near.waypoints.clear();
+    }
+    next.wires.push(far);
+    next.splices.push(splice);
     Ok(next)
 }
 
@@ -1192,8 +1268,8 @@ impl Session {
                 original.group_candidate()?.with_harness(harness)
             }
             ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS | ADD_ACCESSORY | IMPORT_FROMTO | PLUG_FROM_BOARD | MATE | GROUP | ADD_SPLICE
-            | SET_CAVITY | ADD_NODE | ADD_SEGMENT | ROUTE_WIRE | SPLIT_SEGMENT | MOVE_CONNECTIONS | SET_WAYPOINTS | FIT_SEGMENT | DRESS
-            | SYNC_BOARDS | ADD_VARIANT | SET_VARIANT | RELEASE | SET_SIGNALS | ADD_INLINE | ADD_NOTE | FRAME => {
+            | SET_CAVITY | ADD_NODE | ADD_SEGMENT | ROUTE_WIRE | SPLIT_SEGMENT | MOVE_CONNECTIONS | SET_WAYPOINTS | FIT_SEGMENT | AUTO_LAYOUT
+            | SPLIT_WIRE | DRESS | SYNC_BOARDS | ADD_VARIANT | SET_VARIANT | RELEASE | SET_SIGNALS | ADD_INLINE | ADD_NOTE | FRAME => {
                 let id = resolve(original, params)?;
                 let Some(harness) = original.harness(id) else { return Err(CommandError::InvalidParams("Unknown harness.".into())) };
                 let mut next = match command {
@@ -1225,6 +1301,8 @@ impl Session {
                     MOVE_CONNECTIONS => super::drawing::move_connections(harness, params)?,
                     SET_WAYPOINTS => super::drawing::set_waypoints(harness, params)?,
                     FIT_SEGMENT => super::drawing::fit_segment(harness, params)?,
+                    AUTO_LAYOUT => super::drawing::auto_layout(harness)?,
+                    SPLIT_WIRE => split_wire(harness, params)?,
                     DRESS => dress(harness, &self.libraries, params)?,
                     SYNC_BOARDS => super::sync::apply(original, harness),
                     ADD_VARIANT => super::variant::add(harness, params)?,

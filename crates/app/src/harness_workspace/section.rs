@@ -9,18 +9,13 @@ use crate::keymap::{
     HARNESS_VIEW_DASH, HARNESS_VIEW_FIT, HARNESS_VIEW_IDS, HARNESS_VIEW_INLINE, HARNESS_VIEW_NET, HARNESS_VIEW_PARTS, HARNESS_VIEW_SCALE,
     HARNESS_VIEW_WARNINGS,
 };
-use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use pcbcraft_engine::harness::{Harness, check::cross_section_milli, model::End};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// The dot on a plug, wire or segment with a check finding.
-pub(crate) const WARNING: Color32 = Color32::from_rgb(224, 74, 58);
-/// A covering fill or clip range inside the check limits.
-const GOOD: Color32 = Color32::from_rgb(63, 163, 91);
-/// A covering fill or clip range outside the check limits.
-const AMBER: Color32 = Color32::from_rgb(224, 154, 42);
-const COPPER: Color32 = Color32::from_rgb(200, 127, 58);
+pub(crate) use pcbcraft_chrome::theme::harness::FINDING as WARNING;
+use pcbcraft_chrome::theme::harness::{AMBER, COPPER, GOOD};
 /// The card width and the side of its drawing, in points.
 const CARD_WIDTH: f32 = 210.0;
 const DRAWING: f32 = 140.0;
@@ -44,18 +39,23 @@ pub(crate) struct Toggles {
     pub(crate) inline: bool,
     /// Hatch the layout segments drawn off their length, each with a Fit button.
     pub(crate) scale: bool,
+    /// Draw a cable on the wiring canvas as one jacket line, its cores fanning out at the plugs.
+    pub(crate) cables: bool,
 }
+
+/// The Cables toggle's action; it has no key.
+pub(crate) const VIEW_CABLES: &str = "harness.view.cables";
 
 impl Default for Toggles {
     fn default() -> Self {
-        Self { net: false, dash: true, parts: true, ids: true, warnings: true, inline: true, scale: false }
+        Self { net: false, dash: true, parts: true, ids: true, warnings: true, inline: true, scale: false, cables: true }
     }
 }
 
 impl Toggles {
     /// The toggles for `app.inspect_editor`.
     pub(crate) fn inspect(&self) -> Value {
-        json!({"net":self.net,"dash":self.dash,"parts":self.parts,"ids":self.ids,"warnings":self.warnings,"inline":self.inline,"scale":self.scale})
+        json!({"net":self.net,"dash":self.dash,"parts":self.parts,"ids":self.ids,"warnings":self.warnings,"inline":self.inline,"scale":self.scale,"cables":self.cables})
     }
 
     /// Flip the toggle of key action `action`; false for an action that is not a toggle.
@@ -68,6 +68,7 @@ impl Toggles {
             HARNESS_VIEW_WARNINGS => &mut self.warnings,
             HARNESS_VIEW_INLINE => &mut self.inline,
             HARNESS_VIEW_SCALE => &mut self.scale,
+            VIEW_CABLES => &mut self.cables,
             _ => return false,
         };
         *field = !*field;
@@ -85,6 +86,8 @@ pub(crate) struct Overlay {
     pub(crate) traced: Vec<String>,
     /// What each plug loads by its part configuration, with its part's drawing.
     pub(crate) loads: Vec<pcbcraft_engine::harness::config::PlugLoads>,
+    /// The scope of the pane's right-click menu rows: `canvas_menu:<view>:harness`.
+    pub(crate) menu: String,
 }
 
 /// The wires that share a non-empty net or a splice with a chosen wire, the chosen ones included.
@@ -214,7 +217,11 @@ pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool) ->
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (text, handle) =
                     if pinned { ("Unpin", format!("harness.section.unpin.{name}")) } else { ("Pin", "harness.section.pin".to_owned()) };
-                let button = ui.small_button(text).on_hover_text(if pinned { "Remove this card" } else { "Keep this card beside the bundle" });
+                let button = pcbcraft_chrome::controls::small_button(ui, text).on_hover_text(if pinned {
+                    "Remove this card"
+                } else {
+                    "Keep this card beside the bundle"
+                });
                 pcbcraft_chrome::automation::publish(ui, &button, handle);
                 if button.clicked() {
                     action = Some(if pinned { Action::Unpin(segment) } else { Action::Pin(segment) });
@@ -282,7 +289,7 @@ pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool) ->
 }
 
 /// The view toggle row, in order: its key action, label and what it does.
-const TOGGLES: [(&str, &str, &str); 8] = [
+const TOGGLES: [(&str, &str, &str); 9] = [
     (HARNESS_VIEW_FIT, "Fit", "Fit the whole harness in view"),
     (HARNESS_VIEW_NET, "Net", "Light every wire on the selected wire's net"),
     (HARNESS_VIEW_DASH, "Dash", "Draw unrouted wires dashed"),
@@ -291,6 +298,7 @@ const TOGGLES: [(&str, &str, &str); 8] = [
     (HARNESS_VIEW_WARNINGS, "Warnings", "Mark items with check findings"),
     (HARNESS_VIEW_INLINE, "Inline", "Show splices, clips and labels"),
     (HARNESS_VIEW_SCALE, "Scale", "Hatch segments drawn off their length, with a Fit button on each"),
+    (VIEW_CABLES, "Cables", "Draw a cable as one jacket line, its cores fanning out at the plugs"),
 ];
 
 /// Add the view toggles to the row `ui` lays out; returns the key action clicked. Fit is on the
@@ -304,13 +312,14 @@ pub(super) fn show_toggles(ui: &mut Ui, view: &Toggles, keys: &crate::keymap::Ke
         HARNESS_VIEW_WARNINGS => view.warnings,
         HARNESS_VIEW_INLINE => view.inline,
         HARNESS_VIEW_SCALE => view.scale,
+        VIEW_CABLES => view.cables,
         _ => false,
     };
     let mut clicked = None;
     for &(action, label, what) in TOGGLES.iter().filter(|(action, ..)| *action != HARNESS_VIEW_FIT) {
         let hint = keys.display_for(action).map_or(what.to_owned(), |key| format!("{what} ({key})"));
-        let button = ui.add(egui::Button::selectable(on(action), label).small()).on_hover_text(hint);
-        pcbcraft_chrome::automation::publish(ui, &button, format!("harness.view.{}", action.trim_start_matches("harness.view.")));
+        // The shared checkbox, as the Schematic's view options are drawn.
+        let button = pcbcraft_chrome::controls::named_checkbox(ui, &mut on(action), label, action).on_hover_text(hint);
         if button.clicked() {
             clicked = Some(action);
         }
@@ -328,6 +337,9 @@ mod tests {
         for (action, ..) in TOGGLES {
             assert_eq!(view.flip(action), action != HARNESS_VIEW_FIT, "{action}");
         }
-        assert_eq!(view.inspect(), json!({"net":true,"dash":false,"parts":false,"ids":false,"warnings":false,"inline":false,"scale":true}));
+        assert_eq!(
+            view.inspect(),
+            json!({"net":true,"dash":false,"parts":false,"ids":false,"warnings":false,"inline":false,"scale":true,"cables":false})
+        );
     }
 }

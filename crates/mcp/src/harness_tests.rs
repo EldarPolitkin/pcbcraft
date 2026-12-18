@@ -267,7 +267,7 @@ fn harness_check_share_live_and_headless_behavior() {
     let report = live(&mut editor, CHECK, json!({"harness":"Lead"}));
     let other = headless(&mut backend, CHECK, json!({"harness":"Lead"}));
     assert_eq!((&report["findings"], &report["counts"]), (&other["findings"], &other["counts"]));
-    assert_eq!(report["rules"], 13);
+    assert_eq!(report["rules"], 14);
     assert_eq!(report["counts"]["error"], 1, "{report}");
     assert_eq!(report["findings"][0]["code"], "open_end");
     assert_eq!(report["findings"][0]["location"], "X1:1");
@@ -667,7 +667,7 @@ fn every_harness_command_is_a_live_mcp_tool() {
     let live_catalog = call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap();
     let live_ids: Vec<&str> = live_catalog.as_array().unwrap().iter().filter_map(|entry| entry["id"].as_str()).collect();
     let harness: Vec<&str> = pcbcraft_engine::catalog().iter().map(|command| command.id).filter(|id| id.starts_with("harness.")).collect();
-    assert_eq!(harness.len(), 40, "{harness:?}");
+    assert_eq!(harness.len(), 42, "{harness:?}");
     for id in harness {
         assert!(!pcbcraft_engine::headless_only(id), "{id} is headless only");
         assert!(live_ids.contains(&id), "{id} missing from the live catalog");

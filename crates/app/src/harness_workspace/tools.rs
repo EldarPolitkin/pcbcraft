@@ -147,8 +147,8 @@ pub(crate) mod ribbon {
         HARNESS_SEGMENT, HARNESS_SELECT, HARNESS_SPLICE, HARNESS_TERMINAL, HARNESS_TRACE, HARNESS_WIRE,
     };
     use pcbcraft_engine::harness::commands::{
-        ADD_INLINE, ADD_NOTE, ADD_VARIANT, CREATE, DELETE_ITEMS, EXPORT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, PLUG_FROM_BOARD,
-        RELEASE, REVIEW_BOARDS, SET_ITEM, SET_WAYPOINTS,
+        ADD_INLINE, ADD_NOTE, ADD_VARIANT, AUTO_LAYOUT, CREATE, DELETE_ITEMS, EXPORT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT,
+        PLUG_FROM_BOARD, RELEASE, REVIEW_BOARDS, SET_ITEM, SET_WAYPOINTS,
     };
 
     /// Every Harness ribbon handle and what it runs: a `harness.*` engine command, a window command,
@@ -175,6 +175,7 @@ pub(crate) mod ribbon {
         ("toolbar:Topology:Segment", HARNESS_SEGMENT),
         ("toolbar:Topology:Route", HARNESS_ROUTE),
         ("toolbar:Topology:Tidy", SET_WAYPOINTS),
+        ("toolbar:Topology:Auto layout", AUTO_LAYOUT),
         ("toolbar:Dress:Covering", HARNESS_COVERING),
         ("toolbar:Dress:Clip", HARNESS_CLIP),
         ("toolbar:Dress:Label", HARNESS_LABEL),
