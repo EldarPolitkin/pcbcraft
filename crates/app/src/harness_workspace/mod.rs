@@ -13,8 +13,9 @@ pub(crate) mod tools;
 use crate::{Dialog, PcbApp, ViewId, editor_windows, keymap};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
-    ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CHECK, CREATE, CROSS_SECTION, DELETE_ITEMS, DRESS,
-    EXPORT, FRAME, GROUP, MOVE_CONNECTIONS, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
+    ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CAVITY_LOADS, CHECK, CREATE, CROSS_SECTION,
+    DELETE_ITEMS, DRESS, EXPORT, FRAME, GROUP, MOVE_CONNECTIONS, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_WAYPOINTS,
+    SPLIT_SEGMENT, TRACE,
 };
 use pcbcraft_engine::harness::{Harness, model::End};
 use serde_json::json;
@@ -906,6 +907,12 @@ impl PcbApp {
             warned,
             lit: shown.as_ref().filter(|_| view.net).map(|harness| section::net_lit(harness, &chosen)).unwrap_or_default(),
             traced,
+            // shortcut: the read-only cavity loads run on every painted frame, like the cross sections; cache them by revision if large harnesses make it slow.
+            loads: selected
+                .filter(|_| shown.is_some())
+                .and_then(|harness| self.session.execute(CAVITY_LOADS, &json!({"harness": harness, "variant": variant})).ok())
+                .and_then(|reply| serde_json::from_value(reply["plugs"].clone()).ok())
+                .unwrap_or_default(),
         };
         // shortcut: the read-only cross sections run on every painted frame, like the preview; cache them by revision if large harnesses make it slow.
         let mut cross_section = |segment: Uuid| {

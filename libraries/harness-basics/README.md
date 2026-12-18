@@ -2,7 +2,10 @@
 
 Generic parts for the Harness workspace: wire specs, connector housings (one sealed, naming a
 cavity plug for empty cavities) and a ring terminal,
-with the categories their fields come from. A sealed crimp contact states its wire and seal ranges and the braided sleeve its minimum bend radius, for `harness.check`. The parts have no symbol and no package; a harness
+with the categories their fields come from. Two sealed crimp contacts cover 20 and 24 AWG.
+`configurations/` holds harness sidecars (`pcbcraft-harness-part/1`): the sealed 4-way housing's
+named accessory lists (`Sealed`, `Sealed with boot`) with their per-cavity contact, seal and cavity
+plug rules, and its own to-scale outline and mating face. A sealed crimp contact states its wire and seal ranges and the braided sleeve its minimum bend radius, for `harness.check`. The parts have no symbol and no package; a harness
 item refers to them for its gauge, outer diameter and description.
 
 - **Wire** (`harness-wire`): gauge in AWG or a cross-section in thousandths of a square

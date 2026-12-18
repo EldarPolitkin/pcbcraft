@@ -962,6 +962,7 @@ fn harness_cases(coverage: &mut Coverage) {
         &[
             ("harness.list", Payload("harnesses"), json!({})),
             ("harness.cross_section", Payload("wires"), json!({"harness":harness,"segment":"N1-N2"})),
+            ("harness.cavity_loads", Payload("plugs"), json!({"harness":harness})),
             ("harness.inspect", Payload("harness"), json!({"harness":harness})),
             ("harness.bom", Payload("rows"), json!({"harness":harness})),
             ("harness.check", Payload("findings"), json!({"harness":harness})),

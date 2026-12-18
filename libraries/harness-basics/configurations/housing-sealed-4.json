@@ -1,0 +1,38 @@
+{
+  "format": "pcbcraft-harness-part/1",
+  "part": {"library": "harness-basics", "id": "housing-sealed-4", "revision": 1},
+  "drawing": {
+    "outline_um": [[0, 0], [16000, 0], [16000, 8000], [1500, 8000], [0, 6500]],
+    "cavities": [
+      {"name": "1", "at_um": [2750, 4000], "d_um": 1800, "size": "1.5"},
+      {"name": "2", "at_um": [6250, 4000], "d_um": 1800, "size": "1.5"},
+      {"name": "3", "at_um": [9750, 4000], "d_um": 1800, "size": "1.5"},
+      {"name": "4", "at_um": [13250, 4000], "d_um": 1800, "size": "1.5"}
+    ]
+  },
+  "configurations": [
+    {
+      "name": "Sealed",
+      "items": [
+        {"kind": "lock", "item": {"description": "Secondary lock, generic sealed 4-way"}},
+        {"kind": "contact", "item": {"part": {"library": "harness-basics", "id": "contact-sealed-20", "revision": 1}}, "when": {"connected": true, "size": "1.5", "cross_section": [500, 1000]}},
+        {"kind": "contact", "item": {"part": {"library": "harness-basics", "id": "contact-sealed-24", "revision": 1}}, "when": {"connected": true, "size": "1.5", "cross_section": [120, 350]}},
+        {"kind": "seal", "item": {"description": "Single-wire seal, wire 1.35-2 mm"}, "when": {"connected": true, "od_um": [1350, 2000]}},
+        {"kind": "seal", "item": {"description": "Single-wire seal, wire 0.9-1.35 mm"}, "when": {"connected": true, "od_um": [900, 1349]}},
+        {"kind": "plug", "item": {"description": "Cavity plug, generic sealed"}, "when": {"connected": false}}
+      ]
+    },
+    {
+      "name": "Sealed with boot",
+      "items": [
+        {"kind": "lock", "item": {"description": "Secondary lock, generic sealed 4-way"}},
+        {"kind": "boot", "item": {"description": "Rear boot, generic 4-way"}},
+        {"kind": "contact", "item": {"part": {"library": "harness-basics", "id": "contact-sealed-20", "revision": 1}}, "when": {"connected": true, "size": "1.5", "cross_section": [500, 1000]}},
+        {"kind": "contact", "item": {"part": {"library": "harness-basics", "id": "contact-sealed-24", "revision": 1}}, "when": {"connected": true, "size": "1.5", "cross_section": [120, 350]}},
+        {"kind": "seal", "item": {"description": "Single-wire seal, wire 1.35-2 mm"}, "when": {"connected": true, "od_um": [1350, 2000]}},
+        {"kind": "seal", "item": {"description": "Single-wire seal, wire 0.9-1.35 mm"}, "when": {"connected": true, "od_um": [900, 1349]}},
+        {"kind": "plug", "item": {"description": "Cavity plug, generic sealed"}, "when": {"connected": false}}
+      ]
+    }
+  ]
+}

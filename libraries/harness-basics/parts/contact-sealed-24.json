@@ -1,0 +1,19 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "harness-basics",
+  "id": "contact-sealed-24",
+  "revision": 1,
+  "name": "Sealed crimp contact 24 AWG",
+  "license": "MIT OR Apache-2.0",
+  "source": {"kind": "original", "reference": "PCBcraft harness basics", "locator": "libraries/harness-basics"},
+  "category": {"definition": {"library": "harness-basics", "id": "contact", "revision": 1}},
+  "fixed_parameters": {
+    "harness-basics:cross-section-min": {"type": "integer", "value": 120},
+    "harness-basics:cross-section-max": {"type": "integer", "value": 350},
+    "harness-basics:seal-od-min": {"type": "quantity", "value": "0.0009", "unit": "m"},
+    "harness-basics:seal-od-max": {"type": "quantity", "value": "0.00135", "unit": "m"}
+  },
+  "packages": {},
+  "description": "Generic crimp contact with a single-wire seal, 0.12-0.35 mm2, wire 0.9-1.35 mm",
+  "keywords": ["contact", "crimp", "seal", "harness"]
+}

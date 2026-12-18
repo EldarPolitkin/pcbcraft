@@ -1,9 +1,10 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
     commands::{
-        ADD_ACCESSORY, ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CHECK, CREATE, CROSS_SECTION,
-        DELETE, DELETE_ITEMS, DRESS, EXPORT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, MOVE_CONNECTIONS, PLUG_FROM_BOARD,
-        RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_VARIANT, SET_WAYPOINTS, SPLIT_SEGMENT, SYNC_BOARDS, TRACE,
+        ADD_ACCESSORY, ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CAVITY_LOADS, CHECK, CREATE,
+        CROSS_SECTION, DELETE, DELETE_ITEMS, DRESS, EXPORT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, MOVE_CONNECTIONS,
+        PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_VARIANT, SET_WAYPOINTS, SPLIT_SEGMENT,
+        SYNC_BOARDS, TRACE,
     },
     model::{
         Accessory, Cavity, Clip, Covering, CoveringKind, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource,
@@ -51,8 +52,12 @@ fn add_accessory(harness: &Harness, params: &Value) -> Result<Harness, CommandEr
     let reference = params["plug"].as_str().unwrap_or_default();
     let plug = harness.plug(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No plug {reference} in this harness.")))?;
     let qty = qty(&params["qty"]).ok_or_else(|| CommandError::InvalidParams("`qty` must be a count, or populated, cavities or empty.".into()))?;
-    let item =
-        ItemPart { part: None, description: text(params, "description"), manufacturer: text(params, "manufacturer"), mpn: text(params, "mpn") };
+    let item = ItemPart {
+        description: text(params, "description"),
+        manufacturer: text(params, "manufacturer"),
+        mpn: text(params, "mpn"),
+        ..ItemPart::default()
+    };
     let mut next = harness.clone();
     if let Some(slot) = next.plugs.iter_mut().find(|item| item.id == plug.id) {
         slot.accessories.push(Accessory { item, qty, unit: text(params, "unit") });
@@ -158,6 +163,7 @@ fn new_plug(harness: &Harness, params: &Value) -> Result<Plug, CommandError> {
         description: text(params, "description"),
         manufacturer: text(params, "manufacturer"),
         mpn: text(params, "mpn"),
+        ..ItemPart::default()
     };
     Ok(Plug {
         id: crate::fresh_id()?,
@@ -301,8 +307,19 @@ fn set_plug(harness: &Harness, mut plug: Plug, fields: &Map<String, Value>) -> R
                     plug.cavities.retain(|cavity| cavity.name != SHELL);
                 }
             }
+            "config" if value.is_null() => plug.item.config.clear(),
+            "config" => plug.item.config = field_text(name, value)?,
             other => return Err(refuse("harness.unknown_field", format!("A plug has no field {other}."))),
         }
+    }
+    // Checked last, so a part and its configuration can change in one call.
+    let offered = super::config::configurations(&plug);
+    if !plug.item.config.is_empty() && !offered.contains(&plug.item.config) {
+        let names = if offered.is_empty() { "none".to_owned() } else { offered.join(", ") };
+        return Err(refuse(
+            "harness.unknown_config",
+            format!("{} has no configuration {}; its part offers {names}.", plug.designator, plug.item.config),
+        ));
     }
     Ok(plug)
 }
@@ -814,6 +831,7 @@ pub(super) fn item_part(params: &Value) -> Result<ItemPart, CommandError> {
         description: text(params, "description"),
         manufacturer: text(params, "manufacturer"),
         mpn: text(params, "mpn"),
+        ..ItemPart::default()
     })
 }
 
@@ -1204,8 +1222,8 @@ impl Session {
     /// Answer `harness.list` (ID, name, revision and item counts per harness), `harness.inspect`
     /// (one harness in full), `harness.bom` (its BOM rows), `harness.export` (one output file) or
     /// `harness.check` (the check report), `harness.follow_signal` (the hops of a signal) or
-    /// `harness.review_boards` (the board changes) or `harness.cross_section` (one segment's packed
-    /// wires), with the session revision.
+    /// `harness.review_boards` (the board changes), `harness.cross_section` (one segment's packed
+    /// wires) or `harness.cavity_loads` (each plug's configured loads), with the session revision.
     pub(crate) fn harness_query(&self, command: &str, params: &Value) -> Result<Value, CommandError> {
         let project = self.open_project()?;
         if matches!(command, TRACE | REVIEW_BOARDS) {
@@ -1215,6 +1233,24 @@ impl Session {
             }
             let changes: Vec<Value> = super::sync::diff(project, harness).iter().map(super::sync::Change::reply).collect();
             return Ok(json!({"revision":self.revision(),"changes":changes}));
+        }
+        if command == CAVITY_LOADS {
+            let id = resolve(project, params)?;
+            let harness = project.inspected_harness(id).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
+            let harness = super::variant::chosen(harness, params)?;
+            let wanted = params["plug"].as_str().filter(|plug| !plug.is_empty());
+            if let Some(reference) = wanted
+                && harness.plug(reference).is_none()
+            {
+                return Err(refuse("harness.unknown_item", format!("No plug {reference} in this harness.")));
+            }
+            let plugs: Vec<_> = harness
+                .plugs
+                .iter()
+                .filter(|plug| wanted.is_none_or(|reference| harness.plug(reference).is_some_and(|found| found.id == plug.id)))
+                .map(|plug| super::config::plug_loads(&harness, &self.libraries, plug))
+                .collect();
+            return Ok(json!({"revision":self.revision(),"plugs":plugs}));
         }
         if command == CROSS_SECTION {
             let id = resolve(project, params)?;

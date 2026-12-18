@@ -1089,6 +1089,34 @@
         "type": "object"
       }
     },
+    "harness.cavity_loads": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "plug": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 200,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
     "harness.check": {
       "params": {
         "additionalProperties": false,

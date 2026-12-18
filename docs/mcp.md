@@ -781,6 +781,12 @@ packed `diameter_um` and `count`, plus each covering's `fill` and each clip's
 `range_um`, with `ok` true inside the check limits and false outside. Seven
 equal wires pack as a hexagon three diameters across. It only reads.
 
+`harness.cavity_loads` reads what each plug loads by its part configuration
+(`harness.set_item` `config`): the once-per-plug accessories, each cavity's
+contact, seal and cavity plug with `auto` false when set by hand, the cavity's
+wire and colour, and the part's to-scale `drawing` (outline and mating-face
+cavities, null when the part has none). It only reads.
+
 `harness.bom` lists a harness BOM in WireViz columns and `harness.export`
 returns one output as a file: `bom`, `loading_tables`, `formboard` (1:1 tiled
 A3 PDF), `test_netlist`, `cut_list` or `labels`, in the formats each takes

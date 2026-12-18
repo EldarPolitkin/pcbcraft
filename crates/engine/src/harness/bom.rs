@@ -2,8 +2,9 @@
 //! description, unit, manufacturer and MPN, as WireViz groups and sorts its own BOM. Plugs list
 //! one each; accessories list their count, a per-cavity multiplier counted on the plug; wires
 //! list the sum of their lengths in metres. A multicore cable lists as one `Cable, N x gauge` row
-//! of its longest member's length, and its members list no rows of their own. Cavity contacts
-//! and cavity plugs list one per cavity. Coverings list their length in metres under the segment's
+//! of its longest member's length, and its members list no rows of their own. Cavity contacts,
+//! seals and cavity plugs list one per cavity, as the plug's part configuration loads them (a
+//! hand-set contact or plug wins), and the configuration's other accessories their count. Coverings list their length in metres under the segment's
 //! name; clips and labels list one each, as do diodes, resistors and device frames with a part.
 //! A shell cavity counts as no pin. Quantities print with up to three decimals and no
 //! trailing zeros, and designators join in natural order.
@@ -110,15 +111,10 @@ pub(crate) fn grid(harness: &Harness, libraries: &Catalog) -> Grid {
             let count = accessory_count(harness, plug, accessory.qty);
             add(accessory.item.description.clone(), &accessory.unit, &accessory.item, count.saturating_mul(1000), &plug.designator);
         }
-        for contact in plug.cavities.iter().filter_map(|cavity| cavity.contact.as_ref()) {
-            add(contact.description.clone(), "pcs", contact, 1000, &plug.designator);
-        }
-        let plugged = plug.cavities.iter().filter(|cavity| cavity.plugged).count();
-        if plugged > 0
-            && let Some(description) = cavity_plug(libraries, plug)
-        {
-            let item = ItemPart { description: description.clone(), ..ItemPart::default() };
-            add(description, "pcs", &item, i64::try_from(plugged).unwrap_or(i64::MAX).saturating_mul(1000), &plug.designator);
+        // The configuration's accessories, then each cavity's contact, seal and cavity plug.
+        let loads = super::config::plug_loads(harness, libraries, plug);
+        for load in loads.accessories.iter().chain(loads.cavities.iter().flat_map(|cavity| cavity.loads.iter())) {
+            add(load.item.description.clone(), "pcs", &load.item, i64::from(load.qty).saturating_mul(1000), &plug.designator);
         }
     }
     let mut in_cable = BTreeSet::new();

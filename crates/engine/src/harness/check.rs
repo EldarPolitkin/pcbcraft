@@ -124,12 +124,19 @@ fn mm2(milli: i64) -> String {
     format!("{} mm²", text.trim_end_matches('0').trim_end_matches('.'))
 }
 
-/// The fields of the contact in `plug`'s cavity `cavity`: the cavity's contact part, else the
-/// plug's own part for a terminal (a ring terminal is its own contact).
-fn contact_fields(libraries: &Catalog, plug: &Plug, cavity: &str) -> Option<BTreeMap<String, PartValue>> {
-    let contact = plug.cavity(Some(cavity))?.contact.as_ref().and_then(|item| item.part.as_ref());
-    let part = contact.or(if plug.kind == PlugKind::Terminal { plug.item.part.as_ref() } else { None })?;
-    fields(libraries, part)
+/// The fields of the contact in `plug`'s cavity `cavity` and whether a person set it by hand: the
+/// cavity's contact part, else the one the plug's part configuration loads, else the plug's own
+/// part for a terminal (a ring terminal is its own contact).
+fn contact_fields(harness: &Harness, libraries: &Catalog, plug: &Plug, cavity: &str) -> Option<(BTreeMap<String, PartValue>, bool)> {
+    let hand = plug.cavity(Some(cavity))?.contact.as_ref().and_then(|item| item.part.clone());
+    let auto = || {
+        let loads = super::config::plug_loads(harness, libraries, plug);
+        let cavity = loads.cavities.into_iter().find(|load| load.cavity == cavity)?;
+        cavity.loads.into_iter().find(|load| load.kind == super::config::AccessoryKind::Contact).and_then(|load| load.item.part)
+    };
+    let set_by_hand = hand.is_some();
+    let part = hand.or_else(auto).or(if plug.kind == PlugKind::Terminal { plug.item.part.clone() } else { None })?;
+    fields(libraries, &part).map(|fields| (fields, set_by_hand))
 }
 
 /// Run every rule on `harness` in `project`, sorted.
@@ -263,7 +270,8 @@ fn contacts(harness: &Harness, libraries: &Catalog, report: &mut Report) {
         for end in [&wire.from, &wire.to] {
             let End::Cavity { plug, cavity } = end else { continue };
             let Some(item) = harness.plugs.iter().find(|item| item.id == *plug) else { continue };
-            let Some(fields) = contact_fields(libraries, item, cavity) else { continue };
+            let Some((fields, set_by_hand)) = contact_fields(harness, libraries, item, cavity) else { continue };
+            let by_hand = if set_by_hand { " The contact is set by hand." } else { "" };
             let location = harness.end_text(end);
             let items = vec![wire.id, item.id];
             let designators = vec![wire.designator.clone(), item.designator.clone()];
@@ -271,8 +279,14 @@ fn contacts(harness: &Harness, libraries: &Catalog, report: &mut Report) {
             if let (Some(low), Some(high)) = (integer(&fields, CROSS_SECTION_MIN), integer(&fields, CROSS_SECTION_MAX))
                 && !(low..=high).contains(&area)
             {
-                let message =
-                    format!("{} is {} ({}); the {location} contact takes {} to {}.", wire.designator, wire.gauge, mm2(area), mm2(low), mm2(high));
+                let message = format!(
+                    "{} is {} ({}); the {location} contact takes {} to {}.{by_hand}",
+                    wire.designator,
+                    wire.gauge,
+                    mm2(area),
+                    mm2(low),
+                    mm2(high)
+                );
                 report.add("contact_range", Severity::Warning, message, items.clone(), designators.clone(), location.clone());
             }
             if let (Some(od), Some(low), Some(high)) = (wire.od_um, length(&fields, SEAL_OD_MIN), length(&fields, SEAL_OD_MAX))

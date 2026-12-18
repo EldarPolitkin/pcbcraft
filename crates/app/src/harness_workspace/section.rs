@@ -79,6 +79,8 @@ pub(crate) struct Overlay {
     pub(crate) warned: Vec<Uuid>,
     pub(crate) lit: Vec<Uuid>,
     pub(crate) traced: Vec<String>,
+    /// What each plug loads by its part configuration, with its part's drawing.
+    pub(crate) loads: Vec<pcbcraft_engine::harness::config::PlugLoads>,
 }
 
 /// The wires that share a non-empty net or a splice with a chosen wire, the chosen ones included.

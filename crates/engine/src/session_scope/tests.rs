@@ -208,7 +208,8 @@ fn catalog_reads_succeed_and_authoring_commands_are_refused() {
             | crate::harness::commands::CHECK
             | crate::harness::commands::TRACE
             | crate::harness::commands::REVIEW_BOARDS
-            | crate::harness::commands::CROSS_SECTION => {
+            | crate::harness::commands::CROSS_SECTION
+            | crate::harness::commands::CAVITY_LOADS => {
                 // A read: this fixture has no harness, so both hosts must give the same lookup
                 // failure, never a scope refusal. The successful inspect is in harness::tests.
                 let params = json!({"harness":"absent"});

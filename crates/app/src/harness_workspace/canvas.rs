@@ -49,6 +49,10 @@ const CELL: f32 = 52.0;
 const FRAME_BAR: f32 = 22.0;
 /// The widest a note's text runs before it wraps, in points.
 const NOTE_WIDTH: f32 = 180.0;
+/// The height of one part pill row under a card's cavities, in points.
+const PILL: f32 = 18.0;
+/// The width of the pinout card, in points.
+const PINOUT_WIDTH: f32 = 200.0;
 
 /// The painted colour of a wire colour code (DIN IEC 60757 two-letter codes, or a few names).
 /// Unknown codes paint grey.
@@ -115,6 +119,81 @@ impl Card {
     }
 }
 
+/// The mating-face pinout card of the chosen plug (or the plug a chosen wire ends on) whose part
+/// has a drawing: its outline to scale and a circle per cavity, ringed in the wire colour where a
+/// wire ends and filled in it where the wire (or the whole plug) is chosen. It docks in the corner
+/// of `area` that covers least of `taken`.
+fn pinout(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], overlay: &Overlay, taken: &[Rect]) {
+    let wires: Vec<&str> = harness.wires.iter().filter(|wire| chosen.contains(&wire.id)).map(|wire| wire.designator.as_str()).collect();
+    let Some((loads, drawing)) = overlay.loads.iter().find_map(|loads| {
+        let picked =
+            chosen.contains(&loads.plug) || loads.cavities.iter().any(|cavity| cavity.wire.as_deref().is_some_and(|wire| wires.contains(&wire)));
+        Some((loads, loads.drawing.as_ref().filter(|_| picked)?))
+    }) else {
+        return;
+    };
+    let t = pcbcraft_chrome::Tokens::get();
+    let (low_x, high_x) = drawing.outline_um.iter().fold((i64::MAX, i64::MIN), |(low, high), point| (low.min(point[0]), high.max(point[0])));
+    let (low_y, high_y) = drawing.outline_um.iter().fold((i64::MAX, i64::MIN), |(low, high), point| (low.min(point[1]), high.max(point[1])));
+    let scale = (PINOUT_WIDTH - 24.0) / (high_x - low_x).max(1) as f32;
+    let size = vec2(PINOUT_WIDTH, (high_y - low_y) as f32 * scale + 44.0);
+    // The low corners keep above the summary line and the view toggles, as the section card does.
+    let low = area.bottom() - ROW - 12.0 - size.y;
+    let (left, right) = (area.left() + 8.0, area.right() - 8.0 - size.x);
+    let corners = [Pos2::new(right, low), Pos2::new(right, area.top() + 8.0), Pos2::new(left, low), Pos2::new(left, area.top() + 8.0)];
+    let covered = |card: &Rect| taken.iter().map(|item| card.intersect(*item)).filter(|cut| cut.is_positive()).map(|cut| cut.area()).sum::<f32>();
+    let rect = corners.map(|min| Rect::from_min_size(min, size)).into_iter().min_by(|a, b| covered(a).total_cmp(&covered(b))).unwrap_or(area);
+    let card = ui.interact(rect, ui.scope_id().with("harness_pinout"), Sense::click());
+    pcbcraft_chrome::automation::publish(ui, &card, "harness.pinout.card");
+    let painter = ui.painter_at(rect);
+    painter.rect(rect, 6.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+    painter.text(
+        rect.left_top() + vec2(10.0, 8.0),
+        egui::Align2::LEFT_TOP,
+        format!("{} mating face", loads.designator),
+        egui::FontId::proportional(12.0),
+        t.text,
+    );
+    let origin = rect.left_top() + vec2(12.0, 32.0);
+    let at = |point: [i64; 2]| origin + vec2((point[0] - low_x) as f32 * scale, (point[1] - low_y) as f32 * scale);
+    let outline: Vec<Pos2> = drawing.outline_um.iter().map(|point| at(*point)).collect();
+    painter.add(egui::Shape::closed_line(outline, Stroke::new(1.5, t.text_dim)));
+    let whole = chosen.contains(&loads.plug);
+    for face in &drawing.cavities {
+        let center = at(face.at_um);
+        let radius = (face.d_um as f32 * scale / 2.0).max(6.0);
+        let cavity = loads.cavities.iter().find(|cavity| cavity.cavity == face.name);
+        let color = cavity.and_then(|cavity| cavity.color.as_deref()).map(wire_color);
+        let lit = cavity.and_then(|cavity| cavity.wire.as_deref()).is_some_and(|wire| whole || wires.contains(&wire));
+        let fill = if lit { color.unwrap_or(t.accent) } else { t.canvas };
+        painter.circle(center, radius, fill, Stroke::new(if color.is_some() { 2.0 } else { 1.0 }, color.unwrap_or(t.text_dim)));
+        painter.text(center + vec2(0.0, radius + 1.0), egui::Align2::CENTER_TOP, &face.name, egui::FontId::proportional(10.0), t.text_dim);
+        let pin = ui.interact(
+            Rect::from_center_size(center, Vec2::splat(radius * 2.0)),
+            ui.scope_id().with(("harness_pinout_pin", &face.name)),
+            Sense::hover(),
+        );
+        pcbcraft_chrome::automation::publish(ui, &pin, format!("harness.pinout.{}.{}", loads.designator, face.name));
+    }
+}
+
+/// The box of a wire label of `size` on `line`: just above (then below) a point a quarter of the
+/// way along, then further along and further off, at the first spot that meets no box in
+/// `taken`; at worst the first spot.
+fn wire_label_spot(line: &[Pos2], size: Vec2, taken: &[Rect]) -> Rect {
+    let spot = |fraction: f32, side: f32, push: f32| {
+        let (at, _) = super::layout::point_on(line, fraction);
+        Rect::from_center_size(at + vec2(0.0, side * (size.y / 2.0 + 4.0 + push)), size)
+    };
+    let spots = (0..4).flat_map(|push| {
+        [0.25, 0.35, 0.15, 0.45, 0.55, 0.65].into_iter().flat_map(move |fraction| [-1.0, 1.0].map(|side| (fraction, side, push as f32 * 8.0)))
+    });
+    spots
+        .map(|(fraction, side, push)| spot(fraction, side, push))
+        .find(|rect| taken.iter().all(|other| !other.intersects(*rect)))
+        .unwrap_or_else(|| spot(0.25, -1.0, 0.0))
+}
+
 /// The step `out` turned `degrees` clockwise on screen, in 90 degree steps.
 fn turned(out: Vec2, degrees: u16) -> Vec2 {
     (0..(degrees / 90) % 4).fold(out, |step, _| vec2(-step.y, step.x))
@@ -122,10 +201,28 @@ fn turned(out: Vec2, degrees: u16) -> Vec2 {
 
 /// The size of `plug`'s card: its own width (or the default), one row per cavity, or one cell
 /// per cavity across when `across`.
-fn card_size(plug: &Plug, across: bool) -> Vec2 {
+/// A card that runs down also takes `pills` part pill rows under its cavities.
+fn card_size(plug: &Plug, across: bool, pills: usize) -> Vec2 {
     let width = plug.card_width.map_or(BOX_WIDTH, |width| width as f32);
     let count = plug.cavities.len() as f32;
-    if across { vec2(width.max(CELL * count + 12.0), HEADER + 2.0 * ROW + 6.0) } else { vec2(width, HEADER + ROW * count + 6.0) }
+    if across {
+        vec2(width.max(CELL * count + 12.0), HEADER + 2.0 * ROW + 6.0)
+    } else {
+        vec2(width, HEADER + ROW * count + 6.0 + PILL * pills as f32)
+    }
+}
+
+/// The part pills of a plug's loads: one per item description and pick (automatic or by hand),
+/// in load order, with the count it takes.
+fn pill_groups(loads: &pcbcraft_engine::harness::config::PlugLoads) -> Vec<(String, bool, u32)> {
+    let mut groups: Vec<(String, bool, u32)> = Vec::new();
+    for load in loads.accessories.iter().chain(loads.cavities.iter().flat_map(|cavity| cavity.loads.iter())) {
+        match groups.iter_mut().find(|(text, auto, _)| *text == load.item.description && *auto == load.auto) {
+            Some(group) => group.2 += load.qty,
+            None => groups.push((load.item.description.clone(), load.auto, load.qty)),
+        }
+    }
+    groups
 }
 
 /// The connectors that stand in the right column: each one wired straight to a connector that
@@ -152,7 +249,7 @@ fn right_connectors(harness: &Harness) -> BTreeSet<Uuid> {
 /// terminals and connectors wired to the left column in the right column with their wires leaving
 /// left, each turned by its own rotation, in designator order, wrapping to a new column pair when
 /// a column is full.
-fn layout(harness: &Harness, area: Rect) -> BTreeMap<Uuid, Card> {
+fn layout(harness: &Harness, area: Rect, pills: &BTreeMap<Uuid, Vec<(String, bool, u32)>>) -> BTreeMap<Uuid, Card> {
     let right = right_connectors(harness);
     let mut cards = BTreeMap::new();
     // Room above the first card for a frame's header bar.
@@ -163,7 +260,8 @@ fn layout(harness: &Harness, area: Rect) -> BTreeMap<Uuid, Card> {
         let members = harness.plugs.iter().filter(|plug| (plug.kind == PlugKind::Terminal || right.contains(&plug.id)) == (column == 1));
         for plug in members {
             let out = turned(if column == 0 { vec2(1.0, 0.0) } else { vec2(-1.0, 0.0) }, plug.rotation);
-            let size = card_size(plug, out.y != 0.0);
+            // shortcut: a card turned 90 or 270 degrees shows no pills (its wires leave past where they would sit); give it a side strip if wanted.
+            let size = card_size(plug, out.y != 0.0, if out.y != 0.0 { 0 } else { pills.get(&plug.id).map_or(0, Vec::len) });
             let x = if column == 0 { area.left() + MARGIN } else { (area.right() - MARGIN - size.x).max(area.left() + MARGIN + BOX_WIDTH + 120.0) };
             if y + size.y > area.bottom() - MARGIN && y > top {
                 y = top;
@@ -483,7 +581,9 @@ pub(super) fn show(
     if harness.plugs.is_empty() {
         painter.text(area.center(), egui::Align2::CENTER_CENTER, "Add a plug from Capture > Place", egui::FontId::proportional(14.0), t.text_dim);
     }
-    let boxes = layout(harness, area);
+    let pills: BTreeMap<Uuid, Vec<(String, bool, u32)>> =
+        overlay.loads.iter().filter(|_| view.parts).map(|loads| (loads.plug, pill_groups(loads))).filter(|(_, groups)| !groups.is_empty()).collect();
+    let boxes = layout(harness, area, &pills);
     let frames = frame_rects(harness, &boxes);
     // The plugs of a collapsed frame are hidden; their wires end on the frame's bar.
     let hidden: BTreeMap<Uuid, &Frame> =
@@ -511,6 +611,8 @@ pub(super) fn show(
     let mut action = None;
     // Wires first, so plug boxes paint over their ends.
     let mut curves: BTreeMap<Uuid, Vec<Pos2>> = BTreeMap::new();
+    // Boxes a wire label keeps clear of: the cards, ident bands, inline parts and earlier labels.
+    let mut taken: Vec<Rect> = boxes.values().map(|card| card.rect.expand(2.0)).collect();
     for wire in &harness.wires {
         let ((a, a_out), (b, b_out), open) = match (end_point(&wire.from), end_point(&wire.to)) {
             (Some(a), Some(b)) => (a, b, None),
@@ -557,6 +659,7 @@ pub(super) fn show(
         for (text, at) in wire.idents.iter().zip([line.len() / 8, line.len() - 1 - line.len() / 8]) {
             let galley = painter.layout_no_wrap(text.clone(), egui::FontId::monospace(10.0), t.text);
             let band = Rect::from_center_size(line[at], galley.size() + vec2(6.0, 2.0));
+            taken.push(band);
             painter.rect(band, 2.0, t.panel, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
             painter.galley(band.min + vec2(3.0, 1.0), galley, t.text);
         }
@@ -569,19 +672,6 @@ pub(super) fn show(
                 painter.circle_filled(line[index], 3.5, t.accent);
             }
             ui.ctx().request_repaint();
-        }
-        let label = line[line.len() / 4];
-        if view.ids {
-            painter.text(label + vec2(0.0, -8.0), egui::Align2::CENTER_BOTTOM, &wire.designator, egui::FontId::proportional(12.0), t.text);
-        }
-        if view.warnings && overlay.warned.contains(&wire.id) {
-            painter.circle_filled(label + vec2(10.0, -14.0), 4.0, WARNING);
-        }
-        // A handle a quarter of the way along, where a click picks the wire (an Inline tool puts its part there).
-        let handle = ui.interact(Rect::from_center_size(label, vec2(12.0, 12.0)), ui.scope_id().with(("harness_wire", wire.id)), Sense::click());
-        pcbcraft_chrome::automation::publish(ui, &handle, format!("harness.canvas.wire.{}", wire.designator));
-        if handle.clicked() {
-            action = Some(Action::Select(Some(wire.id)));
         }
         curves.insert(wire.id, line);
     }
@@ -615,10 +705,30 @@ pub(super) fn show(
         let id_box = Rect::from_center_size(at - vec2(0.0, 22.0), galley.size() + vec2(8.0, 4.0));
         painter.rect(id_box, 2.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
         painter.galley(id_box.min + vec2(4.0, 2.0), galley, t.text);
+        taken.push(body.union(id_box));
         let response = ui.interact(body.union(id_box), ui.scope_id().with(("harness_inline", inline.id)), Sense::click());
         pcbcraft_chrome::automation::publish(ui, &response, format!("harness.canvas.inline.{}", inline.designator));
         if response.clicked() {
             action = Some(Action::Select(Some(inline.id)));
+        }
+    }
+    // Wire labels after the parts, each at the first free spot along its wire (as the layout
+    // places segment names); the label box is the handle where a click picks the wire.
+    for wire in &harness.wires {
+        let Some(line) = curves.get(&wire.id) else { continue };
+        let galley = painter.layout_no_wrap(wire.designator.clone(), egui::FontId::proportional(12.0), t.text);
+        let label = wire_label_spot(line, galley.size() + vec2(4.0, 2.0), &taken);
+        taken.push(label);
+        if view.ids {
+            painter.galley(label.min + vec2(2.0, 1.0), galley, t.text);
+        }
+        if view.warnings && overlay.warned.contains(&wire.id) {
+            painter.circle_filled(label.right_top() + vec2(2.0, 0.0), 4.0, WARNING);
+        }
+        let handle = ui.interact(label, ui.scope_id().with(("harness_wire", wire.id)), Sense::click());
+        pcbcraft_chrome::automation::publish(ui, &handle, format!("harness.canvas.wire.{}", wire.designator));
+        if handle.clicked() {
+            action = Some(Action::Select(Some(wire.id)));
         }
     }
     // Groups over their members: a jacket band for a cable, a twist glyph for a pair, a dashed band for a shield.
@@ -759,6 +869,20 @@ pub(super) fn show(
                     ui.close();
                 }
             }
+            // The part's configurations: a pick loads its accessories, a second pick clears it.
+            let configs = pcbcraft_engine::harness::config::configurations(plug);
+            if !configs.is_empty() {
+                ui.separator();
+            }
+            for name in configs {
+                let on = plug.item.config == name;
+                let button = ui.radio(on, format!("Configuration {name}"));
+                pcbcraft_chrome::automation::publish(ui, &button, format!("harness.canvas.card_config.{name}"));
+                if button.clicked() {
+                    action = Some(Action::PlugFields(plug.id, json!({"config": if on { None } else { Some(name) }})));
+                    ui.close();
+                }
+            }
         });
         let wired: BTreeSet<&str> = harness
             .wires
@@ -823,6 +947,35 @@ pub(super) fn show(
             }
         }
     }
+    // Part pills under each card's cavities: dashed when a rule picked the part, solid by hand.
+    for plug in harness.plugs.iter().filter(|plug| !hidden.contains_key(&plug.id)) {
+        let (Some(card), Some(groups)) = (boxes.get(&plug.id), pills.get(&plug.id)) else { continue };
+        if card.across() {
+            continue;
+        }
+        let top = card.rect.top() + HEADER + ROW * plug.cavities.len() as f32 + 2.0;
+        for (index, (text, auto, count)) in groups.iter().enumerate() {
+            let pill = Rect::from_min_size(Pos2::new(card.rect.left() + 6.0, top + PILL * index as f32), vec2(card.rect.width() - 12.0, PILL - 3.0));
+            let edge = Stroke::new(1.0, t.text_dim);
+            if *auto {
+                let corners = [pill.left_top(), pill.right_top(), pill.right_bottom(), pill.left_bottom(), pill.left_top()];
+                painter.extend(egui::Shape::dashed_line(&corners, edge, 4.0, 3.0));
+            } else {
+                painter.rect_stroke(pill, 7.0, edge, egui::StrokeKind::Inside);
+            }
+            painter.with_clip_rect(pill.shrink(2.0)).text(
+                pill.left_center() + vec2(6.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                format!("{count} x {text}"),
+                egui::FontId::proportional(10.0),
+                t.text_dim,
+            );
+            let response = ui.interact(pill, ui.scope_id().with(("harness_pill", plug.id, index)), Sense::hover());
+            let pick = if *auto { "auto" } else { "hand" };
+            pcbcraft_chrome::automation::publish(ui, &response, format!("harness.canvas.pill.{}.{pick}.{text}", plug.designator));
+            response.on_hover_text(if *auto { "Picked by the part configuration" } else { "Set by hand" });
+        }
+    }
     for note in &harness.notes {
         if let Some(clicked) = paint_note(ui, &painter, note, area.min, chosen.contains(&note.id)) {
             action = Some(clicked);
@@ -878,6 +1031,7 @@ pub(super) fn show(
     {
         painter.add(egui::Shape::dashed_line(&[from.0, pointer], Stroke::new(1.5, t.accent), 6.0, 4.0));
     }
+    pinout(ui, harness, area, chosen, overlay, &taken);
     // A double click on a wire adds a bend point on the piece it hits.
     if action.is_none()
         && background.double_clicked()

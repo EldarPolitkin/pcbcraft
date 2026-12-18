@@ -656,7 +656,7 @@ fn every_harness_command_is_a_live_mcp_tool() {
     let live_catalog = call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap();
     let live_ids: Vec<&str> = live_catalog.as_array().unwrap().iter().filter_map(|entry| entry["id"].as_str()).collect();
     let harness: Vec<&str> = pcbcraft_engine::catalog().iter().map(|command| command.id).filter(|id| id.starts_with("harness.")).collect();
-    assert_eq!(harness.len(), 38, "{harness:?}");
+    assert_eq!(harness.len(), 39, "{harness:?}");
     for id in harness {
         assert!(!pcbcraft_engine::headless_only(id), "{id} is headless only");
         assert!(live_ids.contains(&id), "{id} missing from the live catalog");

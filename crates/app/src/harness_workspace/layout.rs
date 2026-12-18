@@ -160,7 +160,7 @@ fn line_length(line: &[Pos2]) -> f32 {
 
 /// The point `fraction` (0-1) of the way along a polyline by drawn length, and the unit direction
 /// of the piece it falls on.
-fn point_on(line: &[Pos2], fraction: f32) -> (Pos2, Vec2) {
+pub(super) fn point_on(line: &[Pos2], fraction: f32) -> (Pos2, Vec2) {
     let mut left = fraction.clamp(0.0, 1.0) * line_length(line);
     let count = line.len().saturating_sub(1);
     for (index, pair) in line.windows(2).enumerate() {

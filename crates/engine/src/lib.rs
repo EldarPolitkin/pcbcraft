@@ -4248,6 +4248,7 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[35],
     harness::commands::COMMANDS[36],
     harness::commands::COMMANDS[37],
+    harness::commands::COMMANDS[38],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7866,6 +7867,7 @@ impl Session {
             | harness::commands::TRACE
             | harness::commands::REVIEW_BOARDS
             | harness::commands::CROSS_SECTION
+            | harness::commands::CAVITY_LOADS
             | harness::commands::SYNC_BOARDS
             | harness::commands::ADD_VARIANT
             | harness::commands::SET_VARIANT
@@ -9492,6 +9494,7 @@ impl Session {
                 | harness::commands::TRACE
                 | harness::commands::REVIEW_BOARDS
                 | harness::commands::CROSS_SECTION
+                | harness::commands::CAVITY_LOADS
                 | harness::commands::SYNC_BOARDS
                 | harness::commands::ADD_VARIANT
                 | harness::commands::SET_VARIANT
@@ -9721,7 +9724,8 @@ impl Session {
             | harness::commands::CHECK
             | harness::commands::TRACE
             | harness::commands::REVIEW_BOARDS
-            | harness::commands::CROSS_SECTION => {
+            | harness::commands::CROSS_SECTION
+            | harness::commands::CAVITY_LOADS => {
                 self.harness_query(id, params)?;
             }
             part_groups::SET_GROUPS => self.set_part_instance_groups(params)?,

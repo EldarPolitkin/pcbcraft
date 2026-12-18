@@ -1377,3 +1377,109 @@ fn card_and_cavity_menus_turn_the_card_and_mark_not_connected() {
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert!(x1(&mut h)["cavities"][2].get("nc").is_none(), "one undo clears the mark");
 }
+
+/// The look-alike on the Capture tab with X2 wired to X1:1-5, signals on X1, a diode and a
+/// resistor, ident bands on W1, and a sealed 4-way X3 (its `Sealed` configuration) wired with a
+/// 20 AWG W8 and a 24 AWG W9 to X2.
+fn lookalike_wiring() -> Harness<'static, PcbApp> {
+    let mut h = lookalike_layout();
+    let housing = json!({"library":"harness-basics","id":"housing-sealed-4","revision":1});
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"connector","designator":"X3","cavities":4,"part":housing}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X3:1","to":"X2:6","gauge":20,"color":"OG"}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X3:2","to":"X2:7","gauge":24,"color":"GY"}));
+    harness_edit(&mut h, "harness.set_item", json!({"item":"X3","fields":{"config":"Sealed"}}));
+    harness_edit(&mut h, "harness.set_signals", json!({"plug":"X1","text":"CAN_H\nCAN_L\nGND\n+12V\nTX\n"}));
+    harness_edit(&mut h, "harness.add_inline", json!({"wire":"W2","kind":"diode","value":"1N4148"}));
+    harness_edit(&mut h, "harness.add_inline", json!({"wire":"W4","kind":"resistor","value":"120R"}));
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"idents":["W1","W1"]}}));
+    h.run();
+    live_click(&mut h, "tab:Capture");
+    h.run();
+    h
+}
+
+/// The screen box of every text painted on the wiring canvas (not the table) whose text is a wire designator:
+/// `(designator, monospace, rect)`; monospace text is an ident band, proportional a wire label.
+fn wire_texts(h: &mut Harness<'_, PcbApp>) -> Vec<(String, bool, egui::Rect)> {
+    let names: Vec<String> = wires(h).iter().filter_map(|wire| wire["designator"].as_str().map(str::to_owned)).collect();
+    let canvas = rect_of(h, "harness.canvas.background");
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if names.contains(&text.galley.text().to_owned()) && canvas.contains(text.pos) => {
+                let mono = text.galley.job.sections.first().is_some_and(|section| section.format.font_id.family == egui::FontFamily::Monospace);
+                Some((text.galley.text().to_owned(), mono, egui::Rect::from_min_size(text.pos, text.galley.size())))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn wiring_wire_labels_do_not_overlap() {
+    let mut h = lookalike_wiring();
+    let texts = wire_texts(&mut h);
+    let labels: Vec<_> = texts.iter().filter(|(_, mono, _)| !mono).collect();
+    assert_eq!(labels.len(), 9, "a label per wire: {texts:?}");
+    for (index, (text, _, rect)) in labels.iter().enumerate() {
+        for (other, _, other_rect) in &labels[index + 1..] {
+            assert!(!rect.intersects(*other_rect), "`{text}` {rect:?} overlaps `{other}` {other_rect:?}");
+        }
+        for (_, _, ident) in texts.iter().filter(|(_, mono, _)| *mono) {
+            assert!(!rect.intersects(*ident), "`{text}` {rect:?} overlaps an ident band {ident:?}");
+        }
+    }
+}
+
+/// The filled circles painted inside `rect`, with their fill.
+fn circles_in(h: &Harness<'_, PcbApp>, rect: egui::Rect) -> Vec<egui::Color32> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Circle(circle) if rect.contains(circle.center) => Some(circle.fill),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn part_pills_are_dashed_when_automatic_and_solid_by_hand() {
+    let mut h = lookalike_wiring();
+    let pills = handles(&mut h, "harness.canvas.pill.X3.");
+    assert!(pills.contains(&"harness.canvas.pill.X3.auto.Cavity plug, generic sealed".to_owned()), "{pills:?}");
+    let pill = rect_of(&mut h, "harness.canvas.pill.X3.auto.Cavity plug, generic sealed");
+    let dashes = layout_lines(&h).iter().filter(|(points, _)| pill.expand(1.0).contains(points[0]) && pill.expand(1.0).contains(points[1])).count();
+    assert!(dashes >= 4, "an automatic pill has a dashed border ({dashes} dashes)");
+    // A hand-set contact shows a solid pill.
+    let contact = json!({"part":{"library":"harness-basics","id":"contact-sealed-20","revision":1}});
+    harness_edit(&mut h, "harness.set_cavity", json!({"plug":"X3","cavity":"2","contact":contact}));
+    h.run();
+    let hand: Vec<String> = handles(&mut h, "harness.canvas.pill.X3.hand.");
+    assert_eq!(hand.len(), 1, "{hand:?}");
+}
+
+#[test]
+fn card_menu_picks_a_configuration() {
+    let mut h = lookalike_wiring();
+    open_menu(&mut h, "harness.canvas.card.X3");
+    live_click(&mut h, "harness.canvas.card_config.Sealed with boot");
+    let plugs = inspected(&mut h)["plugs"].clone();
+    let x3 = plugs.as_array().unwrap().iter().find(|plug| plug["designator"] == "X3").unwrap().clone();
+    assert_eq!(x3["item"]["config"], "Sealed with boot");
+}
+
+#[test]
+fn pinout_pin_lights_in_wire_color_on_selection() {
+    let mut h = lookalike_wiring();
+    assert!(handles(&mut h, "harness.pinout.").is_empty(), "no pinout without a selection");
+    live_click(&mut h, "harness.table.row.W8");
+    let pins = handles(&mut h, "harness.pinout.X3.");
+    assert_eq!(pins, ["harness.pinout.X3.1", "harness.pinout.X3.2", "harness.pinout.X3.3", "harness.pinout.X3.4"]);
+    let orange = crate::harness_workspace::canvas::wire_color("OG");
+    let lit = rect_of(&mut h, "harness.pinout.X3.1");
+    assert!(circles_in(&h, lit).contains(&orange), "the selected wire's pin fills in its colour");
+    let other = rect_of(&mut h, "harness.pinout.X3.2");
+    assert!(!circles_in(&h, other).contains(&crate::harness_workspace::canvas::wire_color("GY")), "an unselected pin stays unlit");
+}

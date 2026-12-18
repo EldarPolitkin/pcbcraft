@@ -2,6 +2,7 @@
 mod boards;
 mod bom;
 mod check;
+mod configs;
 mod drawing;
 mod dress;
 mod groups;

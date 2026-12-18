@@ -86,6 +86,8 @@ pub const ADD_INLINE: &str = "harness.add_inline";
 pub const ADD_NOTE: &str = "harness.add_note";
 /// Add or change a named frame (a device or a region) around plugs, Batch 18.
 pub const FRAME: &str = "harness.frame";
+/// Read what each plug's cavities load from its part configuration, Batch 19.
+pub const CAVITY_LOADS: &str = "harness.cavity_loads";
 
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 6] = ["bom", "loading_tables", "formboard", "test_netlist", "cut_list", "labels"];
@@ -435,7 +437,7 @@ const MPN: Param = param("mpn", false, "Manufacturer part number, up to 200 char
 
 /// Whether `id` is a harness command that only reads.
 pub(crate) fn is_read(id: &str) -> bool {
-    matches!(id, LIST | INSPECT | BOM | EXPORT | CHECK | TRACE | REVIEW_BOARDS | CROSS_SECTION)
+    matches!(id, LIST | INSPECT | BOM | EXPORT | CHECK | TRACE | REVIEW_BOARDS | CROSS_SECTION | CAVITY_LOADS)
 }
 
 /// The optional harness variant of a read.
@@ -452,7 +454,7 @@ const REPLACE: Param =
     param("replace", false, "Parts the variant swaps: item UUID or designator to {part?, description?, manufacturer?, mpn?}", Parameter::Replace);
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 38] = [
+pub(crate) const COMMANDS: [Command; 39] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -525,7 +527,7 @@ pub(crate) const COMMANDS: [Command; 38] = [
     Command {
         id: SET_ITEM,
         title: "Set Harness Item",
-        summary: "Change fields of one plug, wire, segment or node in one undo step. Plug fields: designator, description, manufacturer, mpn, part, labels, terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
+        summary: "Change fields of one plug, wire, segment or node in one undo step. Plug fields: designator, description, manufacturer, mpn, part, labels, terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind), config (a configuration of the plug's housing part, null clears; one the part does not offer is refused with harness.unknown_config). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -929,5 +931,11 @@ pub(crate) const COMMANDS: [Command; 38] = [
             MANUFACTURER,
             MPN,
         ],
+    },
+    Command {
+        id: CAVITY_LOADS,
+        title: "Harness Cavity Loads",
+        summary: "Read what each plug loads from its housing part's configuration without editing. A configuration is a named list of typed accessories (lock, dust_cover, boot, backshell, mount, heat_shrink, contact, plug, seal) kept next to the part in its library; contacts, seals and cavity plugs load per cavity by the first rule that matches (connected or not, cavity size, wire cross-section range, wire outer diameter range), the other kinds once per plug. A contact set with harness.set_cavity or a cavity plugged by hand wins and reads auto false. Returns plugs [{plug, designator, config, configurations (the names the part offers), accessories [{kind, item, qty, auto}], cavities [{cavity, wire, color, loads [{kind, item, qty, auto}]}], drawing ({outline_um, cavities [{name, at_um, d_um, size}]} in micrometres, or null)}]. An unknown plug is refused with harness.unknown_item.",
+        params: &[HARNESS, param("plug", false, "Only this plug, by designator or UUID", Parameter::Item), VARIANT],
     },
 ];

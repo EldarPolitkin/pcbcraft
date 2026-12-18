@@ -4,6 +4,7 @@
 pub(crate) mod bom;
 pub mod check;
 pub mod commands;
+pub mod config;
 pub(crate) mod drawing;
 pub(crate) mod edit;
 pub mod geometry;

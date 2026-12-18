@@ -40,6 +40,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.follow_signal` | no | `harness`, one of `net`, `endpoint` (`X1:6`, `S1`), `wire` | `hops` (`kind`, `designator`, `id`, `parent`) |
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
 | `harness.cross_section` | no | `harness`, `segment` (`N1-N2` or UUID), `variant?` | `segment`, `id`, `count`, `diameter_um`, `bundle_um`, `wires` (`id`, `designator`, `color`, `stripe`, `od_um`, `conductor_um`, `at_um`), `coverings` (`id`, `kind`, `description`, `inner_d_um`, `fill`, `ok`), `clips` (`id`, `designator`, `range_um`, `ok`) |
+| `harness.cavity_loads` | no | `harness`, `plug?` (designator or UUID), `variant?` | `revision`, `plugs` (`plug`, `designator`, `config`, `configurations`, `accessories`, `cavities` (`cavity`, `wire`, `color`, `loads`), `drawing`); each load has `kind`, `item`, `qty` and `auto` (false when set by hand) |
 | `harness.sync_boards` | yes | `harness` | `revision` |
 | `harness.add_variant` | yes | `harness`, `name`, `omit?` (items), `replace?` (item to part) | `revision` |
 | `harness.set_variant` | yes | `harness`, `variant`, `name?`, `omit?`, `replace?`, `delete?` | `revision` |
@@ -80,11 +81,23 @@ alone build a harness whose BOM equals its WireViz import.
 
 | Item | Fields |
 |---|---|
-| Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity) |
+| Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity), `config` (a configuration the part offers, null clears; else `harness.unknown_config`) |
 | Wire | `designator`, `color`, `stripe`, `idents` (up to 8 band texts), `net` (null clears), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn`, `od_um` (outer diameter, null clears), `length_um`, `plus_um`, `minus_um`, `strip_um`, `slack_um` |
 | Note | `designator`, `text`, `position`, `picture` |
 
 Any other field is refused with `harness.unknown_field`.
+
+## Part configurations
+
+A housing part can carry a harness sidecar (`libraries/<library>/configurations/<part>.json`,
+format `pcbcraft-harness-part/1`): named configurations, each a list of typed accessories (`lock`,
+`dust_cover`, `boot`, `backshell`, `mount`, `heat_shrink`, `contact`, `plug`, `seal`), and an
+optional to-scale outline with the mating-face cavities. A plug whose `config` names one loads, per
+cavity and in list order, the first contact, seal and cavity plug whose `when` rule matches
+(`connected`, cavity `size`, wire `cross_section` range, wire `od_um` range). A contact set with
+`harness.set_cavity` or a cavity plugged by hand wins and reads `auto: false`. The BOM counts the
+loads, and `harness.check` reads the loaded contact for `contact_range`, saying when it is set by
+hand. Only bundled libraries carry sidecars for now.
 
 ## Deleting
 
