@@ -20,8 +20,8 @@ use crate::{Dialog, PcbApp, ViewId, editor_windows, keymap};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
     ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, AUTO_LAYOUT, CAVITY_LOADS, CHECK, CREATE,
-    CROSS_SECTION, DELETE, DELETE_ITEMS, DRESS, EXPORT, FIT_SEGMENT, FRAME, GROUP, MOVE_CONNECTIONS, PLUG_FROM_BOARD, RENAME, ROUTE_WIRE, SET_CAVITY,
-    SET_ITEM, SET_SIGNALS, SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
+    CROSS_SECTION, DELETE, DELETE_ITEMS, DRESS, EXPORT, FIT_SEGMENT, FRAME, GROUP, MATE, MOVE_CONNECTIONS, PLUG_FROM_BOARD, RENAME, ROUTE_WIRE,
+    SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
 };
 use pcbcraft_engine::harness::{Harness, model::End};
 use serde_json::json;
@@ -98,6 +98,8 @@ pub(super) enum Action {
     Edit(Uuid, &'static str),
     /// A menu row: select these items.
     SelectMany(Vec<Uuid>),
+    /// The Mate with header row of a plug's menu, by its UUID: list the board's connectors to pick from.
+    MatePick(Uuid),
     /// A menu row: select this wire and light every wire on its net.
     Highlight(Uuid),
     /// A plug or splice with no node was clicked on the layout, by its designator and UUID, at
@@ -148,6 +150,9 @@ const OUTPUT_ICONS: [&str; 9] =
 pub(super) struct State {
     harness: Option<Uuid>,
     tab: usize,
+    /// Whether the pane shows the Layout page and not the Capture page. The Capture and Layout
+    /// tabs, a layout tool and Fit set it; any other tab keeps the page the user is on.
+    layout: bool,
     tool: Tool,
     /// The first end of the wire being drawn, such as `X1:6`.
     pending: Option<String>,
@@ -161,6 +166,8 @@ pub(super) struct State {
     output_format: &'static str,
     /// Whether the pane lists the board's connectors for Plug from board.
     board_pick: bool,
+    /// The plug the pane lists the board's connectors for, to mate it with one.
+    mate_pick: Option<Uuid>,
     /// The length, plus and minus tolerance in mm the Segment tool gives a new segment, as typed.
     segment_mm: [String; 3],
     /// The text the Label tool gives a new label, as typed.
@@ -256,13 +263,23 @@ impl State {
             Tool::Note => "note",
         };
         let trace: Vec<_> = self.trace.iter().map(|hop| hop["designator"].clone()).collect();
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant, "view": self.view.inspect(), "section": self.section, "pinned": self.pinned, "table_collapsed": self.table_collapsed, "camera": self.camera[usize::from(self.laying_out())].inspect()})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "page": if self.layout { "layout" } else { "capture" }, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant, "view": self.view.inspect(), "section": self.section, "pinned": self.pinned, "table_collapsed": self.table_collapsed, "camera": self.camera[usize::from(self.laying_out())].inspect()})
     }
 
-    /// Whether the pane shows the layout canvas (the Layout tab, or Analyze with Fit on) and not
-    /// the wiring canvas.
+    /// Whether the pane shows the layout canvas (the Layout page) and not the wiring canvas.
     fn laying_out(&self) -> bool {
-        self.tab == LAYOUT_TAB || (self.tab == ANALYZE_TAB && self.fit)
+        self.layout
+    }
+
+    /// Show ribbon tab `tab`. The Capture and Layout tabs open their page; any other tab keeps
+    /// the page the user is on.
+    fn show_tab(&mut self, tab: usize) {
+        self.tab = tab;
+        match tab {
+            0 => self.layout = false,
+            LAYOUT_TAB => self.layout = true,
+            _ => {}
+        }
     }
 
     /// Every selected item: the selection, then the marked wires.
@@ -632,9 +649,12 @@ impl PcbApp {
                 }
             },
         );
-        state.tab = tab;
+        if tab != state.tab {
+            state.show_tab(tab);
+        }
         if place_action == Some(2) {
             state.board_pick = !state.board_pick;
+            state.mate_pick = None;
         }
         if let Some(index) = drawings_action.or(data_action) {
             let kind = outputs::OUTPUTS[index.min(outputs::OUTPUTS.len() - 1)].0;
@@ -642,6 +662,8 @@ impl PcbApp {
         }
         if fit_action == Some(0) {
             state.fit = !state.fit;
+            // The fit of each bundle is drawn on the layout.
+            state.layout |= state.fit;
         }
         // A button with a key runs the key's action, so both reach the same command.
         let pick = |index: Option<usize>, actions: &[Option<&'static str>]| index.and_then(|index| actions.get(index).copied().flatten());
@@ -734,7 +756,44 @@ impl PcbApp {
         params["harness"] = json!(harness);
         params["expected_revision"] = json!(self.session.revision());
         if let Some(error) = self.run_project_command(command, &params, None) {
-            self.message = Some(error.to_string());
+            self.message = Some(plain(&error.to_string()));
+        }
+    }
+
+    /// Run `harness.mate` on pane `id`'s harness: mate plug `plug` with the board header
+    /// `footprint`, one undo step. A null `pin_map` asks for the 1:1 map; when the cavity and pad
+    /// counts differ that is refused, and the Properties card then shows the pin map to fill, 1:1
+    /// by position, with its Mate button. A refusal shows in plain words in the status bar.
+    pub(super) fn harness_mate(&mut self, id: ViewId, plug: &str, footprint: &str, pin_map: serde_json::Value) {
+        let Some(harness) = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness) else { return };
+        let mut params = json!({"harness":harness,"plug":plug,"footprint":footprint,"expected_revision":self.session.revision()});
+        if !pin_map.is_null() {
+            params["pin_map"] = pin_map.clone();
+        }
+        let refusal = self.run_project_command(MATE, &params, None).map(|error| error.to_string());
+        let found = self.session.project().and_then(|project| {
+            let plug = project.harness(harness)?.plug(plug)?;
+            let pads = board_pick::connectors(project).into_iter().find(|header| header.reference == footprint)?.pads;
+            Some((
+                plug.id,
+                plug.cavities.iter().zip(pads).map(|(cavity, (pad, _))| (cavity.name.clone(), pad)).collect::<std::collections::BTreeMap<_, _>>(),
+            ))
+        });
+        let mismatch = refusal.as_ref().is_some_and(|error| error.starts_with("harness.pin_map_mismatch"));
+        if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+            match (&refusal, found) {
+                (None, _) => state.props.pending_mate(None),
+                (Some(_), Some((plug, map))) if mismatch && pin_map.is_null() => {
+                    state.props.pending_mate(Some(props::PendingMate { plug, footprint: footprint.to_owned(), map }));
+                    (state.selection, state.props_collapsed) = (Some(plug), false);
+                    state.marked.clear();
+                    self.properties_open = true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(error) = refusal {
+            self.message = Some(plain(&error));
         }
     }
 
@@ -770,24 +829,36 @@ impl PcbApp {
         }
     }
 
-    /// Run `harness.follow_signal` on pane `id`'s harness from `start` (`{"endpoint":..}` or
-    /// `{"wire":..}`), keep the hops for the canvas, and highlight the board footprints the trace
-    /// passes in the visible Board views. It only reads; a refusal shows in the status bar.
-    fn run_harness_trace(&mut self, id: ViewId, mut start: serde_json::Value) {
+    /// Run `harness.follow_signal` on pane `id`'s harness from each of `starts` (`{"endpoint":..}`
+    /// or `{"wire":..}`; a layout bundle gives one start per wire in it), keep the hops for the
+    /// canvases, and cross-probe the board pads the trace passes: those pads and their net light
+    /// in the Board views and their pins in the Schematic views. It only reads; a refusal shows in
+    /// the status bar.
+    fn run_harness_trace(&mut self, id: ViewId, starts: Vec<serde_json::Value>) {
         let Some(harness) = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness) else { return };
-        start["harness"] = json!(harness);
-        match self.session.execute(TRACE, &start) {
-            Ok(reply) => {
-                let hops = reply["hops"].as_array().cloned().unwrap_or_default();
-                let pads: Vec<String> =
-                    hops.iter().filter(|hop| hop["kind"] == "pad").filter_map(|hop| hop["id"].as_str().map(str::to_owned)).collect();
-                if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
-                    state.trace = hops;
+        // Each stop shows once; a hop's parent index is exact for one start only.
+        let mut hops: Vec<serde_json::Value> = Vec::new();
+        for mut start in starts {
+            start["harness"] = json!(harness);
+            match self.session.execute(TRACE, &start) {
+                Ok(reply) => {
+                    for hop in reply["hops"].as_array().into_iter().flatten() {
+                        if !hops.iter().any(|seen| seen["kind"] == hop["kind"] && seen["designator"] == hop["designator"]) {
+                            hops.push(hop.clone());
+                        }
+                    }
                 }
-                self.views.probe_harness_trace(&pads, &self.session);
+                Err(error) => {
+                    self.message = Some(plain(&error.to_string()));
+                    return;
+                }
             }
-            Err(error) => self.message = Some(error.to_string()),
         }
+        let pads: Vec<String> = hops.iter().filter(|hop| hop["kind"] == "pad").filter_map(|hop| hop["id"].as_str().map(str::to_owned)).collect();
+        if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+            state.trace = hops;
+        }
+        self.views.probe_harness_trace(&pads, &self.session, self.preferences.selection_follow);
     }
 
     /// Save pane `id`'s shown harness output in the chosen format: the `harness.export` file goes
@@ -875,7 +946,7 @@ impl PcbApp {
             Action::Select(Some(item))
                 if state.tool == Tool::Trace && shown.as_ref().is_some_and(|harness| harness.wires.iter().any(|wire| wire.id == item)) =>
             {
-                self.run_harness_trace(id, json!({"wire":item}));
+                self.run_harness_trace(id, vec![json!({"wire":item})]);
             }
             Action::Select(Some(item))
                 if matches!(state.tool, Tool::Diode | Tool::Resistor)
@@ -923,7 +994,7 @@ impl PcbApp {
                     self.harness_command(id, ADD_WIRE, json!({"from":from,"to":endpoint,"gauge":gauge,"color":color}));
                 }
             },
-            Action::Cavity(endpoint) if state.tool == Tool::Trace => self.run_harness_trace(id, json!({"endpoint":endpoint})),
+            Action::Cavity(endpoint) if state.tool == Tool::Trace => self.run_harness_trace(id, vec![json!({"endpoint":endpoint})]),
             Action::Cavity(_) => {}
             Action::Connect(from, to) => {
                 let (gauge, color) = NEW_WIRE;
@@ -958,6 +1029,7 @@ impl PcbApp {
                 self.properties_open = true;
             }
             Action::SelectMany(items) => (state.selection, state.marked) = (items.first().copied(), items.iter().skip(1).copied().collect()),
+            Action::MatePick(plug) => (state.mate_pick, state.board_pick) = (Some(plug), false),
             Action::Highlight(wire) => {
                 (state.selection, state.marked) = (Some(wire), Vec::new());
                 state.view.net = true;
@@ -979,6 +1051,19 @@ impl PcbApp {
                     Err(error) => self.message = Some(error),
                 },
             },
+            // The Trace tool on the layout: a node traces the wires that end on its plug or splice.
+            Action::Node(node) if state.tool == Tool::Trace => {
+                use pcbcraft_engine::harness::model::NodeAt;
+                let at = shown.as_ref().and_then(|harness| harness.node(&node)).and_then(|node| node.at);
+                let ends_on = |end: &End| match (end, at) {
+                    (End::Cavity { plug, .. }, Some(NodeAt::Plug(at))) => *plug == at,
+                    (End::Splice { splice }, Some(NodeAt::Splice(at))) => *splice == at,
+                    _ => false,
+                };
+                let wires = shown.iter().flat_map(|harness| &harness.wires).filter(|wire| ends_on(&wire.from) || ends_on(&wire.to));
+                let starts = wires.map(|wire| json!({"wire":wire.id})).collect();
+                self.run_harness_trace(id, starts);
+            }
             // A node click selects the plug or splice there, which lights its wires on the layout.
             Action::Node(node) => {
                 let at = shown.as_ref().and_then(|harness| harness.node(&node)).and_then(|node| node.at);
@@ -1003,6 +1088,19 @@ impl PcbApp {
                 self.harness_command(id, DRESS, params);
             }
             Action::Segment(_, _, position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":snap(position)})),
+            // The Trace tool on the layout: a bundle traces the selected wire in it, else every wire in it.
+            Action::Segment(segment, ..) if state.tool == Tool::Trace => {
+                let segment = shown.as_ref().and_then(|harness| harness.segment(&segment)).map(|segment| segment.id);
+                let inside: Vec<Uuid> = shown
+                    .iter()
+                    .flat_map(|harness| &harness.wires)
+                    .filter(|wire| segment.is_some_and(|segment| wire.path.contains(&segment)))
+                    .map(|wire| wire.id)
+                    .collect();
+                let picked: Vec<Uuid> = inside.iter().copied().filter(|wire| state.chosen().contains(wire)).collect();
+                let starts = if picked.is_empty() { inside } else { picked }.into_iter().map(|wire| json!({"wire":wire})).collect();
+                self.run_harness_trace(id, starts);
+            }
             Action::Segment(segment, ..) => {
                 (state.selection, state.marked) =
                     (shown.as_ref().and_then(|harness| harness.segment(&segment)).map(|segment| segment.id), Vec::new());
@@ -1095,6 +1193,8 @@ impl PcbApp {
         // The preview belongs to the Outputs tab; the other tabs keep the canvas.
         let output = state.output.filter(|_| state.tab == OUTPUTS_TAB);
         let (format, board_pick) = (state.format(), state.board_pick);
+        // The plug being mated, while it is still in the harness.
+        let mate_pick = state.mate_pick;
         let fitting = state.tab == ANALYZE_TAB && state.fit;
         let mut laying_out = state.laying_out();
         let on_layout_tab = state.tab == LAYOUT_TAB;
@@ -1170,8 +1270,15 @@ impl PcbApp {
             pinned.iter().filter_map(|segment| cross_section(*segment).map(|reply| (*segment, reply))).collect();
         let mut view_clicked = None;
         let mut picked_variant = None;
-        let connectors = if board_pick { self.session.project().map(board_pick::connectors).unwrap_or_default() } else { Vec::new() };
+        // The board's connectors: for Plug from board, for a mate, and for the mate rows of a plug's Properties.
+        let plug_selected = properties_open && shown.as_ref().is_some_and(|harness| harness.plugs.iter().any(|plug| Some(plug.id) == selection));
+        let connectors = if board_pick || mate_pick.is_some() || plug_selected {
+            self.session.project().map(board_pick::connectors).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut picked = None;
+        let mut mate_picked = None;
         let preview = output.zip(selected).filter(|_| shown.is_some()).map(|(kind, harness)| {
             let key = (self.session.revision(), harness, variant.clone());
             (kind, cache.get(key, format!("preview {kind}"), || outputs::preview(&mut self.session, harness, kind, variant.as_deref())))
@@ -1223,7 +1330,7 @@ impl PcbApp {
                 let slot = slots[crate::workspace_panels::PROPERTIES];
                 let key = egui::Id::unique(("harness_properties", id.0));
                 let (rect, toggle) = panels[crate::workspace_panels::PROPERTIES].show(ui, key, "Properties", canvas_rect, slot, props_collapsed, width, |ui| {
-                    commit = props::body(ui, harness, selection, marked, &mut props_draft);
+                    commit = props::body(ui, harness, selection, marked, &mut props_draft, &connectors);
                 });
                 props_toggle = toggle;
                 rect
@@ -1312,7 +1419,11 @@ impl PcbApp {
                         picked_variant = variant_choice(ui, &variants, variant.as_deref());
                     });
                     if board_pick {
-                        picked = board_pick::show(ui, &connectors);
+                        picked = board_pick::show(ui, &connectors, "Plug from board:", "harness.board_pick");
+                    }
+                    if let Some(plug) = harness.plugs.iter().find(|plug| Some(plug.id) == mate_pick) {
+                        let title = format!("Mate {} with:", plug.designator);
+                        mate_picked = board_pick::show(ui, &connectors, &title, "harness.mate.header").map(|header| (plug.designator.clone(), header));
                     }
                     if on_layout_tab {
                         layout_bar(ui, harness, &chosen, &mut segment_mm, &mut label_text);
@@ -1531,6 +1642,7 @@ impl PcbApp {
                 clicked = (selected != Some(harness)).then_some(harness);
                 edit_harness = Some(rename);
             }
+            Some(browser::Pick::Menu(action)) => item_action = item_action.or(Some(action)),
             Some(browser::Pick::Delete(harness)) => {
                 let params = json!({"harness": harness, "expected_revision": self.session.revision()});
                 if let Some(error) = self.run_project_command(DELETE, &params, None) {
@@ -1571,6 +1683,7 @@ impl PcbApp {
         match commit {
             Some(props::Commit::Rename(name)) => self.harness_command(id, RENAME, json!({"name": name})),
             Some(props::Commit::Set(item, fields)) => self.harness_command(id, SET_ITEM, json!({"item": item, "fields": fields})),
+            Some(props::Commit::Mate(plug, footprint, pin_map)) => self.harness_mate(id, &plug, &footprint, pin_map),
             Some(props::Commit::Refused(why)) => self.message = Some(why),
             None => {}
         }
@@ -1618,6 +1731,12 @@ impl PcbApp {
             }
             self.harness_command(id, PLUG_FROM_BOARD, json!({"footprint":reference}));
         }
+        if let Some((plug, header)) = mate_picked {
+            if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+                state.mate_pick = None;
+            }
+            self.harness_mate(id, &plug, &header, serde_json::Value::Null);
+        }
         match output_request {
             Some(outputs::Request::Format(format)) => {
                 if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
@@ -1654,6 +1773,18 @@ impl PcbApp {
             _ => camera::Navigate::Selection,
         });
         Ok(())
+    }
+}
+
+/// A harness refusal in plain words for the status bar: a mate refusal reads without its
+/// `harness.<reason>:` code, and a count mismatch says what to do next. Any other error is kept.
+fn plain(error: &str) -> String {
+    match error.split_once(": ") {
+        Some(("harness.pin_map_mismatch", text)) => {
+            format!("{} Pick the pad of each cavity in Properties, then press Mate.", text.replace("; give a pin_map.", "."))
+        }
+        Some(("harness.unknown_cavity" | "harness.unknown_pad", text)) => text.to_owned(),
+        _ => error.to_owned(),
     }
 }
 

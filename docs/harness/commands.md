@@ -84,12 +84,13 @@ alone build a harness whose BOM equals its WireViz import.
 
 | Item | Fields |
 |---|---|
-| Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity), `position` (`[x, y]` µm on the wiring canvas, null puts the card back in its column), `terminal_kind`, `config` (a configuration the part offers, null clears; else `harness.unknown_config`) |
+| Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity), `position` (`[x, y]` µm on the wiring canvas, null puts the card back in its column), `mates` (only null: it unmates the plug), `terminal_kind`, `config` (a configuration the part offers, null clears; else `harness.unknown_config`) |
 | Wire | `designator`, `color`, `stripe`, `idents` (up to 8 band texts), `net` (null clears), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn`, `od_um` (outer diameter, null clears), `length_um`, `plus_um`, `minus_um`, `strip_um`, `slack_um` |
 | Note | `designator`, `text`, `position`, `picture` |
 | Cable, pair, shield | `designator`, `description`, `manufacturer`, `mpn`, `members`; a shield also `drain` (a wire, null clears) and `termination` (a cavity such as `X1:8`, a splice, `open` or null) |
 | Splice | `designator`, `description`, `manufacturer`, `mpn`, `position` (`[x, y]` µm on the wiring canvas, null puts the dot back in its column) |
 | Clip | `designator`, `description`, `manufacturer`, `mpn`, `at_um` (along its segment) |
+| Inline part (diode, resistor) | `designator`, `value`, `description`, `manufacturer`, `mpn` |
 | Label | `designator`, `description`, `manufacturer`, `mpn`, `text`, `at_um` (a label on a segment) |
 | Node | `name`, `position` (`[x, y]` µm on the layout) |
 
@@ -327,6 +328,18 @@ such as `{"5":"1"}` names the pad of each mapped cavity.
 In the Harness workspace, **Capture > Place > Plug from board** lists the board's connectors; a pick
 runs `harness.plug_from_board`.
 
+A right click on a plug gives **Mate with header...**, **Edit pin map** and **Unmate**:
+
+- **Mate with header...** lists the board's connectors above the canvas
+  (`harness.mate.header.<reference>`). A pick runs `harness.mate` with the 1:1 map, one undo step.
+- When the cavity and pad counts differ, the status bar says so in plain words, and the plug's
+  Properties card shows the pin map to fill: one row per cavity (`harness.properties.pin.<cavity>`),
+  1:1 by position, each with the pad it meets and that pad's net. **Mate**
+  (`harness.properties.mate_apply`) sends it as one `harness.mate`.
+- The Properties card of a mated plug shows its header (`harness.properties.mate`) and the same
+  rows; a pad pick is one `harness.mate`, one undo step.
+- **Unmate** (and Header: None) runs `harness.set_item` with `mates: null`.
+
 ## Trace
 
 `harness.follow_signal` follows one signal and only reads. It starts at a board `net`, a cavity or
@@ -343,8 +356,15 @@ and lists each stop once, so a straight path reads in order.
   `harness.unknown_cavity`, `harness.unknown_item`.
 
 A project has one board, so a trace crosses boards only through two headers on that board.
-In the Harness workspace, **Analyze > Check > Trace** traces the clicked cavity or wire: the canvas
-highlights its wires and cavities, and a visible Board pane highlights the footprints it passes.
+In the Harness workspace, **Analyze > Check > Trace** traces the clicked cavity or wire, on the
+Capture page and on the Layout page. On the Layout page a click on a bundle traces the selected
+wire in it, else every wire in it, and a click on a node traces the wires that end there. The
+canvas highlights the traced wires and cavities. A visible Board pane lights only the pads the
+trace passes and the net of the first one, as a click on those pads does, and a Schematic pane
+shows their pins and that net. With no Board pane open, a Schematic pane shows the pins.
+
+A ribbon tab does not change the page: only the Capture and Layout tabs, a layout tool and
+**Analyze > Fit** do. `app.inspect_editor` reports it as `page` (`capture` or `layout`).
 
 ## Board change review
 
@@ -511,7 +531,7 @@ The Harness pane is laid out as the Schematic pane is. The canvas fills the pane
 
 | Part | What it does | Handles |
 |---|---|---|
-| Browser (left card) | Lists the harnesses and, under the shown one, plugs and terminals, wires, cables, splices and nets. A row click selects the item and, on a zoomed canvas, brings it to the middle; a double click fills the view with it. The selected item's row is lit. The search field keeps the rows that match. | `browser:<view>:harness:<name>`, `:plugs`, `:plug:<X1>`, `:wires`, `:wire:<W1>`, `:cables`, `:cable:<C1>`, `:splices`, `:splice:<S1>`, `:nets`, `:net:<name>`, `:collapse`, `field:Search harness` |
+| Browser (left card) | Lists the harnesses and, under the shown one, plugs and terminals, wires, inline parts (each diode and resistor with its value and its wire, `browser:<view>:inline:<designator>`; a right click opens its canvas menu), cables, splices and nets. A row click selects the item and, on a zoomed canvas, brings it to the middle; a double click fills the view with it. The selected item's row is lit. The search field keeps the rows that match. | `browser:<view>:harness:<name>`, `:plugs`, `:plug:<X1>`, `:wires`, `:wire:<W1>`, `:cables`, `:cable:<C1>`, `:splices`, `:splice:<S1>`, `:nets`, `:net:<name>`, `:collapse`, `field:Search harness` |
 | Properties (right card) | Shows the selected item's fields. A field commits when it loses focus, as one `harness.set_item` with that field: one undo step. A refusal shows in the status bar. | `harness.properties.<field>` |
 | Navigation bar (bottom of the canvas) | The Schematic bar: zoom out, zoom in, Fit, zoom to selection. | `canvas_navigation:<view>:zoom_out`, `:zoom_in`, `:fit`, `:zoom_selection` |
 | Status bar (right end) | The grid spacing and snap menu, the zoom in percent of Fit, and the pointer position, in millimetres. | |

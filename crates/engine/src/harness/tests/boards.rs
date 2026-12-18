@@ -3,7 +3,7 @@
 //! derived from the mated pads.
 use crate::{
     CommandError, PLACE_FOOTPRINT, PLACE_SYMBOL, Session,
-    harness::commands::{ADD_PLUG, ADD_WIRE, CREATE, INSPECT, MATE, PLUG_FROM_BOARD},
+    harness::commands::{ADD_PLUG, ADD_WIRE, CREATE, INSPECT, MATE, PLUG_FROM_BOARD, SET_ITEM},
     schematic::label_pins::LABEL_PINS,
 };
 use serde_json::{Value, json};
@@ -117,4 +117,16 @@ fn wire_net_is_derived_from_mated_cavity() {
     apply(&mut s, ADD_WIRE, on_cable(json!({"from":"X1:1","to":"T1:1","gauge":20}))).unwrap();
     assert_eq!(inspect(&mut s)["wires"][0]["net"], "A");
     assert!(s.snapshot().unwrap().harnesses().next().unwrap().wires[0].net.is_none(), "the net is derived, not stored");
+}
+
+#[test]
+fn set_item_mates_null_unmates_in_one_undo_step() {
+    let mut s = board();
+    apply(&mut s, PLUG_FROM_BOARD, on_cable(json!({"footprint":"J1"}))).unwrap();
+    // Only null is taken: a mate is made by harness.mate.
+    refused(apply(&mut s, SET_ITEM, on_cable(json!({"item":"X1","fields":{"mates":"J1"}}))), "harness.unknown_field");
+    apply(&mut s, SET_ITEM, on_cable(json!({"item":"X1","fields":{"mates":null}}))).unwrap();
+    assert!(inspect(&mut s)["plugs"][0].get("mates").is_none(), "the plug is unmated");
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(inspect(&mut s)["plugs"][0]["mates"]["reference"], "J1", "one unmate is one undo step");
 }

@@ -517,11 +517,17 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         [&wire.from, &wire.to].into_iter().any(|end| matches!(end, pcbcraft_engine::harness::model::End::Cavity { plug: p, .. } if *p == plug))
     };
     let plugs: Vec<Uuid> = harness.plugs.iter().filter(|plug| chosen.contains(&plug.id)).map(|plug| plug.id).collect();
-    let lit: Vec<Uuid> =
-        harness.wires.iter().filter(|wire| !wire.path.is_empty() && plugs.iter().any(|plug| on_plug(wire, *plug))).map(|wire| wire.id).collect();
+    // A traced wire is lit in its bundles and drawn alone, as a selected wire is.
+    let traced = |wire: &pcbcraft_engine::harness::model::Wire| overlay.traced.contains(&wire.designator);
+    let lit: Vec<Uuid> = harness
+        .wires
+        .iter()
+        .filter(|wire| !wire.path.is_empty() && (traced(wire) || plugs.iter().any(|plug| on_plug(wire, *plug))))
+        .map(|wire| wire.id)
+        .collect();
     let is_lit = |wire: Uuid| lit.contains(&wire);
     let alone: Vec<&pcbcraft_engine::harness::model::Wire> =
-        harness.wires.iter().filter(|wire| chosen.contains(&wire.id) || overlay.lit.contains(&wire.id)).collect();
+        harness.wires.iter().filter(|wire| chosen.contains(&wire.id) || overlay.lit.contains(&wire.id) || traced(wire)).collect();
     let focus = !plugs.is_empty() || !alone.is_empty();
     let dim = |color: Color32| if focus { color.gamma_multiply(DIM) } else { color };
     let mut widths: BTreeMap<Uuid, f32> = BTreeMap::new();

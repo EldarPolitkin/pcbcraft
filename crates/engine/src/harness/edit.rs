@@ -311,6 +311,8 @@ fn set_plug(harness: &Harness, mut plug: Plug, fields: &Map<String, Value>) -> R
             "position" => plug.position = Some(point(value)?),
             "config" if value.is_null() => plug.item.config.clear(),
             "config" => plug.item.config = field_text(name, value)?,
+            // Null unmates the plug; `harness.mate` makes a mate.
+            "mates" if value.is_null() => plug.mates = None,
             other => return Err(refuse("harness.unknown_field", format!("A plug has no field {other}."))),
         }
     }
@@ -660,10 +662,19 @@ fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Ha
             label.on = LabelOn::Segment(on, at_um);
         }
         set_part_item(harness, label.id, &mut label.designator, &mut label.item, &fields)?;
+    } else if let Some(index) =
+        harness.inlines.iter().position(|inline| inline.designator.eq_ignore_ascii_case(reference) || inline.id.to_string() == reference)
+    {
+        let mut fields = fields.clone();
+        let inline = &mut next.inlines[index];
+        if let Some(value) = fields.remove("value") {
+            inline.value = field_text("value", &value)?;
+        }
+        set_part_item(harness, inline.id, &mut inline.designator, &mut inline.item, &fields)?;
     } else {
         return Err(refuse(
             "harness.unknown_item",
-            format!("No plug, wire, cable, splice, clip, label, segment, node or note {reference} in this harness."),
+            format!("No plug, wire, cable, splice, clip, label, inline part, segment, node or note {reference} in this harness."),
         ));
     }
     Ok(next)

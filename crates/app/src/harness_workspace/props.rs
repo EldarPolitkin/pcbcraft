@@ -4,12 +4,15 @@
 //! (colour, stripe, gauge, wire type, terminal kind, a shield's drain and termination) is a
 //! dropdown. A text field commits when it loses focus (Tab, Enter or a click away) and a
 //! dropdown when a value is picked, as one `harness.set_item` with that field alone, so each
-//! edit is one undo step. Fields publish `harness.properties.<field>`.
+//! edit is one undo step. A plug also shows its mate: the board header and the pin map, one row
+//! per cavity with the pad it meets and that pad's net; a pick there is one `harness.mate`.
+//! Fields publish `harness.properties.<field>`.
+use super::board_pick::Header;
 use egui::Ui;
 use pcbcraft_chrome::properties;
 use pcbcraft_engine::harness::{
     Harness,
-    model::{Gauge, GroupKind, LabelOn, Length, PlugKind, TerminalKind},
+    model::{Gauge, GroupKind, LabelOn, Length, Plug, PlugKind, TerminalKind},
     units::parse_length_um,
 };
 use serde_json::{Value, json};
@@ -23,6 +26,16 @@ pub(super) struct Draft {
     typed: BTreeMap<&'static str, String>,
     /// The field that takes the keyboard on the next paint, set by a menu row such as Rename.
     focus: Option<&'static str>,
+    /// A mate that was refused because the cavity and pad counts differ: its pin map is filled here.
+    mate: Option<PendingMate>,
+}
+
+/// A mate not made yet: the plug, the header's reference and the pad of each mated cavity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingMate {
+    pub(super) plug: Uuid,
+    pub(super) footprint: String,
+    pub(super) map: BTreeMap<String, String>,
 }
 
 impl Draft {
@@ -30,7 +43,15 @@ impl Draft {
     pub(super) fn focus(&mut self, field: Option<&'static str>) {
         self.focus = field;
     }
+
+    /// Show the pin map of a mate still to make, or drop it once the mate is made.
+    pub(super) fn pending_mate(&mut self, mate: Option<PendingMate>) {
+        self.mate = mate;
+    }
 }
+
+/// The key of a pin map row with no pad.
+const NO_PAD: &str = "none";
 
 /// What a finished field edit asks for.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +60,8 @@ pub(super) enum Commit {
     Set(String, Value),
     /// Run `harness.rename` on the shown harness with this name.
     Rename(String),
+    /// Run `harness.mate` on this plug with this board header and this pin map (null for 1:1).
+    Mate(String, String, Value),
     /// The typed text does not read as the field's value; show why.
     Refused(String),
 }
@@ -146,12 +169,69 @@ fn length_rows(ui: &mut Ui, draft: &mut Draft, length: Option<&Length>, clears: 
     fields
 }
 
+/// The pad options of a pin map row: no pad, then each pad of the header with its net.
+fn pad_options(header: &Header) -> Vec<(&str, String)> {
+    let pads = header.pads.iter().map(|(pad, net)| (pad.as_str(), if net.is_empty() { pad.clone() } else { format!("{pad}  {net}") }));
+    std::iter::once((NO_PAD, "Not mated".to_owned())).chain(pads).collect()
+}
+
+/// The Mate section of a plug: the board header it mates with (a pick runs `harness.mate` with
+/// the 1:1 map, None unmates) and the pin map, one row per cavity. On a mated plug a pad pick is
+/// one `harness.mate`; on a mate still to make the rows are filled first and Mate sends them.
+fn mate_rows(ui: &mut Ui, draft: &mut Draft, plug: &Plug, headers: &[Header]) -> Option<Commit> {
+    let mut commit = None;
+    let pending = draft.mate.clone().filter(|mate| mate.plug == plug.id);
+    let mated = plug.mates.as_ref().map(|mate| (mate.reference.as_str(), &mate.pin_map));
+    let (reference, map) = pending.as_ref().map(|mate| (mate.footprint.as_str(), &mate.map)).or(mated).unzip();
+    let mut options = vec![("", "None".to_owned())];
+    options.extend(headers.iter().map(|header| (header.reference.as_str(), format!("{} ({} pads)", header.reference, header.pads.len()))));
+    if let Some(picked) = choose(ui, "mate", "Header", reference.unwrap_or_default(), &options) {
+        draft.mate = None;
+        commit = Some(if picked.is_empty() {
+            Commit::Set(plug.id.to_string(), json!({"mates": null}))
+        } else {
+            Commit::Mate(plug.designator.clone(), picked, Value::Null)
+        });
+    }
+    let (Some(reference), Some(map)) = (reference, map) else { return commit };
+    let Some(header) = headers.iter().find(|header| header.reference == reference) else { return commit };
+    let options = pad_options(header);
+    for cavity in &plug.cavities {
+        let pad = map.get(&cavity.name).map_or(NO_PAD, String::as_str);
+        let mut value = pad.to_owned();
+        let handle = format!("harness.properties.pin.{}", cavity.name);
+        properties::named_choice(ui, &format!("Pin {}", cavity.name), ("harness_properties_pin", &cavity.name), &mut value, &options, &handle);
+        if value == pad {
+            continue;
+        }
+        let mut next = map.clone();
+        match value.as_str() {
+            NO_PAD => _ = next.remove(&cavity.name),
+            pad => _ = next.insert(cavity.name.clone(), pad.to_owned()),
+        }
+        match draft.mate.as_mut().filter(|mate| mate.plug == plug.id) {
+            Some(mate) => mate.map = next,
+            None => commit = Some(Commit::Mate(plug.designator.clone(), reference.to_owned(), json!(next))),
+        }
+    }
+    if pending.is_some() {
+        let apply = pcbcraft_chrome::controls::small_button(ui, "Mate");
+        pcbcraft_chrome::automation::publish(ui, &apply, "harness.properties.mate_apply");
+        if apply.clicked() {
+            commit = Some(Commit::Mate(plug.designator.clone(), reference.to_owned(), json!(map)));
+        }
+    }
+    commit
+}
+
 /// Paint the card body for `selection` in `harness` (`marked` more items are selected with it)
-/// and return the edit a field finished this frame.
-pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, marked: usize, draft: &mut Draft) -> Option<Commit> {
+/// and return the edit a field finished this frame. `headers` are the board's connectors, for
+/// the Mate section of a plug.
+pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, marked: usize, draft: &mut Draft, headers: &[Header]) -> Option<Commit> {
     properties::inspector_body(ui);
     if draft.item != selection {
-        *draft = Draft { item: selection, typed: BTreeMap::new(), focus: draft.focus.take() };
+        let mate = draft.mate.take().filter(|mate| Some(mate.plug) == selection);
+        *draft = Draft { item: selection, typed: BTreeMap::new(), focus: draft.focus.take(), mate };
     }
     let set = |item: String, fields: Option<Value>| fields.map(|fields| Commit::Set(item, fields));
     let Some(id) = selection else {
@@ -209,7 +289,8 @@ pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, mark
                 fields = Some(json!({"rotation": turn.parse::<u16>().unwrap_or(0)}));
             }
         });
-        return set(reference, fields);
+        let mate = properties::group(ui, "Mate", |ui| mate_rows(ui, draft, plug, headers));
+        return mate.or(set(reference, fields));
     }
     if let Some(wire) = harness.wires.iter().find(|wire| wire.id == id) {
         properties::identity(ui, &wire.designator, &format!("Wire, {} - {}", harness.end_text(&wire.from), harness.end_text(&wire.to)));
@@ -339,6 +420,19 @@ pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, mark
         });
         return set(reference, fields);
     }
+    if let Some(inline) = harness.inlines.iter().find(|inline| inline.id == id) {
+        let wire = harness.wires.iter().find(|wire| wire.id == inline.wire).map_or("", |wire| wire.designator.as_str());
+        properties::identity(ui, &inline.designator, &format!("{} on {wire}", super::menus::inline_kind(inline.kind)));
+        let fields = properties::group(ui, "Part", |ui| {
+            let mut fields = part_rows(ui, draft, &inline.designator, &inline.item);
+            if let Some(text) = edit(ui, draft, "value", "Value", &inline.value) {
+                fields = Some(json!({"value": text}));
+            }
+            shown(ui, "Wire", wire);
+            fields
+        });
+        return set(reference, fields);
+    }
     // A clip or a label: its part, and where it sits along its segment.
     let along = |ui: &mut Ui, draft: &mut Draft, at_um: i64| {
         edit(ui, draft, "at", "At (mm)", &mm(at_um)).map(|text| length(&text, "At", false).map(|value| json!({"at_um": value})))
@@ -391,5 +485,11 @@ mod tests {
         assert_eq!(length(" ", "Length", true), Ok(Value::Null));
         assert!(length(" ", "Plus", false).is_err() && length("long", "Length", true).is_err());
         assert_eq!(mm(12_500), "12.5");
+    }
+
+    #[test]
+    fn pin_map_rows_offer_each_pad_with_its_net() {
+        let header = Header { reference: "J1".into(), pads: vec![("1".into(), "A".into()), ("2".into(), String::new())] };
+        assert_eq!(pad_options(&header), [("none", "Not mated".to_owned()), ("1", "1  A".to_owned()), ("2", "2".to_owned())]);
     }
 }

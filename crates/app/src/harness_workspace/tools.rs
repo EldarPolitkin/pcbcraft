@@ -114,12 +114,15 @@ impl PcbApp {
             if tool == Tool::Trace {
                 state.trace.clear();
             }
-            state.tab = tab.unwrap_or(state.tab);
+            // A tool opens the tab that shows it; the Wire and layout tools open their page too.
+            if let Some(tab) = tab {
+                state.show_tab(tab);
+            }
             return;
         }
         match action {
             // The Measure strip of the Layout tab shows the selected wire's length.
-            HARNESS_MEASURE => state.tab = LAYOUT_TAB,
+            HARNESS_MEASURE => state.show_tab(LAYOUT_TAB),
             HARNESS_CHECK => {
                 state.tab = ANALYZE_TAB;
                 self.run_harness_check(id);

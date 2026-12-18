@@ -1,6 +1,7 @@
 //! The Harness Browser: the Schematic Browser's card and rows, listing the project's harnesses
-//! and, under the shown one, its plugs and terminals, wires, cables, splices and nets. A row
-//! click selects the item; the selected item's row is lit. The search field keeps the rows that
+//! and, under the shown one, its plugs and terminals, wires, inline parts (the diodes and
+//! resistors on its wires, with their value), cables, splices and nets. A row click selects the
+//! item; the selected item's row is lit. A right click on an inline part opens its canvas menu. The search field keeps the rows that
 //! match. Rows publish `browser:<view>:<kind>:<name>`, as the project Browser's rows do.
 use egui::{Rect, Ui};
 use pcbcraft_chrome::workspace::{self, ToolIcon, TreeIcon, TreeRow};
@@ -31,6 +32,8 @@ pub(super) enum Pick {
     Edit(Uuid, bool),
     /// The Delete row of a harness's right-click menu, by its UUID.
     Delete(Uuid),
+    /// A row of an item's right-click menu, which is the item's canvas menu.
+    Menu(super::Action),
 }
 
 /// One branch of the shown harness: its key, title, icon and rows (handle key, label, accessible
@@ -85,6 +88,21 @@ fn branches(harness: &Harness, search: &str) -> Vec<Branch> {
             )
         })
         .collect();
+    let inlines = harness
+        .inlines
+        .iter()
+        .map(|inline| {
+            let wire = harness.wires.iter().find(|wire| wire.id == inline.wire).map_or("", |wire| wire.designator.as_str());
+            let value = if inline.value.is_empty() { String::new() } else { format!("{}, ", inline.value) };
+            (
+                format!("inline:{}", inline.designator),
+                named(&inline.designator, format!("{}  on {wire}", inline.value).trim()),
+                format!("{} {}, {value}on {wire}", super::menus::inline_kind(inline.kind), inline.designator),
+                String::new(),
+                vec![inline.id],
+            )
+        })
+        .collect();
     let cables = harness
         .groups
         .iter()
@@ -123,6 +141,7 @@ fn branches(harness: &Harness, search: &str) -> Vec<Branch> {
     let mut found = vec![
         Branch { key: "plugs", title: "Plugs and terminals", icon: ToolIcon::Harness("plug"), rows: plugs },
         Branch { key: "wires", title: "Wires", icon: ToolIcon::Harness("wire"), rows: wires },
+        Branch { key: "inlines", title: "Inline parts", icon: ToolIcon::Harness("resistor"), rows: inlines },
         Branch { key: "cables", title: "Cables", icon: ToolIcon::Harness("cable"), rows: cables },
         Branch { key: "splices", title: "Splices", icon: ToolIcon::Harness("splice"), rows: splices },
         Branch { key: "nets", title: "Nets", icon: ToolIcon::Nets, rows: nets },
@@ -225,6 +244,14 @@ pub(super) fn show(
                         let response = workspace::browser_row(ui, ui.make_persistent_id(&key), &row, Some(key.clone()));
                         if response.clicked {
                             pick = Some(Pick::Items(items.clone(), response.response.double_clicked()));
+                        }
+                        // An inline part's row opens the menu its symbol opens on the canvas.
+                        if let Some(inline) = harness.inlines.iter().find(|inline| branch.key == "inlines" && items.contains(&inline.id)) {
+                            let name = format!("canvas_menu:{}:harness:inline:{}", view.0, inline.designator);
+                            let rows = pcbcraft_chrome::menu::named_context(&response.response, name, |ui| super::menus::inline(ui, inline));
+                            if let Some(action) = rows.and_then(|shown| shown.inner) {
+                                pick = Some(Pick::Menu(action));
+                            }
                         }
                     }
                 }

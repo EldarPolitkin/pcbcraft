@@ -625,10 +625,8 @@ fn trace_tool_highlights_hops() {
     let shown = crate::window_commands::inspect_editor(h.state()).to_string();
     assert!(shown.contains(r#""tool":"trace""#), "{shown}");
     assert!(shown.contains(r#""trace":["X1:1","J1:1","A","W1","T1:1"]"#), "{shown}");
-    // The Board pane highlights J1 through the shared report probe.
-    let footprint = h.state().session.project().unwrap().boards().next().unwrap().footprints().next().unwrap().id.clone();
-    let highlighted = h.state().views.board_highlight_for(board, &h.state().session);
-    assert!(highlighted.contains(&footprint), "{highlighted:?}");
+    // The Board pane inspects the pad the trace passes, as a pad click does.
+    assert_eq!(inspected_pads(&h, board), ["Pad J1.1"]);
     assert_eq!(h.state().session.revision(), revision, "a trace only reads");
 }
 
@@ -2429,4 +2427,289 @@ fn dragging_a_plug_and_a_splice_moves_them_in_one_undo_step() {
     assert!((nx - x - 60.0).abs() < 12.0 && (ny - y - 80.0).abs() < 12.0, "S1 moved with the pointer");
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert!(inspected(&mut h)["splices"][0].get("position").is_none());
+}
+
+/// Whether the pane shows the layout canvas (else the wiring canvas).
+fn on_layout(h: &mut Harness<'_, PcbApp>) -> bool {
+    h.run();
+    !handles(h, "harness.layout.canvas").is_empty()
+}
+
+#[test]
+fn a_ribbon_tab_switch_keeps_the_page() {
+    let mut h = two_nodes();
+    live_click(&mut h, "tab:Capture");
+    // Capture stays Capture on every other tab.
+    for tab in ["Analyze", "Outputs", "Import", "View", "Analyze"] {
+        live_click(&mut h, &format!("tab:{tab}"));
+        assert!(!on_layout(&mut h), "{tab} left the Capture page");
+    }
+    // Fit shows the layout; going back to Capture and then to Analyze stays on Capture.
+    live_click(&mut h, "toolbar:Fit:Fit");
+    assert!(on_layout(&mut h), "Fit shows the bundles on the layout");
+    live_click(&mut h, "tab:Capture");
+    assert!(!on_layout(&mut h));
+    live_click(&mut h, "tab:Analyze");
+    assert!(!on_layout(&mut h), "Analyze jumped to the Layout page");
+    // Layout stays Layout.
+    live_click(&mut h, "tab:Layout");
+    for tab in ["Analyze", "View", "Outputs", "Analyze"] {
+        live_click(&mut h, &format!("tab:{tab}"));
+        assert!(on_layout(&mut h), "{tab} left the Layout page");
+    }
+    assert_eq!(pane(&h)["page"], "layout");
+}
+
+/// The board pane's inspected pads as `reference:pad`, in order.
+fn inspected_pads(h: &Harness<'_, PcbApp>, board: crate::ViewId) -> Vec<String> {
+    let view = h.state().views.view(board).unwrap();
+    crate::inspection_selection::labels(&h.state().session, &view.inspection)
+}
+
+/// J1 (nets A, B, GND, NC) mated by X1, with W1 X1:1-T1 and W2 X1:2-T2, beside a Board pane.
+fn mated_lead() -> (Harness<'static, PcbApp>, crate::ViewId) {
+    let (mut h, board) = board_beside_harness();
+    harness_edit(&mut h, "harness.plug_from_board", json!({"footprint":"J1"}));
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"terminal"}));
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"terminal"}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:1","to":"T1","gauge":20}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:2","to":"T2","gauge":20}));
+    h.run();
+    (h, board)
+}
+
+#[test]
+fn trace_from_a_wire_lights_only_the_pads_on_the_path_and_their_net() {
+    let (mut h, board) = mated_lead();
+    let revision = h.state().session.revision();
+    live_click(&mut h, "tab:Analyze");
+    live_click(&mut h, "toolbar:Check:Trace");
+    live_click(&mut h, "harness.canvas.wire.W1");
+    h.run();
+    assert_eq!(pane(&h)["trace"], json!(["W1", "X1:1", "J1:1", "A", "T1:1"]));
+    // The Board pane inspects pad 1 alone, as a pad click does: the footprint is not lit whole.
+    assert_eq!(inspected_pads(&h, board), ["Pad J1.1"]);
+    let whole = h.state().views.board_highlight_for(board, &h.state().session);
+    assert!(whole.is_empty(), "whole footprints lit: {whole:?}");
+    // The pad's net is highlighted by the shared net probe.
+    let net = h.state().views.net_probe_for(board, &h.state().session).map(|probe| probe.name.clone());
+    assert_eq!(net.as_deref(), Some("A"));
+    assert_eq!(h.state().session.revision(), revision, "a trace only reads");
+}
+
+#[test]
+fn trace_cross_probes_the_schematic_pins() {
+    // A Schematic pane beside the Harness pane, with no Board pane open.
+    let mut h = harness();
+    h.state_mut().run("project.new", &json!({"create_board":true}));
+    let ctx = h.ctx.clone();
+    h.state_mut().live_control = Some(crate::live_control::LiveControl::start(&ctx).unwrap());
+    h.state_mut().automation.observing = true;
+    h.run();
+    let edit = |h: &mut Harness<'_, PcbApp>, id: &str, mut params: Value| {
+        params["expected_revision"] = json!(h.state().session.revision());
+        command(h, id, params).unwrap();
+    };
+    edit(&mut h, "schematic.place_symbol", json!({"definition":"header-4","x_nm":0,"y_nm":0}));
+    let symbol = h.state().session.project().unwrap().symbols()[0].id();
+    let mapping = json!({"1":"1","2":"2","3":"3","4":"4"});
+    edit(&mut h, "pcb.place_footprint", json!({"symbol":symbol,"definition":"header-1x04-254","mapping":mapping,"x_nm":0,"y_nm":0}));
+    let pins: Vec<_> = ["A", "B", "GND", "NC"].iter().enumerate().map(|(index, name)| json!({"pin":(index + 1).to_string(),"name":name})).collect();
+    edit(&mut h, "schematic.label_pins", json!({"symbol":symbol,"pins":pins,"style":"local"}));
+    h.run();
+    let schematic = h.state().views.active.id();
+    command(&mut h, "app.set_workspace", json!({"workspace":"harness","placement":"beside"})).unwrap();
+    h.run();
+    edit(&mut h, "harness.create", json!({"name":"Cable A"}));
+    h.run();
+    harness_edit(&mut h, "harness.plug_from_board", json!({"footprint":"J1"}));
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"terminal"}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:2","to":"T1","gauge":20}));
+    h.run();
+    live_click(&mut h, "tab:Analyze");
+    live_click(&mut h, "toolbar:Check:Trace");
+    live_click(&mut h, "harness.canvas.wire.W1");
+    h.run();
+    let view = h.state().views.view(schematic).unwrap();
+    assert_eq!(crate::inspection_selection::labels(&h.state().session, &view.inspection), ["Pin J1.2"]);
+}
+
+#[test]
+fn trace_works_from_the_layout_page() {
+    let (mut h, board) = mated_lead();
+    harness_edit(&mut h, "harness.auto_layout", json!({}));
+    h.run();
+    live_click(&mut h, "tab:Layout");
+    live_click(&mut h, "tab:Analyze");
+    live_click(&mut h, "toolbar:Check:Trace");
+    assert!(on_layout(&mut h));
+    // A click on the bundle of X1 and T2 traces the wire in it, W2.
+    let shown = inspected(&mut h);
+    let node_of = |plug: &str| {
+        let id = shown["plugs"].as_array().unwrap().iter().find(|item| item["designator"] == plug).unwrap()["id"].clone();
+        let node = shown["nodes"].as_array().unwrap().iter().find(|node| node["at"]["plug"] == id).unwrap();
+        format!("harness.layout.node.{}", node["name"].as_str().unwrap())
+    };
+    let ((x1, y1), (x2, y2)) = (center(&mut h, &node_of("X1")), center(&mut h, &node_of("T2")));
+    command(&mut h, "ui.click", json!({"window":0,"target":{"x":x1 + (x2 - x1) * 0.5,"y":y1 + (y2 - y1) * 0.5}})).unwrap();
+    pump(&mut h);
+    h.run();
+    assert_eq!(pane(&h)["trace"], json!(["W2", "X1:2", "J1:2", "B", "T2:1"]));
+    assert_eq!(inspected_pads(&h, board), ["Pad J1.2"]);
+    let net = h.state().views.net_probe_for(board, &h.state().session).map(|probe| probe.name.clone());
+    assert_eq!(net.as_deref(), Some("B"));
+}
+
+/// A board with the 4-pin header J1 and the 3-pin header J2, and `Cable A` with a 4-cavity plug X1.
+fn two_headers() -> Harness<'static, PcbApp> {
+    let mut h = harness();
+    // Tall enough for the Properties card to show the pin map rows.
+    h.set_size(egui::vec2(1400.0, 1100.0));
+    h.state_mut().run("project.new", &json!({"create_board":true}));
+    let ctx = h.ctx.clone();
+    h.state_mut().live_control = Some(crate::live_control::LiveControl::start(&ctx).unwrap());
+    h.state_mut().automation.observing = true;
+    h.run();
+    let edit = |h: &mut Harness<'_, PcbApp>, id: &str, mut params: Value| {
+        params["expected_revision"] = json!(h.state().session.revision());
+        command(h, id, params).unwrap();
+    };
+    edit(&mut h, "schematic.place_symbol", json!({"definition":"header-4","x_nm":0,"y_nm":0}));
+    edit(&mut h, "schematic.place_symbol", json!({"definition":"header-3","x_nm":20_000_000,"y_nm":0}));
+    let symbols: Vec<_> = h.state().session.project().unwrap().symbols().iter().map(|symbol| symbol.id()).collect();
+    let four = json!({"1":"1","2":"2","3":"3","4":"4"});
+    edit(&mut h, "pcb.place_footprint", json!({"symbol":symbols[0],"definition":"header-1x04-254","mapping":four,"x_nm":0,"y_nm":0}));
+    let three = json!({"1":"1","2":"2","3":"3"});
+    edit(&mut h, "pcb.place_footprint", json!({"symbol":symbols[1],"definition":"header-1x03-254","mapping":three,"x_nm":20_000_000,"y_nm":0}));
+    let pins: Vec<_> = ["A", "B", "GND", "NC"].iter().enumerate().map(|(index, name)| json!({"pin":(index + 1).to_string(),"name":name})).collect();
+    edit(&mut h, "schematic.label_pins", json!({"symbol":symbols[0],"pins":pins,"style":"local"}));
+    enter(&mut h);
+    edit(&mut h, "harness.create", json!({"name":"Cable A"}));
+    h.run();
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"connector","cavities":4}));
+    h.run();
+    h
+}
+
+/// The status bar message.
+fn message(h: &Harness<'_, PcbApp>) -> String {
+    h.state().message.clone().unwrap_or_default()
+}
+
+#[test]
+fn plug_menu_mates_with_a_header_edits_the_pin_map_and_unmates() {
+    let mut h = two_headers();
+    let view = h.state().views.active.id().0;
+    let scope = format!("canvas_menu:{view}:harness:plug:X1:");
+    let mates = |h: &mut Harness<'_, PcbApp>| inspected(h)["plugs"][0]["mates"].clone();
+    live_click(&mut h, "tab:View");
+    live_click(&mut h, "toolbar:Panels:Properties");
+    // The menu lists the board's connector footprints; a pick is one harness.mate, one undo step.
+    open_menu(&mut h, "harness.canvas.card.X1");
+    let rows = handles(&mut h, &scope);
+    for row in ["Mate with header...", "Unmate"] {
+        assert!(rows.contains(&format!("{scope}{row}")), "{row} missing from {rows:?}");
+    }
+    live_click(&mut h, &format!("{scope}Mate with header..."));
+    live_click(&mut h, "harness.mate.header.J1");
+    assert_eq!(mates(&mut h)["reference"], "J1");
+    assert_eq!(mates(&mut h)["pin_map"], json!({"1":"1","2":"2","3":"3","4":"4"}), "the default map is 1:1");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(mates(&mut h).is_null(), "one mate is one undo step");
+    command(&mut h, "edit.redo", json!({})).unwrap();
+    h.run();
+    // The Properties card of the mated plug shows the header and one row per cavity: pad and net.
+    live_click(&mut h, "harness.canvas.card.X1");
+    h.run();
+    let fields = handles(&mut h, "harness.properties.");
+    for field in ["mate", "pin.1", "pin.2", "pin.3", "pin.4"] {
+        assert!(fields.contains(&format!("harness.properties.{field}")), "{field} missing from {fields:?}");
+    }
+    live_click(&mut h, "harness.properties.pin.1");
+    live_click(&mut h, "harness.properties.pin.1:3");
+    assert_eq!(mates(&mut h)["pin_map"]["1"], "3");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(mates(&mut h)["pin_map"]["1"], "1", "one pad pick is one undo step");
+    h.run();
+    // Unmate clears the mate in one undo step.
+    open_menu(&mut h, "harness.canvas.card.X1");
+    live_click(&mut h, &format!("{scope}Unmate"));
+    assert!(mates(&mut h).is_null());
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(mates(&mut h)["reference"], "J1");
+}
+
+#[test]
+fn a_refused_mate_reads_in_plain_words_and_the_pin_map_finishes_it() {
+    let mut h = two_headers();
+    let view = h.state().views.active.id().0;
+    let scope = format!("canvas_menu:{view}:harness:plug:X1:");
+    live_click(&mut h, "tab:View");
+    live_click(&mut h, "toolbar:Panels:Properties");
+    // X1 has 4 cavities and J2 has 3 pads: the mate is refused, in plain words.
+    open_menu(&mut h, "harness.canvas.card.X1");
+    live_click(&mut h, &format!("{scope}Mate with header..."));
+    live_click(&mut h, "harness.mate.header.J2");
+    h.run();
+    let shown = message(&h);
+    assert!(shown.starts_with("X1 has 4 cavities and J2 has 3 pads."), "{shown}");
+    assert!(!shown.contains("harness.") && !shown.contains("pin_map"), "{shown}");
+    assert!(inspected(&mut h)["plugs"][0]["mates"].is_null());
+    // The pin map rows start 1:1 by position; Mate sends them as one undo step.
+    live_click(&mut h, "harness.properties.pin.2");
+    live_click(&mut h, "harness.properties.pin.2:none");
+    live_click(&mut h, "harness.properties.pin.4");
+    live_click(&mut h, "harness.properties.pin.4:2");
+    live_click(&mut h, "harness.properties.mate_apply");
+    let mates = inspected(&mut h)["plugs"][0]["mates"].clone();
+    assert_eq!((mates["reference"].as_str(), &mates["pin_map"]), (Some("J2"), &json!({"1":"1","3":"3","4":"2"})));
+    // The other two refusals read in plain words too.
+    for (pin_map, said) in [(json!({"9":"1"}), "Plug X1 has no cavity 9."), (json!({"1":"7"}), "J2 has no pad 7.")] {
+        let id = h.state().views.active.id();
+        h.state_mut().harness_mate(id, "X1", "J2", pin_map);
+        assert_eq!(message(&h), said);
+    }
+}
+
+#[test]
+fn browser_lists_inline_parts_with_their_value_and_the_canvas_menu() {
+    let mut h = one_wire();
+    let view = h.state().views.active.id().0;
+    harness_edit(&mut h, "harness.add_inline", json!({"wire":"W1","kind":"resistor","value":"120R"}));
+    harness_edit(&mut h, "harness.add_inline", json!({"wire":"W1","kind":"diode","value":"1N4148"}));
+    h.run();
+    let mut rows = handles(&mut h, &format!("browser:{view}:inline"));
+    rows.sort();
+    let expected = ["inline:D1", "inline:R1", "inlines", "inlines:fold"].map(|row| format!("browser:{view}:{row}"));
+    assert_eq!(rows, expected);
+    assert!(h.query_all_by_label("Resistor R1, 120R, on W1").next().is_some(), "the row names the designator, the value and the wire");
+    // A row click selects the part on the canvas.
+    live_click(&mut h, &format!("browser:{view}:inline:D1"));
+    let inlines = inspected(&mut h)["inlines"].clone();
+    let d1 = inlines.as_array().unwrap().iter().find(|inline| inline["designator"] == "D1").unwrap();
+    assert_eq!(pane(&h)["selection"], d1["id"]);
+    assert_eq!(row_selected(&h, "Diode D1, 1N4148, on W1"), Some(true));
+    // A right click on the row and on the canvas symbol open the same menu.
+    let scope = format!("canvas_menu:{view}:harness:inline:R1:");
+    let names = |h: &mut Harness<'_, PcbApp>| -> Vec<String> {
+        handles(h, &scope).iter().filter_map(|name| name.strip_prefix(&scope)).map(str::to_owned).collect()
+    };
+    open_menu(&mut h, "harness.canvas.inline.R1");
+    let on_canvas = names(&mut h);
+    assert_eq!(on_canvas, ["Properties", "Rename", "Select wire", "Delete"]);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    open_menu(&mut h, &format!("browser:{view}:inline:R1"));
+    assert_eq!(names(&mut h), on_canvas);
+    live_click(&mut h, &format!("{scope}Delete"));
+    assert_eq!(inspected(&mut h)["inlines"].as_array().map(Vec::len), Some(1));
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(inspected(&mut h)["inlines"].as_array().map(Vec::len), Some(2), "one delete is one undo step");
+    // The Properties card edits the value.
+    h.run();
+    live_click(&mut h, "tab:View");
+    live_click(&mut h, "toolbar:Panels:Properties");
+    live_click(&mut h, &format!("browser:{view}:inline:R1"));
+    h.run();
+    assert!(handles(&mut h, "harness.properties.").contains(&"harness.properties.value".to_owned()));
 }

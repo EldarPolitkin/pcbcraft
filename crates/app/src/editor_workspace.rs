@@ -816,22 +816,50 @@ impl EditorViews {
         self.show_report_probe(source, board, &parts, footprints, view, session, false);
     }
 
-    /// Highlight the footprints a harness trace passes in every board and schematic view, as a
-    /// DRC finding click does. `pads` are the trace's `footprint-N:pad` hop IDs. A harness pane
-    /// has no board input, so the first visible Board view is the source; with none open
-    /// nothing is highlighted.
-    pub(super) fn probe_harness_trace(&mut self, pads: &[String], session: &Session) {
+    /// Cross-probe the board pads a harness trace passes, as a click on those pads does. `pads`
+    /// are the trace's `footprint-N:pad` hop IDs. A harness pane has no board input, so the first
+    /// visible Board view inspects the pads: they light there (not their whole footprints), every
+    /// Schematic view shows their pins as counterparts, and the net of the first pad is
+    /// highlighted in both by the net probe. With no Board view open, the first visible Schematic
+    /// view inspects the pins of the pads on its sheet. With neither open nothing is highlighted.
+    pub(super) fn probe_harness_trace(&mut self, pads: &[String], session: &Session, policy: SelectionFollow) {
+        use pcbcraft_engine::board::{Pad, correspondence::PadTarget};
+        let Some(board) = session.project().and_then(|project| project.boards().next()) else { return };
+        let targets: Vec<Source> = pads
+            .iter()
+            .filter_map(|id| id.split_once(':'))
+            .filter_map(|(footprint, pad)| Pad::parse(footprint, pad))
+            .map(|pad| Source::Pad(PadTarget { board: board.target, pad: pad.on_board(board.target.board) }))
+            .take(crate::inspection_selection::MAX_TARGETS)
+            .collect();
         let visible: Vec<ViewId> = self.hosts.values().flat_map(|host| host.layout.visible_views()).collect();
-        let Some((source, board)) = visible
-            .into_iter()
-            .filter(|id| self.view(*id).is_some_and(|view| view.workspace == Workspace::Board))
-            .find_map(|id| Some((id, self.view(id)?.board.target?)))
-        else {
-            return;
+        let open = |workspace: Workspace| {
+            visible.iter().copied().find(|id| self.view(*id).is_some_and(|view| view.workspace == workspace && !view.auxiliary()))
         };
-        let Some(view) = session.project().and_then(|project| project.board_view(board)) else { return };
-        let (parts, footprints) = Self::resolve_drc_items(pads, view);
-        self.show_report_probe(source, board, &parts, footprints, view, session, false);
+        let on_board = open(Workspace::Board).filter(|id| self.view(*id).is_some_and(|view| view.board.target == Some(board.target)));
+        let Some(source) = on_board.or_else(|| open(Workspace::Schematic)) else { return };
+        let pins = |target: &Source| {
+            let found = session.resolve_counterparts(*target, session.revision());
+            let resolved = found.status == Status::Resolved;
+            found.terminals.into_iter().filter(move |_| resolved).map(Source::Terminal)
+        };
+        let Some(view) = self.view(source) else { return };
+        let shown = match on_board {
+            Some(_) => crate::inspection_selection::shown_among(view, session, targets.iter().copied()),
+            None => crate::inspection_selection::shown_among(view, session, targets.iter().flat_map(pins)),
+        };
+        let member = shown.iter().find_map(|target| match target {
+            Source::Pad(target) => crate::inspection_selection::pad(board, target.pad)?.net_membership,
+            Source::Terminal(_) => None,
+        });
+        if let Some(view) = self.view_mut(source) {
+            view.inspection = shown;
+        }
+        self.inspection_changed(source, session, policy);
+        if on_board.is_some() {
+            // A pad with no net clears the probe of an earlier trace.
+            let _ = self.set_net_probe(source, session, member.map(crate::net_highlight::Source::Board), policy);
+        }
     }
 
     /// Recognize DRC footprint and pad addresses, not track/via IDs, text or coordinates.

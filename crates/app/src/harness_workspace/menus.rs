@@ -14,7 +14,7 @@ use pcbcraft_chrome::{
 use pcbcraft_engine::harness::{
     Harness,
     commands::{DELETE_ITEMS, GROUP, ROUTE_WIRE, SET_ITEM, SET_WAYPOINTS, SPLIT_WIRE},
-    model::{Cavity, Clip, End, Gauge, Group, GroupKind, Node, Plug, SHELL, Segment, Splice, Wire},
+    model::{Cavity, Clip, End, Gauge, Group, GroupKind, Inline, InlineKind, Node, Plug, SHELL, Segment, Splice, Wire},
 };
 use serde_json::json;
 
@@ -227,6 +227,17 @@ pub(super) fn plug(ui: &mut Ui, plug: &Plug, default_width: u32) -> Option<Actio
         action = Some(Action::PlugFields(plug.id, json!({"position": null})));
     }
     menu::separator(ui);
+    // The board header the plug mates with: pick one, edit its pin map in Properties, or unmate.
+    if row(ui, "Mate with header...", ToolIcon::Harness("plug-from-board"), true) {
+        action = Some(Action::MatePick(plug.id));
+    }
+    if row(ui, "Edit pin map", ToolIcon::Nets, plug.mates.is_some()) {
+        action = Some(Action::Edit(plug.id, ""));
+    }
+    if row(ui, "Unmate", ToolIcon::Break, plug.mates.is_some()) {
+        action = Some(Action::Command(SET_ITEM, json!({"item":plug.id,"fields":{"mates":null}})));
+    }
+    menu::separator(ui);
     delete(ui, "Delete", json!(plug.id)).or(action)
 }
 
@@ -262,6 +273,31 @@ pub(super) fn splice(ui: &mut Ui, harness: &Harness, splice: &Splice) -> Option<
     }
     menu::separator(ui);
     delete(ui, "Delete", json!(splice.id)).or(action)
+}
+
+/// `Diode` or `Resistor`.
+pub(super) fn inline_kind(kind: InlineKind) -> &'static str {
+    match kind {
+        InlineKind::Diode => "Diode",
+        InlineKind::Resistor => "Resistor",
+    }
+}
+
+/// The rows of an inline part's menu, on the canvas and on its Browser row.
+pub(super) fn inline(ui: &mut Ui, inline: &Inline) -> Option<Action> {
+    let mut action = None;
+    if row(ui, "Properties", ToolIcon::Settings, true) {
+        action = Some(Action::Edit(inline.id, ""));
+    }
+    if row(ui, "Rename", ToolIcon::Text, true) {
+        action = Some(Action::Edit(inline.id, "designator"));
+    }
+    menu::separator(ui);
+    if row(ui, "Select wire", ToolIcon::Select, true) {
+        action = Some(Action::Select(Some(inline.wire)));
+    }
+    menu::separator(ui);
+    delete(ui, "Delete", json!(inline.id)).or(action)
 }
 
 /// The rows of a cable's, pair's or shield's menu.

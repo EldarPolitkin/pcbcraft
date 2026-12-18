@@ -889,6 +889,9 @@ pub(super) fn show(
         if response.clicked() {
             action = Some(Action::Select(Some(inline.id)));
         }
+        if let Some(picked) = menus::on(&response, overlay, "inline", &inline.designator, |ui| menus::inline(ui, inline)) {
+            action = Some(picked);
+        }
     }
     // Wire labels after the parts, each at the first free spot along its wire (as the layout
     // places segment names); the label box is the handle where a click picks the wire.

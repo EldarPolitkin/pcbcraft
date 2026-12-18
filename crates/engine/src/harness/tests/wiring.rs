@@ -207,3 +207,17 @@ fn note_with_picture_sits_on_the_canvas() {
     apply(&mut s, DELETE_ITEMS, json!({"items":["NT1"]})).unwrap();
     assert!(inspect(&mut s)["harness"].get("notes").is_none());
 }
+
+#[test]
+fn set_item_edits_an_inline_part() {
+    let mut s = lead();
+    apply(&mut s, ADD_INLINE, json!({"wire":"W1","kind":"resistor"})).unwrap();
+    apply(&mut s, SET_ITEM, json!({"item":"R1","fields":{"value":"120R","description":"Pull-up"}})).unwrap();
+    apply(&mut s, SET_ITEM, json!({"item":"R1","fields":{"designator":"R7"}})).unwrap();
+    let inline = inspect(&mut s)["harness"]["inlines"][0].clone();
+    assert_eq!((inline["designator"].as_str(), inline["value"].as_str()), (Some("R7"), Some("120R")), "{inline}");
+    assert_eq!(inline["item"]["description"], "Pull-up");
+    refused(apply(&mut s, SET_ITEM, json!({"item":"R7","fields":{"gauge":20}})), "harness.unknown_field");
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(inspect(&mut s)["harness"]["inlines"][0]["designator"], "R1", "one field edit is one undo step");
+}
