@@ -1176,15 +1176,15 @@ fn moved_names(project: &Project) -> Vec<[Point; 2]> {
 
 /// This frame's separate logarithmic wheel/pinch deltas and direct pan in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Wheel {
-    zoom: f32,
-    pinch: f32,
-    pan: Vec2,
+pub(crate) struct Wheel {
+    pub(crate) zoom: f32,
+    pub(crate) pinch: f32,
+    pub(crate) pan: Vec2,
 }
 
 /// Normalize mouse-wheel units and pinch gestures, then apply the navigation settings.
 /// Speed and direction change wheel zoom only; a pinch follows the fingers.
-fn wheel(events: &[Event], viewport_height: f32, navigation: Navigation) -> Wheel {
+pub(crate) fn wheel(events: &[Event], viewport_height: f32, navigation: Navigation) -> Wheel {
     let direction = if navigation.reverse_zoom { -1.0 } else { 1.0 };
     let mut out = Wheel::default();
     for event in events {

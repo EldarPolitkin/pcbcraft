@@ -730,7 +730,7 @@ const WORKSPACES: workspace::Workspaces<'static> = workspace::Workspaces {
             id: "harness",
             title: "Harness",
             description: "Design wire harnesses between the project's boards",
-            tabs: Some("Capture · Layout · Analyze · Outputs · View"),
+            tabs: Some("Capture · Layout · Analyze · Outputs · Import · View"),
             icon: workspace::WorkspaceIcon::Harness,
             multiple_views: true,
             current: false,

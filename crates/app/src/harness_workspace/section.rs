@@ -146,10 +146,14 @@ pub(super) fn summary(harness: &Harness, chosen: &[Uuid]) -> Option<String> {
     }
 }
 
-/// Paint the summary line at the bottom left of `area`.
-pub(super) fn show_summary(ui: &mut Ui, area: Rect, text: &str) {
-    let rect = Rect::from_min_max(pos2(area.left() + 8.0, area.bottom() - ROW - 6.0), pos2(area.center().x, area.bottom() - 6.0));
-    ui.put(rect, egui::Label::new(pcbcraft_chrome::shell::dim(text)).truncate());
+/// The row of the summary line, at the bottom left of `area`.
+pub(super) fn summary_row(area: Rect) -> Rect {
+    Rect::from_min_max(pos2(area.left() + 8.0, area.bottom() - ROW - 6.0), pos2(area.right(), area.bottom() - 6.0))
+}
+
+/// Paint the summary line in `row`.
+pub(super) fn show_summary(ui: &mut Ui, row: Rect, text: &str) {
+    ui.put(row, egui::Label::new(pcbcraft_chrome::shell::dim(text)).truncate());
 }
 
 /// The height of the card for `reply`, in points.
@@ -289,9 +293,9 @@ const TOGGLES: [(&str, &str, &str); 8] = [
     (HARNESS_VIEW_SCALE, "Scale", "Hatch segments drawn off their length, with a Fit button on each"),
 ];
 
-/// Paint the view toggle row at the bottom right of `area`; returns the key action clicked.
-pub(super) fn show_toggles(ui: &mut Ui, area: Rect, view: &Toggles, keys: &crate::keymap::Keymap) -> Option<&'static str> {
-    let row = Rect::from_min_max(pos2(area.center().x, area.bottom() - ROW - 10.0), pos2(area.right() - 8.0, area.bottom() - 4.0));
+/// Add the view toggles to the row `ui` lays out; returns the key action clicked. Fit is on the
+/// canvas navigation bar, as on the Schematic canvas.
+pub(super) fn show_toggles(ui: &mut Ui, view: &Toggles, keys: &crate::keymap::Keymap) -> Option<&'static str> {
     let on = |action: &str| match action {
         HARNESS_VIEW_NET => view.net,
         HARNESS_VIEW_DASH => view.dash,
@@ -303,29 +307,14 @@ pub(super) fn show_toggles(ui: &mut Ui, area: Rect, view: &Toggles, keys: &crate
         _ => false,
     };
     let mut clicked = None;
-    ui.scope_builder(
-        egui::UiBuilder::new().id_salt("harness_view_toggles").max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)),
-        |ui| {
-            // Right to left, so the row is built from its last button; the handles go out in row order.
-            let mut buttons: Vec<_> = TOGGLES
-                .iter()
-                .rev()
-                .map(|&(action, label, what)| {
-                    let hint = keys.display_for(action).map_or(what.to_owned(), |key| format!("{what} ({key})"));
-                    let button =
-                        if action == HARNESS_VIEW_FIT { ui.small_button(label) } else { ui.add(egui::Button::selectable(on(action), label).small()) };
-                    (action, button.on_hover_text(hint))
-                })
-                .collect();
-            buttons.reverse();
-            for (action, button) in buttons {
-                pcbcraft_chrome::automation::publish(ui, &button, format!("harness.view.{}", action.trim_start_matches("harness.view.")));
-                if button.clicked() {
-                    clicked = Some(action);
-                }
-            }
-        },
-    );
+    for &(action, label, what) in TOGGLES.iter().filter(|(action, ..)| *action != HARNESS_VIEW_FIT) {
+        let hint = keys.display_for(action).map_or(what.to_owned(), |key| format!("{what} ({key})"));
+        let button = ui.add(egui::Button::selectable(on(action), label).small()).on_hover_text(hint);
+        pcbcraft_chrome::automation::publish(ui, &button, format!("harness.view.{}", action.trim_start_matches("harness.view.")));
+        if button.clicked() {
+            clicked = Some(action);
+        }
+    }
     clicked
 }
 

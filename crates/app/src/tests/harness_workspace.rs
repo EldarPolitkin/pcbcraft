@@ -33,7 +33,7 @@ fn harness_workspace_is_listed_last() {
     // Last, so the rows existing users know keep their place in the picker.
     let entry = crate::WORKSPACES.entries.last().unwrap();
     assert_eq!(entry.id, "harness");
-    assert_eq!((entry.title, entry.tabs), ("Harness", Some("Capture · Layout · Analyze · Outputs · View")));
+    assert_eq!((entry.title, entry.tabs), ("Harness", Some("Capture · Layout · Analyze · Outputs · Import · View")));
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn harness_ribbon_publishes_handles() {
     enter(&mut h);
     let tabs = command(&mut h, "ui.handles", json!({"window":0,"prefix":"tab:"})).unwrap();
     let names: Vec<_> = tabs["handles"].as_array().unwrap().iter().filter_map(|item| item["name"].as_str()).collect();
-    for tab in ["tab:Capture", "tab:Layout", "tab:Analyze", "tab:Outputs", "tab:View"] {
+    for tab in ["tab:Capture", "tab:Layout", "tab:Analyze", "tab:Outputs", "tab:Import", "tab:View"] {
         assert!(names.contains(&tab), "{tab} missing from {names:?}");
     }
     let tools = command(&mut h, "ui.handles", json!({"window":0,"prefix":"toolbar:Harness:"})).unwrap();
@@ -184,9 +184,18 @@ fn fixture(name: &str) -> std::path::PathBuf {
 fn import_button_runs_import_wireviz_with_file_text() {
     let mut h = project();
     enter(&mut h);
-    let tools = command(&mut h, "ui.handles", json!({"window":0,"prefix":"toolbar:Harness:Import"})).unwrap();
-    let enabled: Vec<_> = tools["handles"].as_array().unwrap().iter().map(|item| (item["name"].as_str().unwrap(), item["enabled"] == true)).collect();
-    assert_eq!(enabled, [("toolbar:Harness:Import WireViz", true), ("toolbar:Harness:Import from-to", false)], "{tools}");
+    // Capture keeps the drawing tools; the imports have their own tab.
+    assert!(handles(&mut h, "toolbar:Harness:Import").is_empty(), "Capture holds no import");
+    live_click(&mut h, "tab:Import");
+    let tools = command(&mut h, "ui.handles", json!({"window":0,"prefix":"toolbar:Import:"})).unwrap();
+    let enabled: Vec<_> = tools["handles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| (item["name"].as_str().unwrap(), item["enabled"] == true))
+        .filter(|(name, _)| !name.ends_with(":menu"))
+        .collect();
+    assert_eq!(enabled, [("toolbar:Import:WireViz", true), ("toolbar:Import:From-to sheet", false)], "{tools}");
     // The chooser answers with the fixture, as a person picking it would.
     let view = h.state().views.active.id();
     let picked = crate::harness_workspace::dialogs::read_import_file(&fixture("ant-lookalike.yml"));
@@ -1098,6 +1107,8 @@ fn double_click_adds_a_bend_point_and_tidy_squares_it() {
 /// five X1-X2 wires and both lead wires routed, on the Layout tab.
 fn lookalike_layout() -> Harness<'static, PcbApp> {
     let mut h = project();
+    // Room for the lead beside the Browser and above the table strip, as on a desktop window.
+    h.set_size(egui::vec2(1400.0, 1000.0));
     enter(&mut h);
     let yaml = std::fs::read_to_string(fixture("ant-lookalike.yml")).unwrap();
     let revision = h.state().session.revision();
@@ -1245,7 +1256,6 @@ fn view_toggles_run_from_their_buttons_and_keys() {
     assert_eq!(
         handles(&mut h, "harness.view."),
         [
-            "harness.view.fit",
             "harness.view.net",
             "harness.view.dash",
             "harness.view.parts",
@@ -1494,6 +1504,9 @@ fn card_menu_picks_a_configuration() {
 #[test]
 fn pinout_pin_lights_in_wire_color_on_selection() {
     let mut h = lookalike_wiring();
+    // Tall enough for the table strip to show all nine wires.
+    h.set_size(egui::vec2(1400.0, 1400.0));
+    h.run();
     assert!(handles(&mut h, "harness.pinout.").is_empty(), "no pinout without a selection");
     live_click(&mut h, "harness.table.row.W8");
     let pins = handles(&mut h, "harness.pinout.X3.");
@@ -1563,4 +1576,208 @@ fn scale_view_hatches_off_scale_segments_and_fits_one() {
     assert_eq!(handles(&mut h, "harness.layout.fit.").len(), 3, "the fit is one undo step");
     live_click(&mut h, "harness.view.scale");
     assert!(handles(&mut h, "harness.layout.fit.").is_empty());
+}
+
+/// `x1_t1` with W1 X1:6-T1.
+fn one_wire() -> Harness<'static, PcbApp> {
+    let mut h = x1_t1();
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:6","to":"T1","gauge":20,"color":"BK"}));
+    h.run();
+    h
+}
+
+/// The Harness pane's state in `app.inspect_editor`.
+fn pane(h: &Harness<'_, PcbApp>) -> Value {
+    pane_state(&crate::window_commands::inspect_editor(h.state()))
+}
+
+/// Whether the Browser row with the accessible name `label` is drawn selected.
+fn row_selected(h: &Harness<'_, PcbApp>, label: &str) -> Option<bool> {
+    h.query_all_by_label(label).find_map(|node| node.accesskit_node().toggled()).map(|lit| lit == egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn browser_lists_the_harness_and_a_row_click_selects_and_frames_the_item() {
+    let mut h = one_wire();
+    let view = h.state().views.active.id().0;
+    let rows = handles(&mut h, &format!("browser:{view}:"));
+    for row in ["harness:Cable A", "plugs", "plug:X1", "plug:T1", "wires", "wire:W1", "collapse"] {
+        assert!(rows.contains(&format!("browser:{view}:{row}")), "{row} missing from {rows:?}");
+    }
+    // A row click selects the item, and the canvas selection lights its row.
+    live_click(&mut h, &format!("browser:{view}:wire:W1"));
+    assert_eq!(pane(&h)["selection"], wires(&mut h)[0]["id"]);
+    assert_eq!(row_selected(&h, "Wire W1"), Some(true));
+    live_click(&mut h, "harness.canvas.card.X1");
+    assert_eq!((row_selected(&h, "Plug X1"), row_selected(&h, "Wire W1")), (Some(true), Some(false)));
+    // Zoomed in, a row click brings its item to the middle of the canvas.
+    for _ in 0..3 {
+        live_click(&mut h, &format!("canvas_navigation:{view}:zoom_in"));
+    }
+    live_click(&mut h, &format!("browser:{view}:plug:T1"));
+    let (shown, card) = (rect_of(&mut h, "harness.canvas.view"), rect_of(&mut h, "harness.canvas.card.T1"));
+    assert!((card.center().x - shown.center().x).abs() < 4.0 && shown.contains(card.center()), "T1 {card:?} is framed in {shown:?}");
+    // The search field keeps the rows that match.
+    type_into(&mut h, "Search harness", "t1");
+    let rows = handles(&mut h, &format!("browser:{view}:plug:"));
+    assert_eq!(rows, [format!("browser:{view}:plug:T1")]);
+    // The header folds the card.
+    live_click(&mut h, &format!("browser:{view}:collapse"));
+    assert!(handles(&mut h, &format!("browser:{view}:plug:")).is_empty());
+}
+
+#[test]
+fn properties_edit_the_selected_item_in_one_undo_step() {
+    let mut h = one_wire();
+    let view = h.state().views.active.id().0;
+    // The test app starts with the card closed; the shipped app opens it.
+    assert!(handles(&mut h, "harness.properties.").is_empty());
+    live_click(&mut h, "tab:View");
+    live_click(&mut h, "toolbar:Panels:Properties");
+    assert!(handles(&mut h, "panel:Properties:").contains(&"panel:Properties:drag".to_owned()), "the card opens");
+    live_click(&mut h, &format!("browser:{view}:wire:W1"));
+    for field in ["designator", "color", "gauge", "length", "plus", "minus"] {
+        assert!(handles(&mut h, "harness.properties.").contains(&format!("harness.properties.{field}")), "wire field {field}");
+    }
+    type_into(&mut h, "Color", "GN");
+    assert_eq!(wires(&mut h)[0]["color"], "GN");
+    type_into(&mut h, "Length", "650");
+    assert_eq!(wires(&mut h)[0]["length"]["nominal_um"], 650_000);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(wires(&mut h)[0]["length"].is_null(), "one field is one undo step");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(wires(&mut h)[0]["color"], "BK");
+    // A plug: its description, through the same command.
+    h.run();
+    assert!(handles(&mut h, "harness.properties.").contains(&"harness.properties.net".to_owned()));
+    live_click(&mut h, &format!("browser:{view}:plug:X1"));
+    let x1 = pane(&h)["selection"].clone();
+    let plug = |h: &mut Harness<'_, PcbApp>| inspected(h)["plugs"].as_array().unwrap().iter().find(|plug| plug["id"] == x1).cloned().unwrap();
+    type_into(&mut h, "Description", "Main plug");
+    assert_eq!(plug(&mut h)["item"]["description"], "Main plug");
+    // A bad value is refused and the field falls back.
+    type_into(&mut h, "Designator", "T1");
+    assert_eq!(plug(&mut h)["designator"], "X1");
+    assert!(h.state().message.as_deref().is_some_and(|message| message.contains("harness.designator_in_use")), "{:?}", h.state().message);
+}
+
+#[test]
+fn bottom_bar_zooms_and_fits_like_the_schematic() {
+    let mut h = one_wire();
+    let view = h.state().views.active.id().0;
+    assert_eq!(
+        handles(&mut h, "canvas_navigation:"),
+        ["zoom_out", "zoom_in", "fit", "zoom_selection"].map(|slot| format!("canvas_navigation:{view}:{slot}"))
+    );
+    assert_eq!(pane(&h)["camera"]["zoom"], 1.0);
+    let before = rect_of(&mut h, "harness.canvas.card.X1");
+    live_click(&mut h, &format!("canvas_navigation:{view}:zoom_in"));
+    assert_eq!(pane(&h)["camera"]["zoom"], 1.25);
+    let zoomed = rect_of(&mut h, "harness.canvas.card.X1");
+    assert!((zoomed.width() / before.width() - 1.25).abs() < 0.02, "{before:?} -> {zoomed:?}");
+    // A zoomed canvas still takes its clicks where it is drawn.
+    live_click(&mut h, "harness.canvas.card.T1");
+    let plugs = inspected(&mut h)["plugs"].clone();
+    let t1 = plugs.as_array().unwrap().iter().find(|plug| plug["designator"] == "T1").unwrap();
+    assert_eq!(pane(&h)["selection"], t1["id"]);
+    live_click(&mut h, &format!("canvas_navigation:{view}:zoom_out"));
+    live_click(&mut h, &format!("canvas_navigation:{view}:zoom_out"));
+    assert_eq!(pane(&h)["camera"]["zoom"], 0.8);
+    live_click(&mut h, &format!("canvas_navigation:{view}:fit"));
+    assert_eq!(pane(&h)["camera"], json!({"zoom":1.0,"pan":[0.0,0.0]}));
+    assert_eq!(rect_of(&mut h, "harness.canvas.card.X1"), before);
+    // The same through the window commands MCP callers use.
+    command(&mut h, "view.zoom", json!({"view":view,"zoom_percent":200})).unwrap();
+    h.run();
+    assert_eq!(pane(&h)["camera"]["zoom"], 2.0);
+    command(&mut h, "view.fit", json!({"view":view})).unwrap();
+    h.run();
+    assert_eq!(pane(&h)["camera"]["zoom"], 1.0);
+}
+
+#[test]
+fn grid_draws_dots_lines_or_nothing_and_snaps_new_nodes() {
+    let mut h = two_nodes();
+    let preferences = |h: &mut Harness<'_, PcbApp>| crate::window_commands::inspect_editor(h.state())["preferences"].clone();
+    let shown = preferences(&mut h);
+    assert_eq!(
+        (&shown["harness_grid_visible"], &shown["harness_grid_style"], &shown["harness_grid_nm"], &shown["harness_grid_snap"]),
+        (&json!(true), &json!("dots"), &json!(5_000_000), &json!(true)),
+        "{shown}"
+    );
+    // Dots are filled circles on the canvas; lines are segments across it; off paints neither.
+    let canvas = rect_of(&mut h, "harness.canvas.view");
+    let dots = |h: &Harness<'_, PcbApp>| circles_in(h, canvas).len();
+    let spans =
+        |h: &Harness<'_, PcbApp>| layout_lines(h).iter().filter(|(points, _)| (points[0].y - points[1].y).abs() >= canvas.height() - 1.0).count();
+    assert!(dots(&h) > 50 && spans(&h) == 0, "dots {} lines {}", dots(&h), spans(&h));
+    command(&mut h, "app.set_preferences", json!({"harness_grid_style":"lines"})).unwrap();
+    h.run();
+    assert!(spans(&h) > 5, "lines {}", spans(&h));
+    live_click(&mut h, "tab:View");
+    live_click(&mut h, "toolbar:Display:Grid");
+    assert_eq!(preferences(&mut h)["harness_grid_visible"], false);
+    assert_eq!(spans(&h), 0);
+    live_click(&mut h, "toolbar:Display:Grid");
+    // A node placed off the grid lands on it; with snap off it stays where it was put.
+    live_click(&mut h, "tab:Layout");
+    live_click(&mut h, "toolbar:Topology:Node");
+    let at = rect_of(&mut h, "harness.canvas.view").center() + egui::vec2(13.0, 41.0);
+    command(&mut h, "ui.click", json!({"window":0,"target":{"x":at.x,"y":at.y}})).unwrap();
+    pump(&mut h);
+    let nodes = inspected(&mut h)["nodes"].as_array().cloned().unwrap();
+    assert_eq!(nodes.len(), 3, "{nodes:?}");
+    let position = &nodes[2]["position"];
+    assert!(position[0].as_i64().unwrap() % 5_000 == 0 && position[1].as_i64().unwrap() % 5_000 == 0, "snapped to 5 mm: {position}");
+    let view = h.state().views.active.id().0;
+    command(&mut h, "view.set_grid", json!({"view":view,"spacing_nm":2_500_000,"snap":false})).unwrap();
+    assert_eq!((&preferences(&mut h)["harness_grid_nm"], &preferences(&mut h)["harness_grid_snap"]), (&json!(2_500_000), &json!(false)));
+}
+
+/// The texture each ribbon tool under `prefix` paints its icon with, by handle.
+fn tool_textures(h: &mut Harness<'_, PcbApp>, prefix: &str) -> Vec<(String, Vec<egui::TextureId>)> {
+    handles(h, prefix)
+        .into_iter()
+        .map(|name| {
+            let rect = rect_of(h, &name);
+            let textures = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) if rect.contains_rect(shape.rect) => Some(shape.fill_texture_id()),
+                    egui::Shape::Mesh(mesh) if rect.contains_rect(mesh.calc_bounds()) => Some(mesh.texture_id),
+                    _ => None,
+                })
+                .filter(|texture| *texture != egui::TextureId::default())
+                .collect();
+            (name, textures)
+        })
+        .collect()
+}
+
+#[test]
+fn every_harness_ribbon_tool_paints_its_own_icon() {
+    let mut h = one_wire();
+    h.set_size(egui::vec2(1700.0, 800.0));
+    h.run();
+    let mut tools: Vec<(String, Vec<egui::TextureId>)> = Vec::new();
+    for tab in ["Capture", "Layout", "Analyze", "Outputs", "Import", "View"] {
+        live_click(&mut h, &format!("tab:{tab}"));
+        h.run();
+        // The pointer tools and the window tools draw the masters every workspace shares.
+        let shared =
+            ["Connect:Select", "Connect:Delete", "toolbar:Layout:", "toolbar:Display:", "toolbar:Panels:", "toolbar:search", "toolbar:workspace"];
+        tools.extend(
+            tool_textures(&mut h, "toolbar:")
+                .into_iter()
+                .filter(|(name, _)| !name.ends_with(":menu") && !shared.iter().any(|part| name.contains(part))),
+        );
+    }
+    assert!(tools.len() >= 36, "{} harness tools: {tools:?}", tools.len());
+    // Each tool paints a picture that no other tool paints.
+    for (name, textures) in &tools {
+        let own = textures.iter().any(|texture| tools.iter().filter(|(_, others)| others.contains(texture)).count() == 1);
+        assert!(own, "{name} has no icon of its own: {textures:?}");
+    }
 }

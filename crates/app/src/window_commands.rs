@@ -726,6 +726,7 @@ mod live {
     const WORKSPACES: &[&str] = &["schematic", "board"];
     const PLACEMENTS: &[&str] = &["here", "beside", "window"];
     const BOARD_GRIDS: &[&str] = &["off", "dots", "lines"];
+    const HARNESS_GRIDS: &[&str] = &["dots", "lines"];
 
     /// Optional, so one call can change any subset; a call with none changes nothing.
     const fn setting(name: &'static str, summary: &'static str, kind: Kind) -> Param {
@@ -1814,6 +1815,9 @@ mod live {
                 setting("schematic_paper_color_dark", "Dark-theme custom sheet color: opaque #RRGGBB or null to follow the theme", Kind::Color),
                 setting("board_grid_visible", "Show the PCB grid; true overrides Off and zero opacity", Kind::Bool),
                 setting("board_grid_style", "How PCB views draw their grid", Kind::Choice(BOARD_GRIDS)),
+                setting("harness_grid_visible", "Show the Harness canvas grid", Kind::Bool),
+                setting("harness_grid_style", "How Harness canvases draw their grid", Kind::Choice(HARNESS_GRIDS)),
+                setting("harness_grid_snap", "Put a new node and a new or moved note of a Harness canvas on its grid", Kind::Bool),
                 setting("selection_follow", "Which views pan to reveal another view's selection", Kind::Choice(FOLLOW)),
                 setting("scroll", "What the mouse wheel does on the canvas", Kind::Choice(SCROLL)),
                 setting("reverse_zoom", "Reverse the wheel's zoom direction", Kind::Bool),
@@ -2023,6 +2027,10 @@ mod live {
                 grid::Style::Dots => "dots",
                 grid::Style::Lines => "lines",
             },
+            "harness_grid_visible": preferences.harness_grid_visible,
+            "harness_grid_style": if preferences.harness_grid_style == grid::Style::Lines { "lines" } else { "dots" },
+            "harness_grid_nm": preferences.harness_grid_nm,
+            "harness_grid_snap": preferences.harness_grid_snap,
             "selection_follow": follow_name(preferences.selection_follow),
             "scroll": match preferences.navigation.scroll { ScrollAction::Zoom => "zoom", ScrollAction::Pan => "pan" },
             "reverse_zoom": preferences.navigation.reverse_zoom,
@@ -2105,6 +2113,16 @@ mod live {
                 "lines" => grid::Style::Lines,
                 _ => grid::Style::Off,
             };
+        }
+        if let Some(style) = text("harness_grid_style") {
+            preferences.harness_grid_style = if style == "lines" { grid::Style::Lines } else { grid::Style::Dots };
+        }
+        for (key, slot) in
+            [("harness_grid_visible", &mut preferences.harness_grid_visible), ("harness_grid_snap", &mut preferences.harness_grid_snap)]
+        {
+            if let Some(value) = params.get(key).and_then(Value::as_bool) {
+                *slot = value;
+            }
         }
         if let Some(outside) = params.get("schematic_grid_outside_paper").and_then(Value::as_bool) {
             preferences.schematic_grid_outside_paper = outside;
@@ -2575,6 +2593,11 @@ mod live {
                 }
                 let render_command =
                     render && matches!(id, "view.set_render_orientation" | "view.set_render_card" | "view.set_render_visibility" | "view.set_layer");
+                if state.harness.is_some() && matches!(id, "view.fit" | "view.zoom" | "view.zoom_to_selection" | "view.set_grid") {
+                    let result = self.harness_view_command(view, id, params);
+                    ctx.request_repaint();
+                    return result;
+                }
                 if state.auxiliary()
                     && !render_command
                     && !matches!(

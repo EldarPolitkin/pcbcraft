@@ -1,11 +1,14 @@
 //! The Harness workspace: a project-scoped service pane for wire harnesses. Every action runs an
 //! engine `harness.*` command, so the GUI and MCP share one revision check and one undo history.
 mod board_pick;
+mod browser;
+mod camera;
 pub(crate) mod canvas;
 mod check_pane;
 pub(crate) mod dialogs;
 pub(crate) mod layout;
 mod outputs;
+mod props;
 mod section;
 mod tables;
 pub(crate) mod tools;
@@ -112,11 +115,15 @@ pub(super) enum Tool {
 }
 
 /// The Harness workspace's ribbon tabs, in order.
-pub(crate) const TABS: [&str; 5] = ["Capture", "Layout", "Analyze", "Outputs", "View"];
+pub(crate) const TABS: [&str; 6] = ["Capture", "Layout", "Analyze", "Outputs", "Import", "View"];
 const LAYOUT_TAB: usize = 1;
 const ANALYZE_TAB: usize = 2;
 const OUTPUTS_TAB: usize = 3;
-const VIEW_TAB: usize = 4;
+const IMPORT_TAB: usize = 4;
+const VIEW_TAB: usize = 5;
+/// The ribbon icon of each [`outputs::OUTPUTS`] button, in its order.
+const OUTPUT_ICONS: [&str; 9] =
+    ["wiring", "layout", "formboard", "labels", "wires-table", "loading-table", "test-netlist", "cut-list", "formboard-data"];
 
 /// One pane's harness presentation: the harness it shows and its ribbon tab.
 #[derive(Clone, Debug, Default)]
@@ -163,6 +170,19 @@ pub(super) struct State {
     pinned: Vec<Uuid>,
     /// The read-only replies the pane paints from, kept per revision.
     cache: Cache,
+    /// The camera of the wiring canvas, then of the layout canvas.
+    camera: [camera::Camera; 2],
+    /// A camera move to apply on the next paint.
+    navigate: Option<camera::Navigate>,
+    /// The Browser card: folded branches and the search text.
+    browser: browser::State,
+    /// The Properties card: the fields being typed, and whether the card is folded.
+    props: props::Draft,
+    props_collapsed: bool,
+    /// The pointer's position on the canvas in micrometres, and the points between grid points
+    /// there, as last painted: the status bar shows them.
+    pointer_um: Option<[i64; 2]>,
+    grid_step: f32,
 }
 
 /// The replies of the read-only commands the pane paints from (cavity loads, cross sections, the
@@ -212,7 +232,13 @@ impl State {
             Tool::Note => "note",
         };
         let trace: Vec<_> = self.trace.iter().map(|hop| hop["designator"].clone()).collect();
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant, "view": self.view.inspect(), "section": self.section, "pinned": self.pinned})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant, "view": self.view.inspect(), "section": self.section, "pinned": self.pinned, "camera": self.camera[usize::from(self.laying_out())].inspect()})
+    }
+
+    /// Whether the pane shows the layout canvas (the Layout tab, or Analyze with Fit on) and not
+    /// the wiring canvas.
+    fn laying_out(&self) -> bool {
+        self.tab == LAYOUT_TAB || (self.tab == ANALYZE_TAB && self.fit)
     }
 
     /// Every selected item: the selection, then the marked wires.
@@ -300,6 +326,15 @@ impl PcbApp {
             .add_enabled_ui(enabled, |ui| {
                 self.harness_ribbon(ui);
                 let name = self.session.project().map_or("No project open", |project| project.name.as_str());
+                // The Schematic status bar's right end, on the Harness grid and camera. A harness
+                // is dimensioned in millimetres, so the readouts are too, whatever the board unit.
+                let unit = pcbcraft_chrome::units::Unit::Mm;
+                let (mut spacing, mut snap) = (self.preferences.harness_grid_nm, self.preferences.harness_grid_snap);
+                let style =
+                    if self.preferences.harness_grid_visible { self.preferences.harness_grid_style } else { pcbcraft_chrome::grid::Style::Off };
+                let state = self.views.active.harness.as_ref();
+                let shown = state.map(|state| (state.camera[usize::from(state.laying_out())].zoom, state.pointer_um));
+                let every = state.and_then(|state| pcbcraft_chrome::grid::shown_every(state.grid_step)).unwrap_or(1);
                 pcbcraft_chrome::shell::status_bar(
                     ui,
                     |ui| {
@@ -309,8 +344,35 @@ impl PcbApp {
                         });
                         pcbcraft_chrome::shell::status_message(ui, self.message.as_deref(), self.file_notice.as_deref());
                     },
-                    |_| {},
+                    |ui| {
+                        // Right to left, as on the Schematic: unit, grid, zoom, pointer.
+                        ui.label(pcbcraft_chrome::shell::dim(unit.symbol()));
+                        pcbcraft_chrome::grid::spacing_menu(
+                            ui,
+                            &mut spacing,
+                            &mut snap,
+                            &crate::preferences::HARNESS_GRID_PRESETS_NM,
+                            crate::preferences::HARNESS_GRID_DEFAULT_NM,
+                            every,
+                            unit,
+                            style,
+                        );
+                        if let Some((zoom, pointer)) = shown {
+                            ui.label(pcbcraft_chrome::shell::dim(format!("{:.0} %", zoom * 100.0)))
+                                .on_hover_text("Canvas zoom; 100 % shows the whole harness");
+                            if let Some([x, y]) = pointer {
+                                let readout = |um: i64| pcbcraft_chrome::units::readout(um * 1000, unit);
+                                ui.label(pcbcraft_chrome::shell::dim(format!("X {}  Y {}", readout(x), readout(y))))
+                                    .on_hover_text("Pointer position on the canvas");
+                            }
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if self.live_control.is_some() {
+                            ui.label(pcbcraft_chrome::shell::dim("Local MCP enabled"));
+                        }
+                    },
                 );
+                (self.preferences.harness_grid_nm, self.preferences.harness_grid_snap) = (spacing, snap);
                 let area = ui.available_rect_before_wrap();
                 self.editor_workspace(ui, area);
                 #[cfg(not(target_arch = "wasm32"))]
@@ -327,11 +389,12 @@ impl PcbApp {
         area
     }
 
-    /// The Harness ribbon: Capture holds New harness, the WireViz and from-to imports, Cable,
-    /// Twisted pair and Shield (on the selected wires), Place with Plug, Terminal and Plug from
-    /// board (which lists the board's connectors), Connect with Splice, and Modify with Spare; Outputs
-    /// holds Drawings (Formboard, Labels) and Data (BOM, Loading tables, Test netlist, Cut list), each a
-    /// preview with Export; View holds the pane layout tools. Layout holds Topology with Node,
+    /// The Harness ribbon: Capture holds New harness, Cable, Twisted pair and Shield (on the
+    /// selected wires), Place with Plug, Terminal and Plug from board (which lists the board's
+    /// connectors), Connect with Splice, and Modify with Spare; Outputs holds Drawings (Formboard,
+    /// Labels) and Data (BOM, Loading tables, Test netlist, Cut list), each a preview with Export;
+    /// Import holds the WireViz and from-to sheet imports; View holds the grid (Display), the
+    /// Browser and Properties panels and the pane layout tools. Each tool draws its own icon. Layout holds Topology with Node,
     /// Segment and Route (the selected wire on its tree path), and Dress with Covering, Clip and
     /// Label. Analyze holds Check with Run check, Trace (click a cavity or wire to highlight its
     /// signal path) and Board changes (the review dialog), and Fit, the bundle diameter table.
@@ -349,44 +412,51 @@ impl PcbApp {
             state.chosen().into_iter().filter(|id| shown.as_ref().is_some_and(|harness| harness.wires.iter().any(|wire| wire.id == *id))).collect();
         let mut tab = state.tab;
         let capture = [
-            tool(ToolIcon::Shared("plus"), "New harness", "Create an empty harness in the project", can_create),
+            tool(ToolIcon::Harness("new-harness"), "New harness", "Create an empty harness in the project", can_create),
             tool(
-                ToolIcon::Shared("import"),
-                "Import WireViz",
-                "Create a harness from a WireViz YAML file",
-                can_create && self.harness_import.is_none(),
-            ),
-            tool(
-                ToolIcon::Shared("import"),
-                "Import from-to",
-                "Add the wires of a CSV or TSV from-to table to this harness",
-                can_edit && self.harness_import.is_none(),
-            ),
-            tool(
-                ToolIcon::Shared("table"),
+                ToolIcon::Harness("cable"),
                 "Cable",
                 "Group the selected wires into a multicore cable (Ctrl-click rows to select)",
                 can_edit && !wires.is_empty(),
             ),
-            tool(ToolIcon::Wire, "Twisted pair", "Twist the two selected wires into a pair", can_edit && wires.len() == 2),
-            tool(ToolIcon::Shared("table"), "Shield", "Put a shield over the selected wires", can_edit && !wires.is_empty()),
+            tool(ToolIcon::Harness("twisted-pair"), "Twisted pair", "Twist the two selected wires into a pair", can_edit && wires.len() == 2),
+            tool(ToolIcon::Harness("shield"), "Shield", "Put a shield over the selected wires", can_edit && !wires.is_empty()),
+        ];
+        let imports = [
+            tool(
+                ToolIcon::Harness("import-wireviz"),
+                "WireViz",
+                "Create a harness from a WireViz YAML file",
+                can_create && self.harness_import.is_none(),
+            ),
+            tool(
+                ToolIcon::Harness("import-fromto"),
+                "From-to sheet",
+                "Add the wires of a CSV or TSV from-to table to this harness",
+                can_edit && self.harness_import.is_none(),
+            ),
         ];
         let mut place = [
-            tool(ToolIcon::Symbol, "Plug", "Add a 4-cavity connector to the harness", can_edit),
-            tool(ToolIcon::Pin, "Terminal", "Add a one-cavity terminal to the harness", can_edit),
-            tool(ToolIcon::Shared("import"), "Plug from board", "Add a plug copied from a board connector, mated with it", can_edit && has_board),
+            tool(ToolIcon::Harness("plug"), "Plug", "Add a 4-cavity connector to the harness", can_edit),
+            tool(ToolIcon::Harness("terminal"), "Terminal", "Add a one-cavity terminal to the harness", can_edit),
+            tool(
+                ToolIcon::Harness("plug-from-board"),
+                "Plug from board",
+                "Add a plug copied from a board connector, mated with it",
+                can_edit && has_board,
+            ),
         ];
         place[2].active = state.board_pick;
         let mut connect = [
             tool(ToolIcon::Select, "Select", "Select plugs and wires", can_edit),
-            tool(ToolIcon::Wire, "Wire", "Click a cavity, then another, to add a wire", can_edit),
+            tool(ToolIcon::Harness("wire"), "Wire", "Click a cavity, then another, to add a wire", can_edit),
             tool(
                 ToolIcon::Delete,
                 "Delete",
                 "Delete the selection: plugs, wires, nodes or segments (Delete key); a two-way node or a splice of two wires merges its halves",
                 can_edit && state.selection.is_some(),
             ),
-            tool(ToolIcon::Shared("plus"), "Splice", "Join the selected wires in a splice", can_edit && wires.len() >= 2),
+            tool(ToolIcon::Harness("splice"), "Splice", "Join the selected wires in a splice", can_edit && wires.len() >= 2),
         ];
         let framed: Vec<Uuid> = state
             .chosen()
@@ -394,11 +464,11 @@ impl PcbApp {
             .filter(|item| shown.as_ref().is_some_and(|harness| harness.plugs.iter().any(|plug| plug.id == *item)))
             .collect();
         let mut inline = [
-            tool(ToolIcon::Wire, "Diode", "Click a wire to put a diode on it; it stops the signal there", can_edit),
-            tool(ToolIcon::Wire, "Resistor", "Click a wire to put a resistor on it; it stops the signal there", can_edit),
-            tool(ToolIcon::Shared("table"), "Note", "Click the wiring canvas to put a note there", can_edit),
+            tool(ToolIcon::Harness("diode"), "Diode", "Click a wire to put a diode on it; it stops the signal there", can_edit),
+            tool(ToolIcon::Harness("resistor"), "Resistor", "Click a wire to put a resistor on it; it stops the signal there", can_edit),
+            tool(ToolIcon::Harness("note"), "Note", "Click the wiring canvas to put a note there", can_edit),
             tool(
-                ToolIcon::Shared("plus"),
+                ToolIcon::Harness("frame"),
                 "Frame",
                 "Box the selected plugs in a named frame (Ctrl-click to select several)",
                 can_edit && !framed.is_empty(),
@@ -408,10 +478,14 @@ impl PcbApp {
             inline[index].active = state.tool == mode;
         }
         let spare = shown.as_ref().and_then(|harness| harness.wires.iter().find(|wire| Some(wire.id) == state.selection)).map(|wire| wire.spare);
-        let mut modify = [tool(ToolIcon::Wire, "Spare", "Mark the selected wire as a spare, or clear the mark", can_edit && spare.is_some())];
+        let mut modify =
+            [tool(ToolIcon::Harness("spare"), "Spare", "Mark the selected wire as a spare, or clear the mark", can_edit && spare.is_some())];
         modify[0].active = spare == Some(true);
-        let mut products: Vec<_> =
-            outputs::OUTPUTS.iter().map(|&(_, label, description, _)| tool(ToolIcon::Shared("table"), label, description, can_edit)).collect();
+        let mut products: Vec<_> = outputs::OUTPUTS
+            .iter()
+            .zip(OUTPUT_ICONS)
+            .map(|(&(_, label, description, _), icon)| tool(ToolIcon::Harness(icon), label, description, can_edit))
+            .collect();
         for (product, output) in products.iter_mut().zip(outputs::OUTPUTS) {
             product.active = state.output == Some(output.0);
         }
@@ -420,11 +494,11 @@ impl PcbApp {
         connect[1].active = state.tool == Tool::Wire;
         let selected_wire = shown.as_ref().is_some_and(|harness| harness.wires.iter().any(|wire| Some(wire.id) == state.selection));
         let mut topology = [
-            tool(ToolIcon::Pin, "Node", "Click the layout to add a node", can_edit),
-            tool(ToolIcon::Wire, "Segment", "Click a node, then another, to join them with a segment of the typed length", can_edit),
-            tool(ToolIcon::Wire, "Route", "Route the selected wire on the segments between its end nodes", can_edit && selected_wire),
+            tool(ToolIcon::Harness("node"), "Node", "Click the layout to add a node", can_edit),
+            tool(ToolIcon::Harness("segment"), "Segment", "Click a node, then another, to join them with a segment of the typed length", can_edit),
+            tool(ToolIcon::Harness("route"), "Route", "Route the selected wire on the segments between its end nodes", can_edit && selected_wire),
             tool(
-                ToolIcon::Wire,
+                ToolIcon::Harness("tidy"),
                 "Tidy",
                 "Square the bend points of the selected segment, or of the selected wire on the wiring canvas",
                 can_edit
@@ -435,29 +509,56 @@ impl PcbApp {
         topology[0].active = state.tool == Tool::Node;
         topology[1].active = state.tool == Tool::Segment;
         let mut dress = [
-            tool(ToolIcon::Shared("plus"), "Covering", "Drag along a segment to cover that range with a braided sleeve", can_edit),
-            tool(ToolIcon::Pin, "Clip", "Click a segment to put a fir-tree clip there", can_edit),
-            tool(ToolIcon::Shared("table"), "Label", "Click a segment to put a label with the typed text there", can_edit),
+            tool(ToolIcon::Harness("covering"), "Covering", "Drag along a segment to cover that range with a braided sleeve", can_edit),
+            tool(ToolIcon::Harness("clip"), "Clip", "Click a segment to put a fir-tree clip there", can_edit),
+            tool(ToolIcon::Harness("label"), "Label", "Click a segment to put a label with the typed text there", can_edit),
         ];
         for (index, mode) in [Tool::Covering, Tool::Clip, Tool::Label].into_iter().enumerate() {
             dress[index].active = state.tool == mode;
         }
         let mut check = [
-            tool(ToolIcon::Shared("table"), "Run check", "Run the harness check rules and list the findings under the canvas", can_edit),
-            tool(ToolIcon::Wire, "Trace", "Click a cavity or a wire to highlight its signal path here and on the board", can_edit),
-            tool(ToolIcon::Shared("table"), "Board changes", "Review what changed on the mated board headers and apply it", can_edit && has_board),
+            tool(ToolIcon::Harness("check"), "Run check", "Run the harness check rules and list the findings under the canvas", can_edit),
+            tool(ToolIcon::Harness("trace"), "Trace", "Click a cavity or a wire to highlight its signal path here and on the board", can_edit),
+            tool(
+                ToolIcon::Harness("board-changes"),
+                "Board changes",
+                "Review what changed on the mated board headers and apply it",
+                can_edit && has_board,
+            ),
         ];
         check[1].active = state.tool == Tool::Trace;
-        let mut fit = [tool(ToolIcon::Shared("table"), "Fit", "Show the bundle diameter of each segment and the fill of each covering", can_edit)];
+        let mut fit = [tool(ToolIcon::Harness("fit"), "Fit", "Show the bundle diameter of each segment and the fill of each covering", can_edit)];
         fit[0].active = state.fit;
         let release =
-            [tool(ToolIcon::Shared("table"), "Release revision", "Check the harness and release its revision with the full output set", can_edit)];
-        let variant = [tool(ToolIcon::Shared("plus"), "New variant", "Add a variant of the harness that omits the selected items", can_edit)];
+            [tool(ToolIcon::Harness("release"), "Release revision", "Check the harness and release its revision with the full output set", can_edit)];
+        let variant = [tool(ToolIcon::Harness("variant"), "New variant", "Add a variant of the harness that omits the selected items", can_edit)];
         let layout = [
             tool(ToolIcon::SplitView, "Split", "Split Harness workspace", true),
             tool(ToolIcon::EditorWindow, if docked { "Detach" } else { "Dock" }, "Detach or dock Harness pane", !crate::IN_BROWSER),
             tool(ToolIcon::EditorWindow, "New window", "Open Harness in a new window", !crate::IN_BROWSER),
         ];
+        // The grid and the panels, as the Schematic's View tab has them.
+        let checked = |icon, label, description, active| RibbonTool {
+            icon,
+            label,
+            description,
+            shortcut: "",
+            enabled: true,
+            active,
+            menu_check: Some(pcbcraft_chrome::menu::CheckKind::Toggle),
+        };
+        let lines = self.preferences.harness_grid_style == pcbcraft_chrome::grid::Style::Lines;
+        let grid = [checked(ToolIcon::Grid, "Grid", "Show the canvas grid", self.preferences.harness_grid_visible)];
+        let grid_menu = [
+            checked(ToolIcon::Grid, "Dot grid", "Draw the grid as dots", !lines),
+            checked(ToolIcon::Grid, "Line grid", "Draw the grid as lines", lines),
+            checked(ToolIcon::Grid, "Snap to grid", "Put a new node and a new or moved note on the grid", self.preferences.harness_grid_snap),
+        ];
+        let panels = [
+            checked(ToolIcon::Browser, "Browser", "Toggle Browser", self.browser.open),
+            checked(ToolIcon::Settings, "Properties", "Toggle Properties", self.properties_open),
+        ];
+        let (mut display_action, mut panels_action, mut import_action) = (None, None, None);
         let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
         let (mut drawings_action, mut release_action, mut variant_action) = (None, None, None);
         let mut inline_action = None;
@@ -490,7 +591,12 @@ impl PcbApp {
                     data_action = workspace::ribbon_group(ui, "Data", data).map(|index| index + outputs::DRAWINGS);
                     release_action = workspace::ribbon_group(ui, "Release", &release);
                 }
+                if shown == IMPORT_TAB {
+                    import_action = workspace::ribbon_group(ui, "Import", &imports);
+                }
                 if shown == VIEW_TAB {
+                    display_action = workspace::ribbon_group_with_menu(ui, "Display", &grid, &grid_menu);
+                    panels_action = workspace::ribbon_group(ui, "Panels", &panels);
                     variant_action = workspace::ribbon_group(ui, "Variant", &variant);
                     layout_action = workspace::ribbon_group(ui, "Layout", &layout);
                 }
@@ -510,7 +616,7 @@ impl PcbApp {
         // A button with a key runs the key's action, so both reach the same command.
         let pick = |index: Option<usize>, actions: &[Option<&'static str>]| index.and_then(|index| actions.get(index).copied().flatten());
         let keyed = [
-            pick(capture_action, &[None, None, None, Some(keymap::HARNESS_CABLE), Some(keymap::HARNESS_PAIR)]),
+            pick(capture_action, &[None, Some(keymap::HARNESS_CABLE), Some(keymap::HARNESS_PAIR)]),
             pick(place_action, &[Some(keymap::HARNESS_PLUG), Some(keymap::HARNESS_TERMINAL)]),
             pick(connect_action, &[Some(keymap::HARNESS_SELECT), Some(keymap::HARNESS_WIRE), None, Some(keymap::HARNESS_SPLICE)]),
             pick(topology_action, &[Some(keymap::HARNESS_NODE), Some(keymap::HARNESS_SEGMENT), Some(keymap::HARNESS_ROUTE)]),
@@ -522,9 +628,24 @@ impl PcbApp {
         }
         match capture_action {
             Some(0) => self.new_harness(id),
-            Some(1) => self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::WireViz).err(),
-            Some(2) => self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::FromTo).err(),
-            Some(5) => self.harness_command(id, GROUP, json!({"kind":"shield","members":wires})),
+            Some(3) => self.harness_command(id, GROUP, json!({"kind":"shield","members":wires})),
+            _ => {}
+        }
+        match import_action {
+            Some(0) => self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::WireViz).err(),
+            Some(1) => self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::FromTo).err(),
+            _ => {}
+        }
+        match display_action {
+            Some(0) => self.preferences.harness_grid_visible = !self.preferences.harness_grid_visible,
+            Some(1) => self.preferences.harness_grid_style = pcbcraft_chrome::grid::Style::Dots,
+            Some(2) => self.preferences.harness_grid_style = pcbcraft_chrome::grid::Style::Lines,
+            Some(3) => self.preferences.harness_grid_snap = !self.preferences.harness_grid_snap,
+            _ => {}
+        }
+        match panels_action {
+            Some(0) => self.browser.open = !self.browser.open,
+            Some(1) => self.properties_open = !self.properties_open,
             _ => {}
         }
         if modify_action == Some(0)
@@ -690,6 +811,10 @@ impl PcbApp {
     fn harness_action(&mut self, id: ViewId, action: Action) {
         let shown = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness);
         let shown = shown.and_then(|harness| self.session.project()?.harness(harness).cloned());
+        // A new node or note lands on the grid while snapping is on.
+        let step = (self.preferences.harness_grid_nm / 1000).max(1);
+        let snapping = self.preferences.harness_grid_snap;
+        let snap = |at: [i64; 2]| if snapping { at.map(|um| (um as f64 / step as f64).round() as i64 * step) } else { at };
         let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
         if matches!(action, Action::Select(None) | Action::Layout(_) | Action::Canvas(_)) {
             (state.finding, state.focus, state.section) = (None, Vec::new(), None);
@@ -727,7 +852,9 @@ impl PcbApp {
                 self.harness_command(id, ADD_INLINE, json!({"wire":item,"kind":kind}));
             }
             Action::Select(item) => (state.selection, state.marked) = (item, Vec::new()),
-            Action::Canvas(position) if state.tool == Tool::Note => self.harness_command(id, ADD_NOTE, json!({"text":"Note","position":position})),
+            Action::Canvas(position) if state.tool == Tool::Note => {
+                self.harness_command(id, ADD_NOTE, json!({"text":"Note","position":snap(position)}));
+            }
             Action::Canvas(_) => (state.selection, state.marked) = (None, Vec::new()),
             Action::PlugFields(plug, fields) => self.harness_command(id, SET_ITEM, json!({"item":plug,"fields":fields})),
             Action::CavityNc(endpoint, nc) => {
@@ -743,7 +870,7 @@ impl PcbApp {
                 params["frame"] = json!(frame);
                 self.harness_command(id, FRAME, params);
             }
-            Action::NoteMoved(note, position) => self.harness_command(id, SET_ITEM, json!({"item":note,"fields":{"position":position}})),
+            Action::NoteMoved(note, position) => self.harness_command(id, SET_ITEM, json!({"item":note,"fields":{"position":snap(position)}})),
             Action::Toggle(item) if state.selection.is_none() => state.selection = Some(item),
             Action::Toggle(item) if state.selection == Some(item) => state.selection = (!state.marked.is_empty()).then(|| state.marked.remove(0)),
             Action::Toggle(item) => match state.marked.iter().position(|marked| *marked == item) {
@@ -791,7 +918,7 @@ impl PcbApp {
             Action::Waypoints(item, points) => self.harness_command(id, SET_WAYPOINTS, json!({"item":item,"points":points})),
             Action::FitSegment(segment) => self.harness_command(id, FIT_SEGMENT, json!({"segment":segment})),
             Action::SetColor(wire, color) => self.harness_command(id, SET_ITEM, json!({"item":wire,"fields":{"color":color}})),
-            Action::Layout(position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":position})),
+            Action::Layout(position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":snap(position)})),
             Action::Layout(_) => (state.selection, state.marked) = (None, Vec::new()),
             Action::Node(node) if state.tool == Tool::Segment => match state.pending.take() {
                 None => state.pending = Some(node),
@@ -828,7 +955,7 @@ impl PcbApp {
                 };
                 self.harness_command(id, DRESS, params);
             }
-            Action::Segment(_, _, position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":position})),
+            Action::Segment(_, _, position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":snap(position)})),
             Action::Segment(segment, ..) => {
                 (state.selection, state.marked) =
                     (shown.as_ref().and_then(|harness| harness.segment(&segment)).map(|segment| segment.id), Vec::new());
@@ -862,16 +989,26 @@ impl PcbApp {
         Some((((length as f64 * f64::from(fraction)) / 1000.0).round() as i64 * 1000).clamp(0, length))
     }
 
-    /// Paint one Harness pane: the harness picker, then the wiring canvas (on the Layout tab the
-    /// segment and label fields, Measure and the layout canvas) beside the from-to table (on the
-    /// Analyze tab with Fit on, the layout beside the Fit table), or the empty-state introduction
-    /// when the project has no harness.
+    /// Paint one Harness pane as the Schematic pane is laid out: the canvas fills the pane, the
+    /// Browser card floats at its top left and the Properties card in its dock slot, the Schematic
+    /// navigation bar sits at the bottom of the canvas, and the from-to table (the Fit table on
+    /// Analyze with Fit on, beside the check results) runs in a strip under the canvas. The
+    /// canvas is the wiring diagram, or the layout on the Layout tab; a bar at its top holds the
+    /// variant, the view toggles and the Layout tab's fields. An Outputs preview takes the canvas
+    /// area; a project with no harness shows the empty-state introduction.
     pub(crate) fn harness_pane(&mut self, ui: &mut egui::Ui, id: ViewId) {
         self.poll_harness_import();
-        ui.painter().rect_filled(ui.max_rect(), 0, pcbcraft_chrome::Tokens::get().backdrop);
+        let t = pcbcraft_chrome::Tokens::get();
+        let pane = ui.max_rect();
+        ui.painter().rect_filled(pane, 0, t.backdrop);
         let mut rows: Vec<(Uuid, String)> =
             self.session.project().map(|project| project.harnesses().map(|harness| (harness.id, harness.name.clone())).collect()).unwrap_or_default();
         rows.sort_by_cached_key(|(_, name)| name.to_lowercase());
+        let (browser_open, properties_open, navigation) = (self.browser.open, self.properties_open, self.preferences.navigation);
+        let grid_style = if self.preferences.harness_grid_visible { self.preferences.harness_grid_style } else { pcbcraft_chrome::grid::Style::Off };
+        let grid_color = pcbcraft_chrome::grid::color(t.canvas_grid, self.preferences.grid_opacity_percent).unwrap_or(t.canvas_grid);
+        let grid_mm = self.preferences.harness_grid_nm as f32 / 1_000_000.0;
+        let Some(mut panels) = self.views.view(id).map(|view| view.panels.clone()) else { return };
         let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
         // Show the first harness when none is chosen or the chosen one was deleted.
         if !rows.iter().any(|(harness, _)| Some(*harness) == state.harness) {
@@ -895,12 +1032,17 @@ impl PcbApp {
         let (selected, pending, mut draft) = (state.harness, state.pending.clone(), state.draft.take());
         let tidy = std::mem::take(&mut state.tidy);
         let mut cache = std::mem::take(&mut state.cache);
+        let mut browser = std::mem::take(&mut state.browser);
+        let mut props_draft = std::mem::take(&mut state.props);
+        let (mut cameras, navigate, props_collapsed) = (state.camera, state.navigate.take(), state.props_collapsed);
+        let (selection, marked) = (state.selection, state.marked.len());
         let chosen = state.chosen();
         // The preview belongs to the Outputs tab; the other tabs keep the canvas.
         let output = state.output.filter(|_| state.tab == OUTPUTS_TAB);
         let (format, board_pick) = (state.format(), state.board_pick);
         let fitting = state.tab == ANALYZE_TAB && state.fit;
-        let mut laying_out = state.tab == LAYOUT_TAB || fitting;
+        let mut laying_out = state.laying_out();
+        let on_layout_tab = state.tab == LAYOUT_TAB;
         let check = if state.tab == ANALYZE_TAB { state.check.clone() } else { None };
         let (finding, focus) = (state.finding, state.focus.clone());
         // shortcut: the trace is kept until the next click, so an edit in between can leave it stale; re-run it per revision if that confuses users.
@@ -933,6 +1075,11 @@ impl PcbApp {
             Some(name) => shown.and_then(|harness| harness.for_variant(name)),
             None => shown,
         };
+        // A selected cable, pair or shield lights its wires on the canvas.
+        let mut lit_items = chosen.clone();
+        if let Some(group) = shown.as_ref().and_then(|harness| harness.groups.iter().find(|group| Some(group.id) == selection)) {
+            lit_items.extend(group.members.iter().copied());
+        }
         let overlay = section::Overlay {
             view,
             warned,
@@ -972,52 +1119,107 @@ impl PcbApp {
         let mut clicked = None;
         let mut action = pcbcraft_chrome::empty_state::Action::None;
         let mut item_action = None;
+        let (mut browser_pick, mut commit, mut props_toggle) = (None, None, false);
+        let (mut pointer_um, mut grid_step) = (None, 0.0);
         let enabled = self.session.available(CREATE);
-        ui.scope_builder(egui::UiBuilder::new().id_salt(("harness_pane", id.0)).max_rect(ui.max_rect().shrink(16.0)), |ui| {
+        let keys = &self.keymap;
+        ui.scope_builder(egui::UiBuilder::new().id_salt(("harness_pane", id.0)).max_rect(pane), |ui| {
             if rows.is_empty() {
-                action = pcbcraft_chrome::empty_state::show(
-                    ui,
-                    "Start a wire harness",
-                    "This project has no harness yet. A harness connects the project's boards with cables, kept beside the schematic and the boards.",
-                    ["New harness", "Open schematic"],
-                    &["Add a plug for each board connector", "Draw the wires between plug pins", "Check the harness and export its drawings"],
-                    enabled,
-                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(pane.shrink(16.0)), |ui| {
+                    action = pcbcraft_chrome::empty_state::show(
+                        ui,
+                        "Start a wire harness",
+                        "This project has no harness yet. A harness connects the project's boards with cables, kept beside the schematic and the boards.",
+                        ["New harness", "Open schematic"],
+                        &["Add a plug for each board connector", "Draw the wires between plug pins", "Check the harness and export its drawings"],
+                        enabled,
+                    );
+                });
                 return;
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(pcbcraft_chrome::shell::dim(format!("Harnesses ({})", rows.len())));
-                for (harness, name) in &rows {
-                    if ui.selectable_label(selected == Some(*harness), name).clicked() {
-                        clicked = Some(*harness);
-                    }
-                }
-                picked_variant = variant_choice(ui, &variants, variant.as_deref());
-            });
             let Some(harness) = &shown else { return };
-            if board_pick && preview.is_none() {
-                picked = board_pick::show(ui, &connectors);
-            }
+            // The table strip under the canvas: as tall as its rows, up to a third of the pane.
+            let listed = if fitting { harness.segments.len() } else { harness.wires.len() };
+            let strip_height = if preview.is_some() {
+                0.0
+            } else {
+                let rows = (56.0 + 28.0 * listed as f32).clamp(96.0, (pane.height() * 0.3).max(96.0));
+                if check.is_some() { rows.max(pane.height() * 0.3) } else { rows }
+            };
+            let canvas_rect = egui::Rect::from_min_max(pane.min, egui::pos2(pane.right(), (pane.bottom() - strip_height).max(pane.top())));
+            // The cards float over the canvas, as on the Schematic canvas.
+            let browser_rect = if browser_open {
+                let (rect, pick) = browser::show(ui, id, canvas_rect, &mut browser, &rows, Some(harness), &chosen);
+                browser_pick = pick;
+                rect
+            } else {
+                egui::Rect::NOTHING
+            };
+            let slots = crate::workspace_panels::areas(canvas_rect, browser_rect, &panels, [false, properties_open, false, false], true);
+            let properties_rect = if properties_open {
+                let width = workspace::panels::card_width(canvas_rect, true);
+                let slot = slots[crate::workspace_panels::PROPERTIES];
+                let key = egui::Id::unique(("harness_properties", id.0));
+                let (rect, toggle) = panels[crate::workspace_panels::PROPERTIES].show(ui, key, "Properties", canvas_rect, slot, props_collapsed, width, |ui| {
+                    commit = props::body(ui, harness, selection, marked, &mut props_draft);
+                });
+                props_toggle = toggle;
+                rect
+            } else {
+                egui::Rect::NOTHING
+            };
+            let content = workspace::catalog::uncovered(canvas_rect, &[browser_rect, properties_rect]);
             if let Some((kind, preview)) = &preview {
-                output_request = outputs::show(ui, kind, preview, format);
+                ui.scope_builder(egui::UiBuilder::new().id_salt("harness_preview").max_rect(content.shrink(12.0)), |ui| {
+                    output_request = outputs::show(ui, kind, preview, format);
+                });
                 return;
             }
-            if laying_out && !fitting {
-                layout_bar(ui, harness, &chosen, &mut segment_mm, &mut label_text);
-            }
-            let mut rest = ui.available_rect_before_wrap();
-            if let Some(report) = &check {
-                // The check results take the lower part of the pane, under the canvas and the table.
-                let split = rest.top() + rest.height() * 0.6;
-                let results = egui::Rect::from_min_max(egui::pos2(rest.left(), split + 8.0), rest.max);
-                rest.max.y = split;
-                let title = rows.iter().find(|(id, _)| Some(*id) == selected).map(|(_, name)| name.as_str()).unwrap_or_default();
-                finding_clicked = ui
-                    .scope_builder(egui::UiBuilder::new().id_salt("harness_check").max_rect(results), |ui| {
-                        check_pane::show(ui, title, report, finding)
-                    })
-                    .inner;
-            }
+            ui.painter().rect_filled(canvas_rect, 0, t.canvas);
+            // The canvas has its own layer, which the camera zooms and pans; the bars and the
+            // docked card have a layer above it, so their clicks win over the canvas under them.
+            let pane_layer = ui.layer_id();
+            let canvas_layer = egui::LayerId::new(pane_layer.order, ui.scope_id().with("harness_canvas_layer"));
+            let overlay_layer = egui::LayerId::new(pane_layer.order, ui.scope_id().with("harness_overlay_layer"));
+            ui.ctx().set_sublayer(pane_layer, canvas_layer);
+            ui.ctx().set_sublayer(pane_layer, overlay_layer);
+            // Each overlay piece is its own child: a child covers the canvas under all of its rect.
+            let clip = canvas_rect.intersect(ui.clip_rect());
+            let mut over = over_canvas(ui, overlay_layer, content.shrink(6.0), clip, "harness_bar");
+            // The bar at the top of the canvas: harnesses (with the Browser closed), variant, view
+            // toggles, the board connector list and the Layout tab's fields.
+            let bar = egui::Frame::new()
+                .fill(t.panel)
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(&mut over, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if !browser_open {
+                            ui.label(pcbcraft_chrome::shell::dim(format!("Harnesses ({})", rows.len())));
+                            for (harness, name) in &rows {
+                                if ui.selectable_label(selected == Some(*harness), name).clicked() {
+                                    clicked = Some(*harness);
+                                }
+                            }
+                            ui.separator();
+                        }
+                        ui.label(pcbcraft_chrome::shell::dim("Show"));
+                        view_clicked = section::show_toggles(ui, &view, keys);
+                        picked_variant = variant_choice(ui, &variants, variant.as_deref());
+                    });
+                    if board_pick {
+                        picked = board_pick::show(ui, &connectors);
+                    }
+                    if on_layout_tab {
+                        layout_bar(ui, harness, &chosen, &mut segment_mm, &mut label_text);
+                    }
+                })
+                .response
+                .rect;
+            // The drawing keeps clear of the bar above it and of the navigation bar below it.
+            let navigation_bar = pcbcraft_chrome::canvas_navigation::layout(content, true);
+            let below = if navigation_bar.rect.is_positive() { navigation_bar.rect.top() - 6.0 } else { content.bottom() };
+            let drawing = egui::Rect::from_min_max(egui::pos2(content.left(), bar.bottom() + 6.0), egui::pos2(content.right(), below.max(bar.bottom() + 46.0)));
             // A clicked finding zooms the canvas to its items: the layout for segments and nodes,
             // the wiring diagram for plugs and wires.
             let zoom = check.as_ref().and_then(|_| zoomed(harness, &focus));
@@ -1025,50 +1227,128 @@ impl PcbApp {
                 laying_out = *layout;
             }
             let harness = zoom.as_ref().map(|(zoomed, _)| zoomed).unwrap_or(harness);
-            let table_width = (rest.width() * 0.42).clamp(260.0, 520.0).min(rest.width() * 0.6);
-            let canvas_rect = egui::Rect::from_min_max(rest.min, egui::pos2(rest.right() - table_width - 12.0, rest.bottom()));
-            let table_rect = egui::Rect::from_min_max(egui::pos2(rest.right() - table_width, rest.top()), rest.max);
             // A docked card that no corner of the layout holds clear moves the drawing right of it,
             // for as long as that card shows.
             let strip_key = ui.scope_id().with("harness_dock_strip");
             let strip = laying_out && card.is_some() && ui.data(|data| data.get_temp::<bool>(strip_key)).unwrap_or(false);
-            let mut layout_rect = canvas_rect;
+            let mut layout_rect = drawing;
             if strip {
-                ui.painter().rect_filled(canvas_rect, 4.0, pcbcraft_chrome::Tokens::get().canvas);
-                layout_rect.min.x = (canvas_rect.left() + section::DOCK_STRIP).min(canvas_rect.right() - 40.0);
+                layout_rect.min.x = (drawing.left() + section::DOCK_STRIP).min(drawing.right() - 40.0);
             }
+            let area = if laying_out { layout_rect } else { drawing };
+            // The camera: the wheel and a pinch zoom about the pointer, the middle button pans.
+            let camera = &mut cameras[usize::from(laying_out)];
+            let hovered = ui.rect_contains_pointer(canvas_rect) && !egui::Popup::is_any_open(ui.ctx());
+            let pointer = ui.input(|input| input.pointer.hover_pos()).filter(|_| hovered);
+            if let Some(pointer) = pointer {
+                let (wheel, panning, moved) = ui.input(|input| {
+                    let wheel = crate::canvas_camera::wheel(&input.events, canvas_rect.height(), navigation);
+                    (wheel, input.pointer.button_down(egui::PointerButton::Middle), input.pointer.delta())
+                });
+                if wheel.zoom + wheel.pinch != 0.0 {
+                    camera.zoom_about(drawing, pointer, camera.zoom * (wheel.zoom + wheel.pinch).exp());
+                }
+                camera.pan += wheel.pan + if panning { moved } else { egui::Vec2::ZERO };
+            }
+            let ctx = ui.ctx().clone();
+            let drawn = |item: Uuid| camera::drawn(&ctx, canvas_layer, item);
+            match navigate {
+                Some(camera::Navigate::Fit) => *camera = camera::Camera::default(),
+                Some(camera::Navigate::Zoom(zoom)) => camera.set_zoom(zoom),
+                Some(camera::Navigate::Selection) => {
+                    if let Some(item) = selection.and_then(&drawn) {
+                        camera.frame(drawing, item);
+                    }
+                }
+                // At Fit the whole harness shows, so the row's item is in view already.
+                Some(camera::Navigate::Reveal(item)) if !camera.fits() => {
+                    if let Some(item) = drawn(item) {
+                        camera.center_on(drawing, item.center());
+                    }
+                }
+                Some(camera::Navigate::Reveal(_)) | None => {}
+            }
+            let to_global = camera.to_global(drawing);
+            // The grid, under the canvas: one drawing millimetre is one point on the wiring canvas.
+            let (origin, per_mm) = if laying_out { layout::grid(harness, area) } else { (area.min, 1.0) };
+            grid_step = per_mm * grid_mm * camera.zoom;
+            pcbcraft_chrome::grid::paint_style(&ui.painter().with_clip_rect(canvas_rect), canvas_rect, to_global * origin, grid_step, grid_color, grid_style);
+            let shown_area = ui.interact(drawing, ui.scope_id().with("harness_canvas_view"), egui::Sense::hover());
+            pcbcraft_chrome::automation::publish(ui, &shown_area, "harness.canvas.view");
+            ui.ctx().set_transform_layer(canvas_layer, to_global);
+            let mut canvas_ui = ui.new_child(egui::UiBuilder::new().layer_id(canvas_layer).max_rect(area).id_salt("harness_canvas_ui"));
+            canvas_ui.set_clip_rect(to_global.inverse() * canvas_rect.intersect(ui.clip_rect()));
             let mut canvas_action = if laying_out {
-                layout::show(ui, harness, layout_rect, &chosen, pending.as_deref(), &overlay)
+                layout::show(&mut canvas_ui, harness, area, &lit_items, pending.as_deref(), &overlay)
             } else {
-                canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref(), &overlay, tidy)
+                canvas::show(&mut canvas_ui, harness, area, &lit_items, pending.as_deref(), &overlay, tidy)
             };
+            if let Some(pointer) = pointer {
+                let at = to_global.inverse() * pointer;
+                pointer_um = Some(if laying_out { layout::drawing_at(harness, area, at) } else { canvas::to_um(area.min, at) });
+            }
             // The docked card keeps clear of the drawn nodes, plugs and captions of the layout.
-            let drawn = if laying_out { layout::items(ui) } else { Vec::new() };
-            // The overlays paint over the canvas, so their clicks win over the canvas under them.
+            let items: Vec<egui::Rect> = if laying_out { layout::items(ui).into_iter().map(|item| to_global * item).collect() } else { Vec::new() };
+            // A pinned card stays beside its bundle, so it is drawn on the canvas layer.
             if laying_out {
                 for (segment, reply) in &pinned_cards {
-                    if let Some((at, across)) = layout::anchor(harness, layout_rect, *segment) {
-                        let rect = section::beside(canvas_rect, reply, at, across);
-                        canvas_action = section::show_card(ui, rect, reply, true).or(canvas_action);
+                    if let Some((at, across)) = layout::anchor(harness, area, *segment) {
+                        let rect = section::beside(to_global.inverse() * canvas_rect, reply, at, across);
+                        canvas_action = section::show_card(&mut canvas_ui, rect, reply, true).or(canvas_action);
                     }
                 }
             }
             if let Some(reply) = &card {
-                let (rect, clear) = section::docked(canvas_rect, reply, &drawn);
+                let (rect, clear) = section::docked(drawing, reply, &items);
                 if laying_out && !clear && !strip {
                     ui.data_mut(|data| data.insert_temp(strip_key, true));
                     ui.ctx().request_repaint();
                 }
-                canvas_action = section::show_card(ui, rect, reply, false).or(canvas_action);
+                canvas_action = section::show_card(&mut over_canvas(ui, overlay_layer, rect, clip, "harness_docked"), rect, reply, false).or(canvas_action);
             } else {
                 ui.data_mut(|data| data.remove::<bool>(strip_key));
             }
             if let Some(line) = section::summary(harness, &chosen) {
-                section::show_summary(ui, canvas_rect, &line);
+                let right = if navigation_bar.rect.is_positive() { navigation_bar.rect.left() - 8.0 } else { content.right() };
+                let row = section::summary_row(egui::Rect::from_min_max(content.min, egui::pos2(right, content.bottom())));
+                section::show_summary(&mut over_canvas(ui, overlay_layer, row, clip, "harness_summary"), row, &line);
             }
-            view_clicked = section::show_toggles(ui, canvas_rect, &view, &self.keymap);
+            // The Schematic's navigation bar, on the camera of this canvas.
+            let name = if laying_out { "Harness layout canvas" } else { "Harness wiring canvas" };
+            if let Some(command) = crate::editor_workspace::pane_navigation(ui, false, id, &navigation_bar, name, selection.is_some(), false) {
+                use pcbcraft_chrome::canvas_navigation::Command;
+                match command {
+                    Command::ZoomIn => camera.set_zoom(camera.zoom * crate::canvas_camera::ZOOM_STEP),
+                    Command::ZoomOut => camera.set_zoom(camera.zoom / crate::canvas_camera::ZOOM_STEP),
+                    Command::Fit => *camera = camera::Camera::default(),
+                    Command::ZoomToSelection => {
+                        if let Some(item) = selection.and_then(&drawn) {
+                            camera.frame(drawing, item);
+                        }
+                    }
+                }
+                ui.ctx().request_repaint();
+            }
+            // The table strip: the from-to table (or the Fit table), with the check results beside it.
+            let strip = egui::Rect::from_min_max(egui::pos2(pane.left(), canvas_rect.bottom()), pane.max);
+            ui.painter().rect_filled(strip, 0, t.panel);
+            ui.painter().hline(strip.x_range(), strip.top(), egui::Stroke::new(1.0, t.border));
+            let mut table_rect = strip.shrink2(egui::vec2(12.0, 6.0));
+            if let Some(report) = &check {
+                let split = table_rect.left() + table_rect.width() * 0.55;
+                let results = egui::Rect::from_min_max(egui::pos2(split + 12.0, table_rect.top()), table_rect.max);
+                table_rect.max.x = split;
+                let title = rows.iter().find(|(id, _)| Some(*id) == selected).map(|(_, name)| name.as_str()).unwrap_or_default();
+                finding_clicked = ui
+                    .scope_builder(egui::UiBuilder::new().id_salt("harness_check").max_rect(results), |ui| {
+                        ui.set_clip_rect(results.intersect(ui.clip_rect()));
+                        check_pane::show(ui, title, report, finding)
+                    })
+                    .inner;
+            }
             let table = ui
                 .scope_builder(egui::UiBuilder::new().id_salt("harness_table").max_rect(table_rect), |ui| {
+                    ui.set_clip_rect(table_rect.intersect(ui.clip_rect()));
                     if fitting {
                         tables::fit(ui, harness);
                         None
@@ -1079,11 +1359,19 @@ impl PcbApp {
                 .inner;
             item_action = table.or(canvas_action);
         });
+        if let Some(view) = self.views.view_mut(id) {
+            view.panels = panels;
+        }
         if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
             state.cache = cache;
             state.draft = draft;
             state.segment_mm = segment_mm;
             state.label_text = label_text;
+            state.browser = browser;
+            state.props = props_draft;
+            state.camera = cameras;
+            state.props_collapsed ^= props_toggle;
+            (state.pointer_um, state.grid_step) = (pointer_um, grid_step);
             if matches!(state.tool, Tool::Wire | Tool::Segment) && state.pending.is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                 state.pending = None;
             }
@@ -1095,6 +1383,12 @@ impl PcbApp {
             }
             _ => {}
         }
+        let mut selected_rows = None;
+        match browser_pick {
+            Some(browser::Pick::Harness(harness)) => clicked = Some(harness),
+            Some(browser::Pick::Items(items, frame)) => selected_rows = Some((items, frame)),
+            None => {}
+        }
         if let Some(harness) = clicked
             && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
         {
@@ -1104,6 +1398,22 @@ impl PcbApp {
             state.pinned.clear();
             state.trace.clear();
             state.focus.clear();
+            state.camera = Default::default();
+        }
+        // A Browser row selects its item (a net: its wires) and brings it into view; a double
+        // click fills the view with it.
+        if let Some((items, frame)) = selected_rows
+            && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
+        {
+            (state.selection, state.marked) = (items.first().copied(), items.iter().skip(1).copied().collect());
+            (state.finding, state.focus, state.section) = (None, Vec::new(), None);
+            state.navigate = items.first().map(|item| if frame { camera::Navigate::Selection } else { camera::Navigate::Reveal(*item) });
+            ui.ctx().request_repaint();
+        }
+        match commit {
+            Some(props::Commit::Set(item, fields)) => self.harness_command(id, SET_ITEM, json!({"item": item, "fields": fields})),
+            Some(props::Commit::Refused(why)) => self.message = Some(why),
+            None => {}
         }
         if let Some(choice) = picked_variant
             && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
@@ -1134,6 +1444,42 @@ impl PcbApp {
             None => {}
         }
     }
+
+    /// Run a camera or grid window command on Harness pane `id`: `view.fit`, `view.zoom`
+    /// (`zoom_percent` of Fit), `view.zoom_to_selection` and `view.set_grid` (`spacing_nm`,
+    /// `snap`). The camera moves on the next paint; the grid is a preference, as on the Schematic.
+    pub(crate) fn harness_view_command(&mut self, id: ViewId, command: &str, params: &serde_json::Value) -> Result<(), String> {
+        if command == "view.set_grid" {
+            let (spacing, snap) = (params["spacing_nm"].as_i64(), params["snap"].as_bool());
+            if spacing.is_none() && snap.is_none() {
+                return Err("view.set_grid needs spacing_nm, snap or both".into());
+            }
+            if let Some(spacing) = spacing.filter(|spacing| pcbcraft_chrome::grid::SPACING_RANGE_NM.contains(spacing)) {
+                self.preferences.harness_grid_nm = spacing;
+            }
+            if let Some(snap) = snap {
+                self.preferences.harness_grid_snap = snap;
+            }
+            return Ok(());
+        }
+        let state = self.views.view_mut(id).and_then(|view| view.harness.as_mut()).ok_or("The addressed view closed")?;
+        state.navigate = Some(match command {
+            "view.fit" => camera::Navigate::Fit,
+            "view.zoom" => camera::Navigate::Zoom(params["zoom_percent"].as_u64().unwrap_or(100) as f32 / 100.0),
+            _ if state.selection.is_none() => return Err("Select a harness item first.".into()),
+            _ => camera::Navigate::Selection,
+        });
+        Ok(())
+    }
+}
+
+/// A child of `ui` on the overlay layer for one piece drawn over the canvas (the bar, the docked
+/// card, the summary line), clipped to `clip`. A child takes the pointer from the canvas between
+/// its start `rect.min` and all it draws, so `rect` is the piece and no more.
+fn over_canvas(ui: &mut egui::Ui, layer: egui::LayerId, rect: egui::Rect, clip: egui::Rect, salt: &str) -> egui::Ui {
+    let mut child = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(rect).id_salt(salt));
+    child.set_clip_rect(clip);
+    child
 }
 
 /// The variant dropdown of the pane header: Full harness, then each variant. Returns the choice

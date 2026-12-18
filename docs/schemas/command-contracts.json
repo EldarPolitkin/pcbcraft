@@ -38245,6 +38245,19 @@
             "multipleOf": 5,
             "type": "integer"
           },
+          "harness_grid_snap": {
+            "type": "boolean"
+          },
+          "harness_grid_style": {
+            "enum": [
+              "dots",
+              "lines"
+            ],
+            "type": "string"
+          },
+          "harness_grid_visible": {
+            "type": "boolean"
+          },
           "keep_wires_on_delete": {
             "type": "boolean"
           },

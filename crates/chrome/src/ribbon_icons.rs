@@ -28,6 +28,49 @@ pub(crate) fn install() {
     solidcraft_ui_kit::icons::install(&ICONS);
 }
 
+/// The Harness workspace's own masters (`assets/harness`), by name: original PCBCraft artwork on
+/// the ribbon masters' 64-point grid, with their stroke and palette roles.
+pub(crate) const HARNESS: &[(&str, &str)] = &[
+    ("board-changes", include_str!("../assets/harness/board-changes.svg")),
+    ("cable", include_str!("../assets/harness/cable.svg")),
+    ("check", include_str!("../assets/harness/check.svg")),
+    ("clip", include_str!("../assets/harness/clip.svg")),
+    ("covering", include_str!("../assets/harness/covering.svg")),
+    ("cut-list", include_str!("../assets/harness/cut-list.svg")),
+    ("diode", include_str!("../assets/harness/diode.svg")),
+    ("fit", include_str!("../assets/harness/fit.svg")),
+    ("formboard", include_str!("../assets/harness/formboard.svg")),
+    ("formboard-data", include_str!("../assets/harness/formboard-data.svg")),
+    ("frame", include_str!("../assets/harness/frame.svg")),
+    ("import-fromto", include_str!("../assets/harness/import-fromto.svg")),
+    ("import-wireviz", include_str!("../assets/harness/import-wireviz.svg")),
+    ("label", include_str!("../assets/harness/label.svg")),
+    ("labels", include_str!("../assets/harness/labels.svg")),
+    ("layout", include_str!("../assets/harness/layout.svg")),
+    ("loading-table", include_str!("../assets/harness/loading-table.svg")),
+    ("new-harness", include_str!("../assets/harness/new-harness.svg")),
+    ("node", include_str!("../assets/harness/node.svg")),
+    ("note", include_str!("../assets/harness/note.svg")),
+    ("plug", include_str!("../assets/harness/plug.svg")),
+    ("plug-from-board", include_str!("../assets/harness/plug-from-board.svg")),
+    ("release", include_str!("../assets/harness/release.svg")),
+    ("resistor", include_str!("../assets/harness/resistor.svg")),
+    ("route", include_str!("../assets/harness/route.svg")),
+    ("segment", include_str!("../assets/harness/segment.svg")),
+    ("shield", include_str!("../assets/harness/shield.svg")),
+    ("spare", include_str!("../assets/harness/spare.svg")),
+    ("splice", include_str!("../assets/harness/splice.svg")),
+    ("terminal", include_str!("../assets/harness/terminal.svg")),
+    ("test-netlist", include_str!("../assets/harness/test-netlist.svg")),
+    ("tidy", include_str!("../assets/harness/tidy.svg")),
+    ("trace", include_str!("../assets/harness/trace.svg")),
+    ("twisted-pair", include_str!("../assets/harness/twisted-pair.svg")),
+    ("variant", include_str!("../assets/harness/variant.svg")),
+    ("wire", include_str!("../assets/harness/wire.svg")),
+    ("wires-table", include_str!("../assets/harness/wires-table.svg")),
+    ("wiring", include_str!("../assets/harness/wiring.svg")),
+];
+
 /// Return a registered master; other existing chrome glyphs retain their native painter.
 fn source(icon: ToolIcon) -> Option<(&'static str, &'static str)> {
     macro_rules! svg {
@@ -53,6 +96,7 @@ fn source(icon: ToolIcon) -> Option<(&'static str, &'static str)> {
         ToolIcon::Annotate => svg!("list"),
         ToolIcon::Bom => svg!("configuration_table"),
         ToolIcon::Sync => svg!("sync"),
+        ToolIcon::Harness(name) => HARNESS.iter().find(|(master, _)| *master == name).copied(),
         _ => None,
     }
 }
@@ -180,7 +224,10 @@ mod tests {
                 ToolIcon::Annotate,
                 ToolIcon::Bom,
                 ToolIcon::Sync,
-            ] {
+            ]
+            .into_iter()
+            .chain(HARNESS.iter().map(|(name, _)| ToolIcon::Harness(name)))
+            {
                 let Some((name, svg)) = source(icon) else { panic!("unregistered icon {icon:?}") };
                 let uri = format!("bytes://test/{theme}/{name}.svg");
                 ctx.include_bytes(uri.clone(), resolved(svg, tokens).into_bytes());
@@ -190,6 +237,15 @@ mod tests {
                 assert_eq!(image.size, [48, 48]);
                 assert!(image.pixels.iter().any(|pixel| pixel.a() > 0), "empty {theme}/{name}");
             }
+        }
+    }
+
+    /// No two Harness masters are the same drawing, so no two Harness tools share an icon.
+    #[test]
+    fn harness_masters_are_distinct() {
+        for (index, (name, svg)) in HARNESS.iter().enumerate() {
+            let body = |svg: &str| svg.split_once("</title>").map(|(_, body)| body.to_owned());
+            assert!(HARNESS[..index].iter().all(|(_, other)| body(other) != body(svg)), "{name} repeats another master");
         }
     }
 

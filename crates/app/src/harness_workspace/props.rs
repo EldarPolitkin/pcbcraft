@@ -1,0 +1,250 @@
+//! The Harness Properties card body: the fields of the selected plug, wire, cable, splice,
+//! segment or node, with the Schematic inspector's field rows. A field commits when it loses
+//! focus (Tab, Enter or a click away) as one `harness.set_item` with that field alone, so each
+//! edit is one undo step. Fields publish `harness.properties.<field>`.
+use egui::Ui;
+use pcbcraft_chrome::properties;
+use pcbcraft_engine::harness::{
+    Harness,
+    model::{Gauge, Length, PlugKind},
+    units::parse_length_um,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// The fields being typed, by name, for one item: dropped when the selection moves.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Draft {
+    item: Option<Uuid>,
+    typed: BTreeMap<&'static str, String>,
+}
+
+/// What a finished field edit asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Commit {
+    /// Run `harness.set_item` on this item (a UUID, or a segment as `N1-N2`) with these fields.
+    Set(String, Value),
+    /// The typed text does not read as the field's value; show why.
+    Refused(String),
+}
+
+/// A length in millimetres as the fields show it: `650` or `12.5`.
+fn mm(um: i64) -> String {
+    format!("{}", um as f64 / 1000.0)
+}
+
+/// The typed gauge as `harness.set_item` takes it: an AWG number, or a cross-section in mm².
+fn gauge(text: &str) -> Result<Value, String> {
+    let lower = text.trim().to_lowercase();
+    let number = |text: &str| text.trim().parse::<f64>().ok().filter(|value| value.is_finite() && *value > 0.0);
+    if let Some(area) = lower.strip_suffix("mm²").or_else(|| lower.strip_suffix("mm2")).and_then(number) {
+        return Ok(json!({"mm2_milli": (area * 1000.0).round() as u64}));
+    }
+    lower
+        .strip_suffix("awg")
+        .unwrap_or(&lower)
+        .trim()
+        .parse::<u8>()
+        .map(|awg| json!(awg))
+        .map_err(|_| "Type the gauge as an AWG number or as mm², such as 22 or 0.5 mm2.".to_owned())
+}
+
+/// The typed length in micrometres (a bare number is mm); empty clears a field that can be empty.
+fn length(text: &str, name: &str, clears: bool) -> Result<Value, String> {
+    if text.trim().is_empty() && clears {
+        return Ok(Value::Null);
+    }
+    parse_length_um(text).map(|um| json!(um)).map_err(|error| format!("{name}: {error}"))
+}
+
+/// One editable row: the typed text while it is edited, else `current`. Returns the new text when
+/// the field loses focus changed.
+fn edit(ui: &mut Ui, draft: &mut Draft, field: &'static str, label: &str, current: &str) -> Option<String> {
+    let mut text = draft.typed.get(field).cloned().unwrap_or_else(|| current.to_owned());
+    let response = properties::named_text(ui, label, &mut text, format!("harness.properties.{field}"));
+    if response.changed() {
+        draft.typed.insert(field, text.clone());
+    }
+    if response.lost_focus() {
+        draft.typed.remove(field);
+        return (text.trim() != current).then(|| text.trim().to_owned());
+    }
+    None
+}
+
+/// A row that only reads.
+fn shown(ui: &mut Ui, label: &str, text: impl Into<String>) {
+    properties::field(ui, label, |ui| ui.add(egui::Label::new(text.into()).truncate()));
+}
+
+/// The designator, description, manufacturer and MPN rows every part item has.
+fn part_rows(ui: &mut Ui, draft: &mut Draft, designator: &str, item: &pcbcraft_engine::harness::model::ItemPart) -> Option<Value> {
+    let mut fields = None;
+    for (field, label, current) in [
+        ("designator", "Designator", designator),
+        ("description", "Description", item.description.as_str()),
+        ("manufacturer", "Manufacturer", item.manufacturer.as_str()),
+        ("mpn", "MPN", item.mpn.as_str()),
+    ] {
+        if let Some(text) = edit(ui, draft, field, label, current) {
+            fields = Some(json!({ field: text }));
+        }
+    }
+    fields
+}
+
+/// The length, plus and minus rows of a wire or a segment; `clears` when an empty length means none.
+fn length_rows(ui: &mut Ui, draft: &mut Draft, length: Option<&Length>, clears: bool) -> Option<Result<Value, String>> {
+    let mut fields = None;
+    let rows = [
+        ("length", "Length", "length_um", length.map(|length| mm(length.nominal_um))),
+        ("plus", "Plus", "plus_um", length.map(|length| mm(length.plus_um))),
+        ("minus", "Minus", "minus_um", length.map(|length| mm(length.minus_um))),
+    ];
+    for (field, label, key, current) in rows {
+        if let Some(text) = edit(ui, draft, field, label, current.as_deref().unwrap_or_default()) {
+            fields = Some(self::length(&text, label, clears && field == "length").map(|value| json!({ key: value })));
+        }
+    }
+    fields
+}
+
+/// Paint the card body for `selection` in `harness` (`marked` more items are selected with it)
+/// and return the edit a field finished this frame.
+pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, marked: usize, draft: &mut Draft) -> Option<Commit> {
+    properties::inspector_body(ui);
+    if draft.item != selection {
+        *draft = Draft { item: selection, typed: BTreeMap::new() };
+    }
+    let set = |item: String, fields: Option<Value>| fields.map(|fields| Commit::Set(item, fields));
+    let Some(id) = selection else {
+        properties::identity(ui, &harness.name, "Harness");
+        properties::section(ui, "CONTENTS");
+        for (label, count) in [
+            ("Plugs", harness.plugs.len()),
+            ("Wires", harness.wires.len()),
+            ("Cables", harness.groups.len()),
+            ("Splices", harness.splices.len()),
+            ("Segments", harness.segments.len()),
+        ] {
+            shown(ui, label, count.to_string());
+        }
+        return None;
+    };
+    if marked > 0 {
+        ui.label(format!("{} items selected", marked + 1));
+        return None;
+    }
+    let reference = id.to_string();
+    if let Some(plug) = harness.plugs.iter().find(|plug| plug.id == id) {
+        let kind = if plug.kind == PlugKind::Terminal { "Terminal".to_owned() } else { format!("Plug, {} cavities", plug.cavities.len()) };
+        properties::identity(ui, &plug.designator, &kind);
+        properties::section(ui, "PART");
+        let fields = part_rows(ui, draft, &plug.designator, &plug.item);
+        if let Some(part) = &plug.item.part {
+            shown(ui, "Library part", format!("{}/{}", part.library, part.id));
+        }
+        return set(reference, fields);
+    }
+    if let Some(wire) = harness.wires.iter().find(|wire| wire.id == id) {
+        properties::identity(ui, &wire.designator, &format!("Wire, {} - {}", harness.end_text(&wire.from), harness.end_text(&wire.to)));
+        properties::section(ui, "WIRE");
+        let mut commit = None;
+        if let Some(text) = edit(ui, draft, "designator", "Designator", &wire.designator) {
+            commit = Some(Commit::Set(reference.clone(), json!({"designator": text})));
+        }
+        if let Some(text) = edit(ui, draft, "color", "Color", &wire.color) {
+            commit = Some(Commit::Set(reference.clone(), json!({"color": text})));
+        }
+        let shown_gauge = match wire.gauge {
+            Gauge::Awg(awg) => awg.to_string(),
+            Gauge::Mm2Milli(_) => wire.gauge.to_string().replace('²', "2"),
+        };
+        if let Some(text) = edit(ui, draft, "gauge", "Gauge", &shown_gauge) {
+            commit = Some(gauge(&text).map_or_else(Commit::Refused, |value| Commit::Set(reference.clone(), json!({"gauge": value}))));
+        }
+        if let Some(text) = edit(ui, draft, "net", "Net", wire.net.as_deref().unwrap_or_default()) {
+            commit = Some(Commit::Set(reference.clone(), json!({"net": if text.is_empty() { Value::Null } else { json!(text) }})));
+        }
+        properties::section(ui, "LENGTH (MM)");
+        if wire.path.is_empty() {
+            if let Some(fields) = length_rows(ui, draft, wire.length.as_ref(), true) {
+                commit = Some(fields.map_or_else(Commit::Refused, |fields| Commit::Set(reference.clone(), fields)));
+            }
+        } else {
+            // A routed wire takes its length from its segments.
+            shown(ui, "Length", wire.length.as_ref().map(super::layout::with_tolerance).unwrap_or_default());
+            shown(ui, "Source", "Path of its segments");
+        }
+        properties::section(ui, "NOTES");
+        for (field, label, current) in [
+            ("description", "Description", wire.spec.description.as_str()),
+            ("manufacturer", "Manufacturer", wire.spec.manufacturer.as_str()),
+            ("mpn", "MPN", wire.spec.mpn.as_str()),
+        ] {
+            if let Some(text) = edit(ui, draft, field, label, current) {
+                commit = Some(Commit::Set(reference.clone(), json!({ field: text })));
+            }
+        }
+        return commit;
+    }
+    if let Some(group) = harness.groups.iter().find(|group| group.id == id) {
+        let members: Vec<&str> = harness.wires.iter().filter(|wire| group.members.contains(&wire.id)).map(|wire| wire.designator.as_str()).collect();
+        let kind = super::browser::kind_name(&group.kind);
+        properties::identity(ui, &group.designator, &format!("{}{}", kind[..1].to_uppercase(), &kind[1..]));
+        properties::section(ui, "PART");
+        let fields = part_rows(ui, draft, &group.designator, &group.item);
+        shown(ui, "Wires", members.join(", "));
+        return set(reference, fields);
+    }
+    if let Some(splice) = harness.splices.iter().find(|splice| splice.id == id) {
+        let wires: Vec<&str> = harness
+            .wires
+            .iter()
+            .filter(|wire| {
+                [&wire.from, &wire.to].into_iter().any(|end| matches!(end, pcbcraft_engine::harness::model::End::Splice { splice: at } if *at == id))
+            })
+            .map(|wire| wire.designator.as_str())
+            .collect();
+        properties::identity(ui, &splice.designator, "Splice");
+        properties::section(ui, "PART");
+        let fields = part_rows(ui, draft, &splice.designator, &splice.item);
+        shown(ui, "Wires", wires.join(", "));
+        return set(reference, fields);
+    }
+    if let Some(segment) = harness.segments.iter().find(|segment| segment.id == id) {
+        let name = harness.segment_name(segment);
+        properties::identity(ui, &name, "Segment");
+        properties::section(ui, "LENGTH (MM)");
+        let fields = length_rows(ui, draft, Some(&segment.length), false);
+        shown(ui, "Coverings", segment.coverings.len().to_string());
+        return fields.map(|fields| fields.map_or_else(Commit::Refused, |fields| Commit::Set(name.clone(), fields)));
+    }
+    if let Some(node) = harness.nodes.iter().find(|node| node.id == id) {
+        properties::identity(ui, &node.name, "Node");
+        let fields = edit(ui, draft, "name", "Name", &node.name).map(|text| json!({"name": text}));
+        shown(ui, "Position", format!("{} mm, {} mm", mm(node.position[0]), mm(node.position[1])));
+        return set(reference, fields);
+    }
+    ui.label("Nothing selected");
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_values_read_as_set_item_takes_them() {
+        assert_eq!(gauge("22"), Ok(json!(22)));
+        assert_eq!(gauge(" 20 AWG"), Ok(json!(20)));
+        assert_eq!(gauge("0.5 mm2"), Ok(json!({"mm2_milli": 500})));
+        assert_eq!(gauge("0.35mm²"), Ok(json!({"mm2_milli": 350})));
+        assert!(gauge("thick").is_err());
+        assert_eq!(length("650", "Length", true), Ok(json!(650_000)));
+        assert_eq!(length(" ", "Length", true), Ok(Value::Null));
+        assert!(length(" ", "Plus", false).is_err() && length("long", "Length", true).is_err());
+        assert_eq!(mm(12_500), "12.5");
+    }
+}

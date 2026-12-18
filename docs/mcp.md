@@ -727,6 +727,12 @@ Harness workspace. `harness.create` returns the new harness UUID in `harness`.
 takes a UUID or a name. The commands run headless and live. See
 [harness storage](harness/storage.md).
 
+On a Harness view, `view.fit`, `view.zoom`, `view.zoom_to_selection` and
+`view.set_grid` drive the Harness canvas camera and grid, and
+`app.set_preferences` takes `harness_grid_visible`, `harness_grid_style`
+(`dots` or `lines`) and `harness_grid_snap`. See
+[pane layout, camera and grid](harness/commands.md#pane-layout-browser-properties-camera-and-grid).
+
 `harness.add_plug`, `harness.add_wire`, `harness.set_item` and
 `harness.delete_items` edit plugs and wires, one undo step each. Items take a
 UUID or a designator (`X1`, `W1`); a wire end is `X1:6`. `add_plug` and

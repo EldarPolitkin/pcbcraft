@@ -319,7 +319,7 @@ fn closest_piece(point: Pos2, line: &[Pos2]) -> (usize, f32) {
 
 /// A canvas point as stored in a wire's bend points: micrometres (1000 per point) from the
 /// canvas corner `origin`.
-fn to_um(origin: Pos2, point: Pos2) -> [i64; 2] {
+pub(super) fn to_um(origin: Pos2, point: Pos2) -> [i64; 2] {
     let at = (point - origin) * 1000.0;
     [at.x.round() as i64, at.y.round() as i64]
 }
@@ -535,7 +535,8 @@ pub(super) fn show(
     let traced = &overlay.traced;
     let view = overlay.view;
     let t = pcbcraft_chrome::Tokens::get();
-    let background = ui.interact(area, ui.scope_id().with("harness_canvas"), Sense::click());
+    // The whole visible canvas takes the background clicks, at any zoom and pan.
+    let background = ui.interact(ui.clip_rect(), ui.scope_id().with("harness_canvas"), Sense::click());
     pcbcraft_chrome::automation::publish(ui, &background, "harness.canvas.background");
     // The cavity a drag started on (`X1:6`), kept across frames; Ctrl moves its wires instead.
     let drag_key = ui.scope_id().with("harness_cavity_drag");
@@ -545,8 +546,7 @@ pub(super) fn show(
         Some((harness.plug(plug)?.id, cavity.to_owned()))
     });
     let time = ui.input(|input| input.time) as f32;
-    let painter = ui.painter_at(area);
-    painter.rect_filled(area, 4.0, t.canvas);
+    let painter = ui.painter().clone();
     if harness.plugs.is_empty() {
         painter.text(area.center(), egui::Align2::CENTER_CENTER, "Add a plug from Capture > Place", egui::FontId::proportional(14.0), t.text_dim);
     }
@@ -898,6 +898,7 @@ pub(super) fn show(
             if response.drag_stopped() {
                 ui.data_mut(|data| data.remove::<String>(drag_key));
                 let (end, ctrl) = ui.input(|input| (input.pointer.latest_pos(), input.modifiers.command || input.modifiers.ctrl));
+                let end = super::camera::local(ui, end);
                 let target = end.and_then(|end| {
                     harness.plugs.iter().filter(|other| !hidden.contains_key(&other.id)).find_map(|other| {
                         let other_card = boxes.get(&other.id)?;
@@ -976,7 +977,7 @@ pub(super) fn show(
                 points.remove(index);
                 action = Some(Action::Waypoints(wire.id, points));
             } else if handle.drag_stopped()
-                && let Some(end) = ui.input(|input| input.pointer.latest_pos())
+                && let Some(end) = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos()))
             {
                 let mut points = wire.waypoints.clone();
                 points[index] = to_um(area.min, end);
@@ -997,11 +998,22 @@ pub(super) fn show(
         let (plug, cavity) = text.split_once(':')?;
         let plug = harness.plug(plug)?;
         end_point(&End::Cavity { plug: plug.id, cavity: cavity.to_owned() })
-    }) && let Some(pointer) = ui.ctx().pointer_hover_pos()
+    }) && let Some(pointer) = super::camera::local(ui, ui.ctx().pointer_hover_pos())
     {
         painter.add(egui::Shape::dashed_line(&[from.0, pointer], Stroke::new(1.5, t.accent), 6.0, 4.0));
     }
     pinout(ui, harness, area, chosen, overlay, &taken);
+    // Where each item is drawn, for Zoom to selection and the Browser: a cable boxes its wires.
+    let mut drawn: Vec<(Uuid, Rect)> = boxes.iter().map(|(id, card)| (*id, card.rect)).collect();
+    drawn.extend(curves.iter().map(|(id, line)| (*id, Rect::from_points(line))));
+    drawn.extend(splices.iter().map(|(id, point)| (*id, Rect::from_center_size(*point, Vec2::splat(4.0 * SPLICE_DOT)))));
+    for group in &harness.groups {
+        let wires = group.members.iter().filter_map(|member| curves.get(member)).fold(Rect::NOTHING, |all, line| all.union(Rect::from_points(line)));
+        if wires.is_positive() {
+            drawn.push((group.id, wires));
+        }
+    }
+    super::camera::remember(ui, drawn);
     // A double click on a wire adds a bend point on the piece it hits.
     if action.is_none()
         && background.double_clicked()

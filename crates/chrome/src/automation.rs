@@ -100,12 +100,19 @@ pub fn publish_enabled(ui: &Ui, response: &Response, name: impl Into<String>, en
     if ui.is_sizing_pass() || !ui.is_visible() || !rect.is_positive() {
         return;
     }
+    // A control on a zoomed sublayer (the Harness canvas) is found where it shows in the window.
+    // A sublayer that is no area of its own (a popup is one) is hit as its parent layer.
+    let rect = ui.ctx().layer_transform_to_global(response.layer_id).map_or(rect, |to_global| to_global * rect);
+    let layer = ui.ctx().memory(|memory| {
+        let parent = memory.areas().parent_layer(response.layer_id).filter(|_| memory.area_rect(response.layer_id.id).is_none());
+        parent.unwrap_or(response.layer_id)
+    });
     let name = name.into();
     let key = collection_key(ui.ctx());
     ui.ctx().data_mut(|data| {
         if let Some(targets) = data.get_temp_mut_or_default::<Option<Vec<Target>>>(key) {
             solidcraft_ui_registry::publish_target(&name, rect);
-            targets.push(Target { name, rect, enabled: enabled && response.enabled(), layer: response.layer_id });
+            targets.push(Target { name, rect, enabled: enabled && response.enabled(), layer });
         }
     });
 }

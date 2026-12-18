@@ -46,6 +46,10 @@ pub enum ZoomAround {
     Center,
 }
 
+/// The Harness canvas grid: 5 mm between points by default, and the spacings its menu offers.
+pub const HARNESS_GRID_DEFAULT_NM: i64 = 5_000_000;
+pub const HARNESS_GRID_PRESETS_NM: [i64; 5] = [25_000_000, 10_000_000, 5_000_000, 2_500_000, 1_000_000];
+
 /// Canvas navigation. The defaults keep the wheel zooming around the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -179,6 +183,14 @@ pub struct Preferences {
     pub schematic_grid_snap: bool,
     /// Whether PCB views snap to their grid, remembered separately from the schematic choice.
     pub board_grid_snap: bool,
+    /// Whether Harness canvases draw their grid; hiding it keeps the dot or line style.
+    pub harness_grid_visible: bool,
+    /// How Harness canvases draw their grid: dots, as the schematic does, or lines.
+    pub harness_grid_style: grid::Style,
+    /// The Harness grid spacing in nanometres, shared by the wiring and the layout canvas.
+    pub harness_grid_nm: i64,
+    /// Whether a new node and a new or moved note on a Harness canvas land on its grid.
+    pub harness_grid_snap: bool,
     /// Clean up touched wire routes after editing. Explicit Heal is available in either mode.
     /// This is a user preference, never part of a project or its undo history.
     pub auto_heal_wires: bool,
@@ -242,6 +254,10 @@ impl Default for Preferences {
             board_grid_nm: grid::BOARD_SPACING_DEFAULT_NM,
             schematic_grid_snap: true,
             board_grid_snap: true,
+            harness_grid_visible: true,
+            harness_grid_style: grid::Style::Dots,
+            harness_grid_nm: HARNESS_GRID_DEFAULT_NM,
+            harness_grid_snap: true,
             auto_heal_wires: true,
             keep_wires_on_delete: true,
             selection_follow: SelectionFollow::default(),
@@ -415,6 +431,12 @@ impl Preferences {
         }
         if !grid::SPACING_RANGE_NM.contains(&preferences.schematic_grid_nm) {
             preferences.schematic_grid_nm = grid::SCHEMATIC_SPACING_DEFAULT_NM;
+        }
+        if !grid::SPACING_RANGE_NM.contains(&preferences.harness_grid_nm) {
+            preferences.harness_grid_nm = HARNESS_GRID_DEFAULT_NM;
+        }
+        if preferences.harness_grid_style == grid::Style::Off {
+            preferences.harness_grid_style = grid::Style::Dots;
         }
         if !grid::SPACING_RANGE_NM.contains(&preferences.board_grid_nm) {
             preferences.board_grid_nm = grid::BOARD_SPACING_DEFAULT_NM;
@@ -1130,6 +1152,8 @@ fn restore_page_defaults(preferences: &mut Preferences, handle: &str) {
             preferences.schematic_canvas_color_dark = defaults.schematic_canvas_color_dark;
             preferences.board_grid_visible = defaults.board_grid_visible;
             preferences.board_grid_style = defaults.board_grid_style;
+            preferences.harness_grid_visible = defaults.harness_grid_visible;
+            preferences.harness_grid_style = defaults.harness_grid_style;
             preferences.units = defaults.units;
             preferences.panel_style = defaults.panel_style;
             preferences.panel_placement = defaults.panel_placement;
@@ -1795,6 +1819,10 @@ mod tests {
             board_grid_nm: 10 * grid::NM_PER_MIL,
             schematic_grid_snap: false,
             board_grid_snap: false,
+            harness_grid_visible: false,
+            harness_grid_style: grid::Style::Lines,
+            harness_grid_nm: 2_500_000,
+            harness_grid_snap: false,
             auto_heal_wires: false,
             keep_wires_on_delete: true,
             selection_follow: SelectionFollow::SecondaryFollowsPrimary,
@@ -2210,6 +2238,10 @@ mod tests {
             board_grid_nm: 25 * grid::NM_PER_MIL,
             schematic_grid_snap: true,
             board_grid_snap: true,
+            harness_grid_visible: true,
+            harness_grid_style: grid::Style::Dots,
+            harness_grid_nm: HARNESS_GRID_DEFAULT_NM,
+            harness_grid_snap: true,
             auto_heal_wires: false,
             keep_wires_on_delete: true,
             selection_follow: SelectionFollow::Both,

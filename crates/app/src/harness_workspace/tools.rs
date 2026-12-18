@@ -87,6 +87,7 @@ impl PcbApp {
         if action == HARNESS_VIEW_FIT {
             // Fit drops the zoom to a check finding, so the whole harness shows again.
             (state.finding, state.focus) = (None, Vec::new());
+            state.navigate = Some(super::camera::Navigate::Fit);
             return;
         }
         if action == HARNESS_SELECT && state.tool == Tool::Select {
@@ -155,8 +156,6 @@ pub(crate) mod ribbon {
     /// coverage audit checks that each handle the ribbon shows is listed here and names one that exists.
     pub(crate) const RIBBON: &[(&str, &str)] = &[
         ("toolbar:Harness:New harness", CREATE),
-        ("toolbar:Harness:Import WireViz", IMPORT_WIREVIZ),
-        ("toolbar:Harness:Import from-to", IMPORT_FROMTO),
         ("toolbar:Harness:Cable", HARNESS_CABLE),
         ("toolbar:Harness:Twisted pair", HARNESS_PAIR),
         ("toolbar:Harness:Shield", GROUP),
@@ -193,6 +192,14 @@ pub(crate) mod ribbon {
         ("toolbar:Data:Cut list", EXPORT),
         ("toolbar:Data:Formboard data", EXPORT),
         ("toolbar:Release:Release revision", RELEASE),
+        ("toolbar:Import:WireViz", IMPORT_WIREVIZ),
+        ("toolbar:Import:From-to sheet", IMPORT_FROMTO),
+        ("toolbar:Display:Grid", "app.set_preferences"),
+        ("toolbar:Display:Dot grid", "app.set_preferences"),
+        ("toolbar:Display:Line grid", "app.set_preferences"),
+        ("toolbar:Display:Snap to grid", "app.set_preferences"),
+        ("toolbar:Panels:Browser", "window.set_panel"),
+        ("toolbar:Panels:Properties", "window.set_panel"),
         ("toolbar:Variant:New variant", ADD_VARIANT),
         ("toolbar:Layout:Split", "view.split"),
         ("toolbar:Layout:Detach", "view.detach"),

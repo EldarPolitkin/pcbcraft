@@ -584,10 +584,39 @@ fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Ha
         if let Some(slot) = next.nodes.iter_mut().find(|item| item.id == node.id) {
             *slot = changed;
         }
+    } else if let Some(index) =
+        harness.groups.iter().position(|group| group.designator.eq_ignore_ascii_case(reference) || group.id.to_string() == reference)
+    {
+        let group = &mut next.groups[index];
+        set_part_item(harness, group.id, &mut group.designator, &mut group.item, fields)?;
+    } else if let Some(index) =
+        harness.splices.iter().position(|splice| splice.designator.eq_ignore_ascii_case(reference) || splice.id.to_string() == reference)
+    {
+        let splice = &mut next.splices[index];
+        set_part_item(harness, splice.id, &mut splice.designator, &mut splice.item, fields)?;
     } else {
-        return Err(refuse("harness.unknown_item", format!("No plug, wire, segment, node or note {reference} in this harness.")));
+        return Err(refuse("harness.unknown_item", format!("No plug, wire, cable, splice, segment, node or note {reference} in this harness.")));
     }
     Ok(next)
+}
+
+/// Apply `harness.set_item` fields to a cable, pair, shield or splice: its designator and the
+/// part text. Any other field is refused with `harness.unknown_field`.
+fn set_part_item(harness: &Harness, id: Uuid, designator: &mut String, item: &mut ItemPart, fields: &Map<String, Value>) -> Result<(), CommandError> {
+    for (name, value) in fields {
+        match name.as_str() {
+            "designator" => {
+                let text = field_text(name, value)?;
+                check_designator(harness, &text, Some(id))?;
+                *designator = text;
+            }
+            "description" => item.description = field_text(name, value)?,
+            "manufacturer" => item.manufacturer = field_text(name, value)?,
+            "mpn" => item.mpn = field_text(name, value)?,
+            _ => return Err(refuse("harness.unknown_field", format!("Field {name} cannot be set on a cable or a splice."))),
+        }
+    }
+    Ok(())
 }
 
 /// The harness after `harness.delete_items`. A plug or splice that keeps a wire is refused,

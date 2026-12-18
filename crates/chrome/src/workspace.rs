@@ -47,6 +47,8 @@ pub enum ToolIcon {
     /// command variants below (Select, Line, Delete, Fit, Settings and similar) map to shared
     /// masters too, through `ribbon_icons::shared_master`.
     Shared(&'static str),
+    /// A Harness workspace master from `assets/harness`, by file name: one drawing per tool.
+    Harness(&'static str),
     /// Original lead-and-cross intentional-disconnection glyph.
     NoConnect,
     Select,
@@ -1994,6 +1996,7 @@ pub(crate) fn paint_icon(p: &egui::Painter, icon: ToolIcon, center: Pos2, size: 
         | ToolIcon::Sync => {}
         // Generic commands draw their shared master above.
         ToolIcon::Shared(_)
+        | ToolIcon::Harness(_)
         | ToolIcon::Select
         | ToolIcon::Line
         | ToolIcon::Rectangle

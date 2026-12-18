@@ -484,6 +484,18 @@ fn polyline(painter: &egui::Painter, line: &[Pos2], stroke: Stroke) {
     }
 }
 
+/// The canvas point of the drawing origin when `harness` is laid out in `area`, and the points
+/// one drawing millimetre takes there: where the grid is drawn.
+pub(super) fn grid(harness: &Harness, area: Rect) -> (Pos2, f32) {
+    let view = View::fit(harness, area);
+    (view.screen([0, 0]), view.scale * 1000.0)
+}
+
+/// The drawing position in micrometres of the canvas point `at` when `harness` is laid out in `area`.
+pub(super) fn drawing_at(harness: &Harness, area: Rect, at: Pos2) -> [i64; 2] {
+    View::fit(harness, area).drawing(at)
+}
+
 /// The memory key of the item boxes the last layout frame drew.
 const ITEMS: &str = "harness_layout_items";
 
@@ -499,10 +511,10 @@ pub(super) fn items(ui: &Ui) -> Vec<Rect> {
 /// `pending` is the first node of a segment.
 pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], pending: Option<&str>, overlay: &Overlay) -> Option<Action> {
     let t = pcbcraft_chrome::Tokens::get();
-    let background = ui.interact(area, ui.scope_id().with("harness_layout"), Sense::click_and_drag());
+    // The whole visible canvas takes the background clicks and drags, at any zoom and pan.
+    let background = ui.interact(ui.clip_rect(), ui.scope_id().with("harness_layout"), Sense::click_and_drag());
     pcbcraft_chrome::automation::publish(ui, &background, "harness.layout.canvas");
-    let painter = ui.painter_at(area);
-    painter.rect_filled(area, 4.0, t.canvas);
+    let painter = ui.painter().clone();
     if harness.nodes.is_empty() {
         painter.text(
             area.center() + vec2(0.0, 24.0),
@@ -767,7 +779,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         }
         if response.drag_stopped() {
             ui.data_mut(|data| data.remove::<Uuid>(join_key));
-            let end = ui.input(|input| input.pointer.latest_pos());
+            let end = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos()));
             let target = end.and_then(|end| {
                 harness
                     .nodes
@@ -800,7 +812,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
                 points.remove(index);
                 action = Some(Action::Waypoints(segment.id, points));
             } else if handle.drag_stopped()
-                && let Some(end) = ui.input(|input| input.pointer.latest_pos())
+                && let Some(end) = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos()))
             {
                 let mut points = segment.waypoints.clone();
                 points[index] = view.drawing(end);
@@ -840,7 +852,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     // The press origin is gone on the release frame, so keep where the drag started.
     let key = background.id.with("drag_start");
     if background.drag_started()
-        && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+        && let Some(origin) = super::camera::local(ui, ui.input(|input| input.pointer.press_origin()))
     {
         ui.data_mut(|data| data.insert_temp(key, origin));
     }
@@ -859,7 +871,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         polyline(&painter, &part(line, from.min(to), from.max(to)), Stroke::new(10.0, covering));
     }
     if background.drag_stopped()
-        && let (Some(start), Some(end)) = (start, ui.input(|input| input.pointer.latest_pos()))
+        && let (Some(start), Some(end)) = (start, super::camera::local(ui, ui.input(|input| input.pointer.latest_pos())))
         && let Some((name, from, to, _)) = range(start, end)
     {
         action = Some(Action::Range(name, from, to));
@@ -868,6 +880,23 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         ui.data_mut(|data| data.remove::<Pos2>(key));
     }
     ui.data_mut(|data| data.insert_temp(egui::Id::unique(ITEMS), items));
+    // Where each item is drawn, for Zoom to selection and the Browser: a node, the plug or splice
+    // at it, a segment, and a routed wire as the segments it runs on.
+    let mut drawn: Vec<(Uuid, Rect)> = lines.iter().map(|(id, line)| (*id, Rect::from_points(line))).collect();
+    for node in &harness.nodes {
+        let spot = Rect::from_center_size(view.screen(node.position), Vec2::splat(6.0 * NODE));
+        drawn.push((node.id, spot));
+        if let Some(pcbcraft_engine::harness::model::NodeAt::Plug(id) | pcbcraft_engine::harness::model::NodeAt::Splice(id)) = node.at {
+            drawn.push((id, spot));
+        }
+    }
+    for wire in &harness.wires {
+        let path = wire.path.iter().filter_map(|segment| lines.get(segment)).fold(Rect::NOTHING, |all, line| all.union(Rect::from_points(line)));
+        if path.is_positive() {
+            drawn.push((wire.id, path));
+        }
+    }
+    super::camera::remember(ui, drawn);
     action
 }
 

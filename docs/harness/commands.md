@@ -85,6 +85,7 @@ alone build a harness whose BOM equals its WireViz import.
 | Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity), `config` (a configuration the part offers, null clears; else `harness.unknown_config`) |
 | Wire | `designator`, `color`, `stripe`, `idents` (up to 8 band texts), `net` (null clears), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn`, `od_um` (outer diameter, null clears), `length_um`, `plus_um`, `minus_um`, `strip_um`, `slack_um` |
 | Note | `designator`, `text`, `position`, `picture` |
+| Cable, pair, shield, splice | `designator`, `description`, `manufacturer`, `mpn` |
 
 Any other field is refused with `harness.unknown_field`.
 
@@ -482,6 +483,41 @@ under **Harness** in Preferences > Shortcuts and can be changed there.
 | `Shift+T` | Trace tool | `harness.follow_signal` |
 | `F5` | Run check (Analyze tab) | `harness.check` |
 | `Shift+S` | Scale view: hatch layout segments drawn off their length, each with a Fit button | `harness.fit_segment` (Fit) |
+
+## Pane layout, Browser, Properties, camera and grid
+
+The Harness pane is laid out as the Schematic pane is. The canvas fills the pane. The from-to table
+(the Fit table on **Analyze > Fit**, with the check results beside it) is a strip under the canvas.
+
+| Part | What it does | Handles |
+|---|---|---|
+| Browser (left card) | Lists the harnesses and, under the shown one, plugs and terminals, wires, cables, splices and nets. A row click selects the item and, on a zoomed canvas, brings it to the middle; a double click fills the view with it. The selected item's row is lit. The search field keeps the rows that match. | `browser:<view>:harness:<name>`, `:plugs`, `:plug:<X1>`, `:wires`, `:wire:<W1>`, `:cables`, `:cable:<C1>`, `:splices`, `:splice:<S1>`, `:nets`, `:net:<name>`, `:collapse`, `field:Search harness` |
+| Properties (right card) | Shows the selected item's fields. A field commits when it loses focus, as one `harness.set_item` with that field: one undo step. A refusal shows in the status bar. | `harness.properties.<field>` |
+| Navigation bar (bottom of the canvas) | The Schematic bar: zoom out, zoom in, Fit, zoom to selection. | `canvas_navigation:<view>:zoom_out`, `:zoom_in`, `:fit`, `:zoom_selection` |
+| Status bar (right end) | The grid spacing and snap menu, the zoom in percent of Fit, and the pointer position, in millimetres. | |
+| Top bar of the canvas | The view toggles, the variant, and the Layout tab's fields. | `harness.view.<toggle>` |
+
+Properties fields by item: plug, cable, pair, shield and splice have `designator`, `description`,
+`manufacturer` and `mpn`; a wire adds `color`, `gauge` (an AWG number, or `0.5 mm2`), `net` and
+`length`, `plus`, `minus` in mm (a routed wire shows its path length, read only); a segment has
+`length`, `plus` and `minus`; a node has `name`.
+
+The camera zooms from 25 % to 400 % of Fit. The wheel zooms about the pointer and the middle button
+pans, with the Navigation preferences of the other canvases. `F` and the Fit button show the whole
+harness. MCP callers use the window commands on the Harness view: `view.fit`, `view.zoom`
+(`zoom_percent`), `view.zoom_to_selection` and `view.set_grid` (`spacing_nm`, `snap`). The camera is
+in `app.inspect_editor` as `camera` (`zoom`, `pan`).
+
+The grid is drawn as dots or lines, or hidden: **View > Display > Grid**, with **Dot grid**,
+**Line grid** and **Snap to grid** in its menu, and the grid menu of the status bar for the spacing
+(25, 10, 5, 2.5 or 1 mm) and the snap. The settings are preferences, as the Schematic grid is:
+`harness_grid_visible`, `harness_grid_style` (`dots`, `lines`), `harness_grid_snap` in
+`app.set_preferences`, and the spacing in `view.set_grid`. With snap on, a new node and a new or
+moved note land on the grid. One wiring canvas point is one millimetre.
+
+The **Import** tab holds **WireViz** and **From-to sheet** (`toolbar:Import:WireViz`,
+`toolbar:Import:From-to sheet`); **Capture** keeps the drawing tools. Each Harness tool has its own
+icon, an SVG master in `crates/chrome/assets/harness`.
 
 ## The harness-basics library
 

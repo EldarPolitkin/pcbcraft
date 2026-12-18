@@ -246,3 +246,23 @@ fn lookalike_bom_golden_unchanged() {
     let reply = apply(&mut s, EXPORT, json!({"harness":"Lead","kind":"bom","format":"tsv"})).unwrap();
     assert_eq!(reply["file"]["contents"], GOLDEN);
 }
+
+#[test]
+fn set_item_edits_a_cable_and_a_splice_in_one_undo_step() {
+    let mut s = cable();
+    apply(&mut s, GROUP, json!({"kind":"cable","members":["W1","W2"]})).unwrap();
+    apply(&mut s, ADD_WIRE, json!({"from":"X1:4","to":"open","gauge":20,"color":"BU"})).unwrap();
+    apply(&mut s, ADD_SPLICE, json!({"wires":["W3","W4"]})).unwrap();
+    apply(&mut s, SET_ITEM, json!({"item":"C1","fields":{"designator":"C7","description":"Sensor cable","manufacturer":"Acme","mpn":"SC-2"}}))
+        .unwrap();
+    let harness = stored(&s);
+    let group = harness.group("C7").unwrap();
+    assert_eq!((group.item.description.as_str(), group.item.manufacturer.as_str(), group.item.mpn.as_str()), ("Sensor cable", "Acme", "SC-2"));
+    assert_eq!(group.members.len(), 2, "the members stay");
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert!(stored(&s).group("C1").is_some_and(|group| group.item.description.is_empty()), "one undo step");
+    apply(&mut s, SET_ITEM, json!({"item":"S1","fields":{"designator":"S9","description":"Crimp splice"}})).unwrap();
+    assert_eq!(stored(&s).splice("S9").unwrap().item.description, "Crimp splice");
+    refused(apply(&mut s, SET_ITEM, json!({"item":"S9","fields":{"color":"BK"}})), "harness.unknown_field");
+    refused(apply(&mut s, SET_ITEM, json!({"item":"C1","fields":{"designator":"X1"}})), "harness.designator_in_use");
+}
