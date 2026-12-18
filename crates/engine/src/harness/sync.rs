@@ -2,7 +2,8 @@
 //! pin map lacks is `pad_added`, a mapped pad the header lost is `pad_removed` (or
 //! `pad_removed_wired` when a wire ends on its cavity), and a cavity label that differs from its
 //! pad's net is `net_renamed`. `harness.review_boards` lists the changes; `harness.sync_boards`
-//! applies them, except that a wired cavity is never deleted.
+//! applies them, except that a wired cavity is never deleted. A device frame bound to a footprint
+//! whose reference changed is `frame_renamed`; the sync renames the frame with it.
 use super::{
     edit::Header,
     model::{Cavity, Harness, MAX_CAVITIES, natural, valid_designator},
@@ -18,6 +19,8 @@ pub(crate) enum Kind {
     PadAdded,
     PadRemoved,
     PadRemovedWired,
+    /// A device frame's footprint has a new reference.
+    FrameRenamed,
 }
 
 /// One difference between a mated plug and its board header.
@@ -43,6 +46,7 @@ impl Change {
             Kind::PadAdded => "pad_added",
             Kind::PadRemoved => "pad_removed",
             Kind::PadRemovedWired => "pad_removed_wired",
+            Kind::FrameRenamed => "frame_renamed",
         };
         let pad = format!("{}:{}", self.reference, self.pad);
         let shown = |text: &str| if text.is_empty() { "(none)".to_owned() } else { text.to_owned() };
@@ -50,12 +54,13 @@ impl Change {
             Kind::NetRenamed => (format!("{}:{}", self.designator, self.cavity), format!("{}->{}", shown(&self.from), shown(&self.to))),
             Kind::PadAdded => (self.designator.clone(), format!("{pad} {}", self.to).trim_end().to_owned()),
             Kind::PadRemoved | Kind::PadRemovedWired => (format!("{}:{}", self.designator, self.cavity), pad),
+            Kind::FrameRenamed => (self.designator.clone(), format!("{}->{}", self.from, self.to)),
         };
         let mut reply = json!({"kind":kind,"plug":self.plug,"location":location,"detail":detail,"pad":self.pad});
         if !self.cavity.is_empty() {
             reply["cavity"] = json!(self.cavity);
         }
-        if self.kind == Kind::NetRenamed {
+        if matches!(self.kind, Kind::NetRenamed | Kind::FrameRenamed) {
             (reply["from"], reply["to"]) = (json!(self.from), json!(self.to));
         }
         if self.kind == Kind::PadAdded {
@@ -96,6 +101,23 @@ pub(crate) fn diff(project: &Project, harness: &Harness) -> Vec<Change> {
             }
         }
     }
+    for frame in &harness.frames {
+        let Some(mate) = &frame.mates else { continue };
+        let Some(view) = project.board_view(mate.board).and_then(|board| board.footprint(&mate.footprint)) else { continue };
+        let reference = view.reference.into_owned();
+        if reference != mate.reference {
+            changes.push(Change {
+                kind: Kind::FrameRenamed,
+                plug: frame.id,
+                designator: frame.designator.clone(),
+                cavity: String::new(),
+                reference: reference.clone(),
+                pad: String::new(),
+                from: mate.reference.clone(),
+                to: reference,
+            });
+        }
+    }
     changes.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.kind.cmp(&b.kind)).then_with(|| natural(&a.pad, &b.pad)));
     changes
 }
@@ -107,6 +129,18 @@ pub(crate) fn diff(project: &Project, harness: &Harness) -> Vec<Change> {
 pub(crate) fn apply(project: &Project, harness: &Harness) -> Harness {
     let mut next = harness.clone();
     for change in diff(project, harness) {
+        if change.kind == Kind::FrameRenamed {
+            // The frame follows its footprint; a name that was the old reference follows too.
+            if let Some(frame) = next.frames.iter_mut().find(|frame| frame.id == change.plug) {
+                if frame.name == change.from {
+                    frame.name = change.to.clone();
+                }
+                if let Some(mate) = frame.mates.as_mut() {
+                    mate.reference = change.to;
+                }
+            }
+            continue;
+        }
         let Some(plug) = next.plugs.iter_mut().find(|plug| plug.id == change.plug) else { continue };
         match change.kind {
             Kind::NetRenamed => {
@@ -118,7 +152,7 @@ pub(crate) fn apply(project: &Project, harness: &Harness) -> Harness {
                 if !valid_designator(&change.pad) || plug.cavities.len() >= MAX_CAVITIES || plug.cavity(Some(&change.pad)).is_some() {
                     continue;
                 }
-                plug.cavities.push(Cavity { name: change.pad.clone(), label: change.to, contact: None, plugged: false });
+                plug.cavities.push(Cavity { name: change.pad.clone(), label: change.to, contact: None, plugged: false, nc: false });
                 if let Some(mate) = plug.mates.as_mut() {
                     mate.pin_map.insert(change.pad.clone(), change.pad);
                 }
@@ -129,7 +163,7 @@ pub(crate) fn apply(project: &Project, harness: &Harness) -> Harness {
                     mate.pin_map.remove(&change.cavity);
                 }
             }
-            Kind::PadRemovedWired => {}
+            Kind::PadRemovedWired | Kind::FrameRenamed => {}
         }
     }
     next

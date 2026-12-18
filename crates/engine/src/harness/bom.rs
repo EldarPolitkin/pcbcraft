@@ -4,9 +4,10 @@
 //! list the sum of their lengths in metres. A multicore cable lists as one `Cable, N x gauge` row
 //! of its longest member's length, and its members list no rows of their own. Cavity contacts
 //! and cavity plugs list one per cavity. Coverings list their length in metres under the segment's
-//! name; clips and labels list one each. Quantities print with up to three decimals and no
+//! name; clips and labels list one each, as do diodes, resistors and device frames with a part.
+//! A shell cavity counts as no pin. Quantities print with up to three decimals and no
 //! trailing zeros, and designators join in natural order.
-use super::model::{Group, GroupKind, Harness, ItemPart, Plug, PlugKind, Qty, Wire, natural};
+use super::model::{FrameKind, Group, GroupKind, Harness, ItemPart, Plug, PlugKind, Qty, Wire, natural};
 use crate::{
     board::assembly::Grid,
     library::{parts::Value, sources::Catalog},
@@ -30,7 +31,7 @@ fn joined(parts: &[&str]) -> String {
 
 /// `Connector, <type>, <n> pins`; a terminal (WireViz `style: simple`) has no pin count.
 fn plug_description(plug: &Plug) -> String {
-    let pins = format!("{} pins", plug.cavities.len());
+    let pins = format!("{} pins", plug.pins().count());
     let pins = if plug.kind == PlugKind::Terminal { "" } else { pins.as_str() };
     joined(&["Connector", &plug.item.description, pins])
 }
@@ -141,6 +142,18 @@ pub(crate) fn grid(harness: &Harness, libraries: &Catalog) -> Grid {
     }
     for label in &harness.labels {
         add(dress_description(&label.item, "Label"), "pcs", &label.item, 1000, &label.designator);
+    }
+    for inline in &harness.inlines {
+        let word = inline.kind.names().1;
+        let description = if inline.item.description.is_empty() { joined(&[word, &inline.value]) } else { joined(&[word, &inline.item.description]) };
+        add(description, "pcs", &inline.item, 1000, &inline.designator);
+    }
+    // A device frame with a part is one device; a region is a place, not a part.
+    for frame in harness.frames.iter().filter(|frame| frame.kind == FrameKind::Device) {
+        if frame.item.description.is_empty() && frame.item.mpn.is_empty() && frame.item.part.is_none() {
+            continue;
+        }
+        add(joined(&["Device", &frame.item.description]), "pcs", &frame.item, 1000, &frame.designator);
     }
     let rows = groups
         .into_iter()

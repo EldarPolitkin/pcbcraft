@@ -191,7 +191,7 @@ impl Reader {
         let cavities = names
             .into_iter()
             .enumerate()
-            .map(|(index, name)| Cavity { name, label: labels.get(index).cloned().unwrap_or_default(), contact: None, plugged: false })
+            .map(|(index, name)| Cavity { name, label: labels.get(index).cloned().unwrap_or_default(), contact: None, plugged: false, nc: false })
             .collect();
         self.plugs.push(Plug {
             id: fresh()?,
@@ -203,6 +203,8 @@ impl Reader {
             accessories,
             position: None,
             terminal_kind: None,
+            rotation: 0,
+            card_width: None,
         });
         Ok(())
     }
@@ -307,6 +309,7 @@ impl Reader {
                 strip_um: [0; 2],
                 slack_um: [0; 2],
                 waypoints: Vec::new(),
+                idents: Vec::new(),
             });
         }
         let first = self.wires.len() - wirecount;

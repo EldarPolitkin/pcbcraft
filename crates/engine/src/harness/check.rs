@@ -1,4 +1,4 @@
-//! `harness.check`: twelve rules over one harness, like a DRC. Each finding names its rule
+//! `harness.check`: thirteen rules over one harness, like a DRC. Each finding names its rule
 //! (`code`), its severity, a message, the items it is about (UUIDs, for selection) with their
 //! designators, and a short location (`X1:6`, `W1`, `N2-N4`, `N2`) to zoom to. The report is
 //! sorted by severity, then location, then code and message, so it is the same on every run.
@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// How many rules the check runs.
-pub const RULES: usize = 12;
+pub const RULES: usize = 13;
 /// Contact part fields: the wire cross-section range in 0.001 mm² and the seal's wire OD range.
 const CROSS_SECTION_MIN: &str = "harness-basics:cross-section-min";
 const CROSS_SECTION_MAX: &str = "harness-basics:cross-section-max";
@@ -142,6 +142,7 @@ pub fn run(project: &Project, harness: &Harness, libraries: &Catalog) -> Vec<Fin
     dress(harness, libraries, &mut report);
     empty_cavities(harness, libraries, &mut report);
     pairs(harness, &mut report);
+    nc_cavities(harness, &mut report);
     let mut findings = report.0;
     findings.sort_by(|a, b| {
         a.severity.cmp(&b.severity).then_with(|| natural(&a.location, &b.location)).then(a.code.cmp(b.code)).then_with(|| a.message.cmp(&b.message))
@@ -216,7 +217,8 @@ fn mates(project: &Project, harness: &Harness, report: &mut Report) {
         End::Cavity { plug, cavity } => nets.get(&(*plug, cavity.clone())),
         _ => None,
     };
-    for wire in &harness.wires {
+    // A diode or a resistor inline joins two nets on purpose.
+    for wire in harness.wires.iter().filter(|wire| !harness.inlines.iter().any(|inline| inline.wire == wire.id)) {
         let (Some(a), Some(b)) = (net_of(&wire.from), net_of(&wire.to)) else { continue };
         if a != b {
             let (from, to) = (harness.end_text(&wire.from), harness.end_text(&wire.to));
@@ -429,5 +431,24 @@ fn pairs(harness: &Harness, report: &mut Report) {
             vec![group.designator.clone(), a.designator.clone(), b.designator.clone()],
             group.designator.clone(),
         );
+    }
+}
+
+/// `nc_cavity_wired`: a wire ends on a cavity marked not connected.
+fn nc_cavities(harness: &Harness, report: &mut Report) {
+    for plug in &harness.plugs {
+        for cavity in plug.cavities.iter().filter(|cavity| cavity.nc) {
+            let Some(wire) = harness.wire_on(plug.id, &cavity.name, None) else { continue };
+            let location = format!("{}:{}", plug.designator, cavity.name);
+            let message = format!("{location} is marked not connected but holds wire {}.", wire.designator);
+            report.add(
+                "nc_cavity_wired",
+                Severity::Warning,
+                message,
+                vec![plug.id, wire.id],
+                vec![plug.designator.clone(), wire.designator.clone()],
+                location,
+            );
+        }
     }
 }

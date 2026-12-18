@@ -28,6 +28,14 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// Whether a turn is zero, for `skip_serializing_if`.
+fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
+
+/// The name of the shell cavity a plug gains for a screen or a drain; it counts as no pin.
+pub const SHELL: &str = "shell";
+
 /// One wire harness of the project.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +65,15 @@ pub struct Harness {
     pub labels: Vec<Label>,
     #[serde(default, skip_serializing_if = "empty")]
     pub variants: Vec<HarnessVariant>,
+    /// Diodes and resistors inline on wires, Batch 18.
+    #[serde(default, skip_serializing_if = "empty")]
+    pub inlines: Vec<Inline>,
+    /// Notes and pictures on the wiring canvas, Batch 18.
+    #[serde(default, skip_serializing_if = "empty")]
+    pub notes: Vec<Note>,
+    /// Named frames around plugs: a device or a region, Batch 18.
+    #[serde(default, skip_serializing_if = "empty")]
+    pub frames: Vec<Frame>,
 }
 
 /// What a harness item is bought as: an optional native part plus inline description,
@@ -94,6 +111,13 @@ pub struct Plug {
     /// How a terminal is drawn on the layout; `None` lets the drawing guess from the description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_kind: Option<TerminalKind>,
+    /// The wiring card's turn in degrees: 0, 90, 180 or 270. 0 and 90 put the wires on the
+    /// right, 180 and 270 on the left; 90 and 270 also reverse the cavity order.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub rotation: u16,
+    /// The wiring card's width in canvas points; `None` is the default width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_width: Option<u32>,
 }
 
 /// The shape of a terminal at a wire end, for the layout drawing.
@@ -134,6 +158,9 @@ pub struct Cavity {
     /// A cavity plug seals an empty cavity.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plugged: bool,
+    /// Marked not connected: no wire should end here (`nc_cavity_wired` flags one that does).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nc: bool,
 }
 
 /// An item bought with a plug, such as a backshell or a seal.
@@ -213,6 +240,9 @@ pub struct Wire {
     /// Bend points of the wire on the wiring canvas, in canvas micrometres (1 mm per point).
     #[serde(default, skip_serializing_if = "empty")]
     pub waypoints: Vec<[Um; 2]>,
+    /// Ident band texts printed on the wire, such as its designator at both ends.
+    #[serde(default, skip_serializing_if = "empty")]
+    pub idents: Vec<String>,
 }
 
 /// A conductor size: AWG, or a cross-section in thousandths of a square millimetre.
@@ -415,6 +445,106 @@ pub enum LabelOn {
     Plug(Uuid),
 }
 
+/// A part inline on a wire. It breaks the wire's net: a signal does not pass it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inline {
+    pub id: Uuid,
+    pub designator: String,
+    pub kind: InlineKind,
+    pub wire: Uuid,
+    /// The value printed beside it, such as `1N4148` or `120R`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+    #[serde(default)]
+    pub item: ItemPart,
+}
+
+/// What an inline part is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InlineKind {
+    Diode,
+    Resistor,
+}
+
+impl InlineKind {
+    /// `diode` or `resistor`.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "diode" => Some(Self::Diode),
+            "resistor" => Some(Self::Resistor),
+            _ => None,
+        }
+    }
+
+    /// The designator prefix and the BOM word: `D` Diode, `R` Resistor.
+    pub fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Diode => ("D", "Diode"),
+            Self::Resistor => ("R", "Resistor"),
+        }
+    }
+}
+
+/// A note on the wiring canvas, with an optional picture.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    pub id: Uuid,
+    pub designator: String,
+    pub text: String,
+    /// Where its top-left corner sits, in canvas micrometres (1000 per point).
+    pub position: [Um; 2],
+    /// A PNG or JPEG picture, base64.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub picture: String,
+}
+
+/// A named frame around plugs on the wiring canvas.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frame {
+    pub id: Uuid,
+    pub designator: String,
+    pub name: String,
+    pub kind: FrameKind,
+    /// The plugs inside, by ID.
+    #[serde(default)]
+    pub members: Vec<Uuid>,
+    /// Drawn as its header bar only, its plugs hidden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
+    /// A locked frame refuses edits of its plugs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// A device frame with a part lists one device in the BOM.
+    #[serde(default)]
+    pub item: ItemPart,
+    /// The board footprint a frame stands for, kept in step by the board change review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mates: Option<FrameMate>,
+}
+
+/// What a frame stands for: a device (a box with a part) or a region (a place in the machine).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameKind {
+    Device,
+    Region,
+}
+
+/// The board footprint a frame is bound to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrameMate {
+    pub board: crate::board::view::BoardTarget,
+    /// The board placement ID `footprint-N`, which survives a reference rename.
+    pub footprint: String,
+    /// The footprint's reference when the frame was last in step with the board.
+    pub reference: String,
+}
+
 /// A build of the harness that omits or replaces items.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -468,15 +598,19 @@ pub(crate) fn split_endpoint(text: &str) -> (&str, Option<&str>) {
 }
 
 impl Harness {
-    /// The ID and designator of every plug, wire, group, splice, clip and label, which share one
-    /// designator space.
+    /// The ID and designator of every plug, wire, group, splice, clip, label, inline part, note and
+    /// frame, which share one designator space.
     pub(crate) fn designated(&self) -> impl Iterator<Item = (Uuid, &str)> + '_ {
         let plugs = self.plugs.iter().map(|plug| (plug.id, plug.designator.as_str()));
         let wires = self.wires.iter().map(|wire| (wire.id, wire.designator.as_str()));
         let groups = self.groups.iter().map(|group| (group.id, group.designator.as_str()));
         let splices = self.splices.iter().map(|splice| (splice.id, splice.designator.as_str()));
         let clips = self.clips.iter().map(|clip| (clip.id, clip.designator.as_str()));
-        plugs.chain(wires).chain(groups).chain(splices).chain(clips).chain(self.labels.iter().map(|label| (label.id, label.designator.as_str())))
+        let labels = self.labels.iter().map(|label| (label.id, label.designator.as_str()));
+        let inlines = self.inlines.iter().map(|inline| (inline.id, inline.designator.as_str()));
+        let notes = self.notes.iter().map(|note| (note.id, note.designator.as_str()));
+        let frames = self.frames.iter().map(|frame| (frame.id, frame.designator.as_str()));
+        plugs.chain(wires).chain(groups).chain(splices).chain(clips).chain(labels).chain(inlines).chain(notes).chain(frames)
     }
 
     /// The designators of every plug, wire, group, splice, clip and label, for designator allocation.
@@ -561,6 +695,9 @@ impl Harness {
         self.splices.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.clips.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.labels.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
+        self.inlines.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
+        self.notes.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
+        self.frames.sort_by(|a, b| natural(&a.designator, &b.designator).then(a.id.cmp(&b.id)));
         self.nodes.sort_by(|a, b| natural(&a.name, &b.name).then(a.id.cmp(&b.id)));
         self.variants.sort_by(|a, b| natural(&a.name, &b.name).then(a.id.cmp(&b.id)));
         let order: BTreeMap<Uuid, usize> = self.nodes.iter().enumerate().map(|(index, node)| (node.id, index)).collect();
@@ -579,6 +716,11 @@ pub(crate) fn natural(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 impl Plug {
+    /// The cavities that are pins: all but the shell.
+    pub fn pins(&self) -> impl Iterator<Item = &Cavity> + '_ {
+        self.cavities.iter().filter(|cavity| cavity.name != SHELL)
+    }
+
     /// The cavity a name refers to; a bare plug reference names the only cavity of a one-cavity plug.
     pub fn cavity(&self, name: Option<&str>) -> Option<&Cavity> {
         match name {

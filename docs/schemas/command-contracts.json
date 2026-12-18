@@ -484,6 +484,82 @@
         "type": "object"
       }
     },
+    "harness.add_inline": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "designator": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "diode",
+              "resistor"
+            ],
+            "type": "string"
+          },
+          "manufacturer": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "mpn": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "part": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "library": {
+                "type": "string"
+              },
+              "revision": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "library",
+              "id",
+              "revision"
+            ],
+            "type": "object"
+          },
+          "value": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "wire": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "wire",
+          "kind"
+        ],
+        "type": "object"
+      }
+    },
     "harness.add_node": {
       "params": {
         "additionalProperties": false,
@@ -520,6 +596,52 @@
         "required": [
           "expected_revision",
           "harness",
+          "position"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.add_note": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "designator": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "picture": {
+            "maxLength": 524288,
+            "type": "string"
+          },
+          "position": {
+            "items": {
+              "maximum": 1000000000,
+              "minimum": -1000000000,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "text": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "text",
           "position"
         ],
         "type": "object"
@@ -1381,6 +1503,101 @@
         "type": "object"
       }
     },
+    "harness.frame": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "collapsed": {
+            "type": "boolean"
+          },
+          "description": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "designator": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "footprint": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "frame": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "device",
+              "region"
+            ],
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "manufacturer": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 4096,
+            "minItems": 1,
+            "type": "array"
+          },
+          "mpn": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "part": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "library": {
+                "type": "string"
+              },
+              "revision": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "library",
+              "id",
+              "revision"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness"
+        ],
+        "type": "object"
+      }
+    },
     "harness.group": {
       "params": {
         "additionalProperties": false,
@@ -1843,6 +2060,9 @@
             "minLength": 1,
             "type": "string"
           },
+          "nc": {
+            "type": "boolean"
+          },
           "plug": {
             "maxLength": 200,
             "minLength": 1,
@@ -1890,6 +2110,51 @@
           "harness",
           "item",
           "fields"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.set_signals": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "plug": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "signals": {
+            "items": {
+              "maxLength": 200,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          "start": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 1048576,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "plug"
         ],
         "type": "object"
       }

@@ -4244,6 +4244,10 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[31],
     harness::commands::COMMANDS[32],
     harness::commands::COMMANDS[33],
+    harness::commands::COMMANDS[34],
+    harness::commands::COMMANDS[35],
+    harness::commands::COMMANDS[36],
+    harness::commands::COMMANDS[37],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7865,6 +7869,10 @@ impl Session {
             | harness::commands::SYNC_BOARDS
             | harness::commands::ADD_VARIANT
             | harness::commands::SET_VARIANT
+            | harness::commands::SET_SIGNALS
+            | harness::commands::ADD_INLINE
+            | harness::commands::ADD_NOTE
+            | harness::commands::FRAME
             | harness::commands::RELEASE
             | nets::PROMOTE
             | nets::RESOLVE_AMBIGUITY
@@ -8677,6 +8685,9 @@ impl Session {
                 | harness::commands::ADD_SEGMENT
                 | harness::commands::SPLIT_SEGMENT
                 | harness::commands::DRESS
+                | harness::commands::ADD_INLINE
+                | harness::commands::ADD_NOTE
+                | harness::commands::FRAME
         ) {
             let before = self.harness_item_ids();
             self.apply(id, params)?;
@@ -8826,6 +8837,9 @@ impl Session {
                 | harness::commands::ADD_SEGMENT
                 | harness::commands::SPLIT_SEGMENT
                 | harness::commands::DRESS
+                | harness::commands::ADD_INLINE
+                | harness::commands::ADD_NOTE
+                | harness::commands::FRAME
         ) {
             let before = self.harness_item_ids();
             let revision = self.apply(id, params)?;
@@ -9481,6 +9495,10 @@ impl Session {
                 | harness::commands::SYNC_BOARDS
                 | harness::commands::ADD_VARIANT
                 | harness::commands::SET_VARIANT
+                | harness::commands::SET_SIGNALS
+                | harness::commands::ADD_INLINE
+                | harness::commands::ADD_NOTE
+                | harness::commands::FRAME
                 | harness::commands::RELEASE
                 | board::matching_groups::CREATE
                 | board::matching_groups::UPDATE
@@ -9691,6 +9709,10 @@ impl Session {
             | harness::commands::SYNC_BOARDS
             | harness::commands::ADD_VARIANT
             | harness::commands::SET_VARIANT
+            | harness::commands::SET_SIGNALS
+            | harness::commands::ADD_INLINE
+            | harness::commands::ADD_NOTE
+            | harness::commands::FRAME
             | harness::commands::RELEASE => self.edit_harness(id, params)?,
             harness::commands::LIST
             | harness::commands::INSPECT

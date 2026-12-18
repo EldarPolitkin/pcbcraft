@@ -759,7 +759,11 @@ fn every_harness_ribbon_button_maps_to_a_command_or_tool() {
     for tab in crate::harness_workspace::TABS {
         live_click(&mut h, &format!("tab:{tab}"));
         // A group's `menu` button only lists that group's own buttons, which are checked one by one.
-        for handle in handles(&mut h, "toolbar:").into_iter().filter(|handle| !handle.ends_with(":menu")) {
+        // A narrow ribbon folds the last buttons into a group menu; they keep their names there.
+        let listed = command(&mut h, "ui.handles", json!({"window":0,"prefix":"toolbar:"})).unwrap();
+        let folded = listed["folded"].as_array().into_iter().flatten().filter_map(|item| item["name"].as_str().map(str::to_owned));
+        let shown: Vec<String> = handles(&mut h, "toolbar:").into_iter().chain(folded).collect();
+        for handle in shown.into_iter().filter(|handle| !handle.ends_with(":menu")) {
             match crate::harness_workspace::tools::ribbon::action(&handle) {
                 Some(action) => assert!(
                     engine.contains(&action) || window.iter().any(|id| id == action) || crate::keymap::find_spec(action).is_some(),
@@ -1244,4 +1248,132 @@ fn view_toggles_run_from_their_buttons_and_keys() {
     // Segment names hide with IDs off.
     live_click(&mut h, "harness.view.ids");
     assert!(segment_label_boxes(&mut h).iter().all(|(text, _)| text != "N1-N2"));
+}
+
+/// The screen rect of the handle `name`.
+fn rect_of(h: &mut Harness<'_, PcbApp>, name: &str) -> egui::Rect {
+    let found = command(h, "ui.handles", json!({"window":0,"prefix":name})).unwrap();
+    let target =
+        found["handles"].as_array().unwrap().iter().find(|item| item["name"] == name).cloned().unwrap_or_else(|| panic!("no {name}: {found}"));
+    let at = |index: usize| target["rect"][index].as_f64().unwrap() as f32;
+    egui::Rect::from_min_size(egui::pos2(at(0), at(1)), egui::vec2(at(2), at(3)))
+}
+
+#[test]
+fn section_card_docks_clear_of_the_drawn_harness() {
+    let mut h = lookalike_layout();
+    select_n1_n2(&mut h);
+    let card = rect_of(&mut h, "harness.section.card");
+    let items = handles(&mut h, "harness.layout.item.");
+    assert_eq!(items.len(), 5, "a box per node with its plug and caption: {items:?}");
+    for item in items {
+        let rect = rect_of(&mut h, &item);
+        assert!(!card.intersects(rect), "the card {card:?} covers {item} {rect:?}");
+    }
+}
+
+/// `x1_t1` with W1 X1:6-T1 (BK with a WH stripe) and a layout segment it is not routed on.
+fn unrouted_striped() -> Harness<'static, PcbApp> {
+    let mut h = x1_t1();
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:6","to":"T1","gauge":20,"color":"BK"}));
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"stripe":"WH"}}));
+    harness_edit(&mut h, "harness.add_node", json!({"position":[0,0],"at":"X1"}));
+    harness_edit(&mut h, "harness.add_node", json!({"position":[1_000_000,0],"at":"T1"}));
+    harness_edit(&mut h, "harness.add_segment", json!({"from":"N1","to":"N2","length_um":1_000_000}));
+    h.run();
+    h
+}
+
+#[test]
+fn unrouted_wire_renders_dashed_and_routed_solid_with_its_stripe() {
+    let mut h = unrouted_striped();
+    let color = crate::harness_workspace::canvas::wire_color;
+    let count = |h: &Harness<'_, PcbApp>, code: &str| layout_lines(h).iter().filter(|(_, stroke)| stroke.color == color(code)).count();
+    assert!(count(&h, "BK") >= 3, "unrouted W1 is dashes in its base colour");
+    harness_edit(&mut h, "harness.route_wire", json!({"wire":"W1"}));
+    h.run();
+    assert_eq!(count(&h, "BK"), 0, "routed W1 is one solid curve");
+    assert!(count(&h, "WH") >= 3, "the stripe shows as dashes over the base colour");
+}
+
+#[test]
+fn paste_on_a_cavity_fills_the_signal_column_in_one_step() {
+    let mut h = x1_t1();
+    live_click(&mut h, "harness.canvas.cavity.X1.2");
+    h.input_mut().events.push(egui::Event::Paste("CAN_H\nCAN_L\nGND\n".into()));
+    h.run();
+    h.run();
+    let labels = |h: &mut Harness<'_, PcbApp>| {
+        let shown = command(h, "harness.inspect", json!({"harness":"Cable A"})).unwrap();
+        let x1 = shown["harness"]["plugs"].as_array().unwrap().iter().find(|plug| plug["designator"] == "X1").unwrap().clone();
+        x1["cavities"].as_array().unwrap().iter().map(|cavity| cavity["label"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&mut h)[..5], ["", "CAN_H", "CAN_L", "GND", ""]);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(labels(&mut h).iter().all(String::is_empty), "one paste is one undo step");
+}
+
+#[test]
+fn frame_buttons_collapse_and_lock_the_frame() {
+    let mut h = x1_t1();
+    harness_edit(&mut h, "harness.frame", json!({"name":"Front","kind":"device","members":["X1"]}));
+    h.run();
+    let frame = |h: &mut Harness<'_, PcbApp>| command(h, "harness.inspect", json!({"harness":"Cable A"})).unwrap()["harness"]["frames"][0].clone();
+    live_click(&mut h, "harness.canvas.frame.F1.collapse");
+    assert_eq!(frame(&mut h)["collapsed"], true);
+    assert!(handles(&mut h, "harness.canvas.cavity.X1.").is_empty(), "a collapsed frame hides its cards");
+    live_click(&mut h, "harness.canvas.frame.F1.lock");
+    assert_eq!(frame(&mut h)["locked"], true);
+}
+
+#[test]
+fn inline_tools_put_a_diode_on_a_wire_and_a_note_on_the_canvas() {
+    let mut h = x1_t1();
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:6","to":"T1","gauge":20}));
+    h.run();
+    live_click(&mut h, "toolbar:Inline:Diode");
+    live_click(&mut h, "harness.canvas.wire.W1");
+    let shown = command(&mut h, "harness.inspect", json!({"harness":"Cable A"})).unwrap();
+    assert_eq!(shown["harness"]["inlines"][0]["designator"], "D1", "{shown}");
+    assert_eq!(handles(&mut h, "harness.canvas.inline."), ["harness.canvas.inline.D1"]);
+    live_click(&mut h, "toolbar:Inline:Note");
+    let (x, y) = center(&mut h, "harness.canvas.background");
+    command(&mut h, "ui.click", json!({"window":0,"target":{"x":x,"y":y + 120.0}})).unwrap();
+    pump(&mut h);
+    let shown = command(&mut h, "harness.inspect", json!({"harness":"Cable A"})).unwrap();
+    assert_eq!(shown["harness"]["notes"][0]["designator"], "NT1", "{shown}");
+    assert_eq!(handles(&mut h, "harness.canvas.note."), ["harness.canvas.note.NT1"]);
+}
+
+/// Right-click `handle` and run frames until the context menu is open.
+fn open_menu(h: &mut Harness<'_, PcbApp>, handle: &str) {
+    command(h, "ui.click", json!({"window":0,"target":{"handle":handle},"button":"right"})).unwrap();
+    let ctx = h.ctx.clone();
+    for _ in 0..32 {
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().automation_input(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+        if command(h, "ui.inspect", Value::Null).unwrap()["operation"]["state"] != "pending" {
+            break;
+        }
+    }
+    h.run();
+}
+
+#[test]
+fn card_and_cavity_menus_turn_the_card_and_mark_not_connected() {
+    let mut h = x1_t1();
+    let x1 = |h: &mut Harness<'_, PcbApp>| {
+        let plugs = inspected(h)["plugs"].clone();
+        plugs.as_array().unwrap().iter().find(|plug| plug["designator"] == "X1").unwrap().clone()
+    };
+    open_menu(&mut h, "harness.canvas.card.X1");
+    live_click(&mut h, "harness.canvas.card_rotate");
+    assert_eq!(x1(&mut h)["rotation"], 90);
+    open_menu(&mut h, "harness.canvas.cavity.X1.3");
+    live_click(&mut h, "harness.canvas.cavity_nc");
+    assert_eq!(x1(&mut h)["cavities"][2]["nc"], true);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(x1(&mut h)["cavities"][2].get("nc").is_none(), "one undo clears the mark");
 }

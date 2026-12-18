@@ -22,7 +22,11 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.mate` | yes | `harness`, `plug`, `footprint`, `pin_map?` | `revision` |
 | `harness.group` | yes | `harness`, `kind` (`cable`, `pair`, `shield`), `members`, `designator?`, `jacket_od_um?`, `twist_per_m?`, `take_up_permille?`, `drain?`, `termination?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `group` (`id`, `designator`) |
 | `harness.add_splice` | yes | `harness`, `wires`, `designator?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `splice` (`id`, `designator`) |
-| `harness.set_cavity` | yes | `harness`, `plug`, `cavity`, `plugged?`, `contact?` | `revision` |
+| `harness.set_cavity` | yes | `harness`, `plug`, `cavity`, `plugged?`, `contact?`, `nc?` | `revision` |
+| `harness.set_signals` | yes | `harness`, `plug`, one of `signals` (list) or `text` (one name per line), `start?` (first cavity) | `revision` |
+| `harness.add_inline` | yes | `harness`, `wire`, `kind` (`diode` or `resistor`), `value?`, `designator?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `inline` (`id`, `designator`) |
+| `harness.add_note` | yes | `harness`, `text`, `position` (`[x, y]` µm), `picture?` (PNG or JPEG, base64, 512 KiB at most), `designator?` | `note` (`id`, `designator`) |
+| `harness.frame` | yes | `harness`, `frame?` (update this one), `name?`, `kind?` (`device` or `region`), `members?` (plugs), `collapsed?`, `locked?`, `footprint?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `frame` (`id`, `designator`) |
 | `harness.add_node` | yes | `harness`, `position` (`[x, y]` µm), `at?` (plug or splice), `name?` | `node` (`id`, `designator`) |
 | `harness.add_segment` | yes | `harness`, `from`, `to` (nodes), `length_um`, `plus_um?`, `minus_um?`, `route?` | `segment` (`id`, `designator` such as `N1-N2`) |
 | `harness.split_segment` | yes | `harness`, `segment`, `at_um`, `position?`, `name?` | `node` (`id`, `designator`) |
@@ -76,8 +80,9 @@ alone build a harness whose BOM equals its WireViz import.
 
 | Item | Fields |
 |---|---|
-| Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels` |
-| Wire | `designator`, `color`, `net` (null clears), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn`, `od_um` (outer diameter, null clears), `length_um`, `plus_um`, `minus_um`, `strip_um`, `slack_um` |
+| Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity) |
+| Wire | `designator`, `color`, `stripe`, `idents` (up to 8 band texts), `net` (null clears), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn`, `od_um` (outer diameter, null clears), `length_um`, `plus_um`, `minus_um`, `strip_um`, `slack_um` |
+| Note | `designator`, `text`, `position`, `picture` |
 
 Any other field is refused with `harness.unknown_field`.
 
@@ -111,6 +116,33 @@ A WireViz cable that is not a `bundle` imports as a cable group with members `W1
 In the Harness workspace, **Capture > Harness > Cable / Twisted pair / Shield** group the wires
 selected in the table (Ctrl or Shift click adds a row), **Connect > Splice** joins them,
 **Modify > Spare** toggles the selected wire, and a right click on a cavity plugs or unplugs it.
+
+## Wiring view: signals, inline parts, notes and frames
+
+- **Signals.** A cavity label is its signal. `harness.set_signals` fills a plug's labels down from
+  `start` in one undo step: a pasted column of 8 lines fills 8 cavities (a tab ends the name, so a
+  spreadsheet column pastes as it is). More names than cavities left is refused
+  (`harness.invalid_cavities`). A cavity with no label takes the signal of its net, and
+  `harness.inspect` lists every cavity's signal in `signals` with `propagated: true` for those.
+- **Inline parts.** `harness.add_inline` puts a diode (`D1`) or a resistor (`R1`) on a wire. It
+  breaks the net there: the signal stops at it, and `net_mismatch` skips that wire. The BOM lists
+  it as `Diode, <value>` or `Resistor, <value>`.
+- **Not connected.** `harness.set_cavity` `nc: true` marks a cavity not connected; a wire on it is
+  a `nc_cavity_wired` warning.
+- **Notes.** `harness.add_note` puts a note (`NT1`) with an optional picture on the wiring canvas.
+- **Frames.** `harness.frame` boxes plugs in a named frame (`F1`): a `device` (a box with a part,
+  one BOM row `Device, <description>`) or a `region` (a place in the machine, no BOM row). A plug
+  is in one frame at most (`harness.already_framed`). A collapsed frame shows its header bar only;
+  a locked frame refuses edits of its plugs (`harness.frame_locked`). With `footprint` (`J1`) a
+  frame is bound to a board footprint: `harness.review_boards` lists a footprint rename as
+  `frame_renamed`, and `harness.sync_boards` renames the frame with it.
+
+On the wiring canvas a connector is a card: cavity number, signal (dim and slanted when it came
+over the net, `n.c.` when not connected) and a round handle where a wire ends. A right click on a
+card header turns it, makes it wider or narrower or adds a shell; a right click on a cavity marks
+it not connected. Ctrl+V after a cavity click pastes a signal column. **Capture > Inline > Diode /
+Resistor** then a wire click adds the part, **Note** then a canvas click adds a note, and
+**Frame** boxes the selected plugs. A frame's header has collapse and lock buttons.
 
 ## Layout: nodes, segments and lengths
 
@@ -351,14 +383,14 @@ base64, and a PDF reply adds `pages`.
 
 ## Check
 
-`harness.check` runs 12 rules and only reads. Each finding has `code`, `severity`, `message`,
+`harness.check` runs 13 rules and only reads. Each finding has `code`, `severity`, `message`,
 `items` (UUIDs), `designators` and `location` (such as `X1:6`, `N1-N2` or a node). Findings are
 sorted by severity, then location, so the report is the same each run.
 
 | Severity | Rules |
 | --- | --- |
 | error | `open_end` (a non-spare wire end is open), `missing_mate` (the mated footprint is gone), `pin_map` (a cavity maps to a pad the footprint lacks), `duplicate_id` (two items share a designator), `net_mismatch` (a wire joins two different board nets) |
-| warning | `contact_range` (wire cross-section outside its contact's range), `seal_range` (wire OD outside its contact's seal range), `covering_fill` (fill above 1.0 or below 0.3), `clip_size` (bundle outside the clip range), `empty_cavity` (an empty, unplugged cavity on a sealed housing) |
+| warning | `contact_range` (wire cross-section outside its contact's range), `seal_range` (wire OD outside its contact's seal range), `covering_fill` (fill above 1.0 or below 0.3), `clip_size` (bundle outside the clip range), `empty_cavity` (an empty, unplugged cavity on a sealed housing), `nc_cavity_wired` (a wire ends on a cavity marked not connected) |
 | info | `pair_split` (a pair's wires take different segments), `bend_radius` (a node turn is tighter than the covering's minimum bend radius) |
 
 A contact set with `harness.set_cavity` `contact.part` (such as `contact-sealed-20`) gives the

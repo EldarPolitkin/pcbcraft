@@ -50,6 +50,8 @@ fn end(harness: &mut Harness, created: &BTreeSet<Uuid>, text: &str, line: usize)
                 accessories: Vec::new(),
                 position: None,
                 terminal_kind: None,
+                rotation: 0,
+                card_width: None,
             });
             harness.plugs.len() - 1
         }
@@ -72,7 +74,7 @@ fn end(harness: &mut Harness, created: &BTreeSet<Uuid>, text: &str, line: usize)
         if !new || plug.cavities.len() >= MAX_CAVITIES {
             return Err(ImportError::at("harness.unknown_cavity", line, format!("Plug {} has no cavity {name}.", plug.designator)));
         }
-        plug.cavities.push(Cavity { name: name.clone(), label: String::new(), contact: None, plugged: false });
+        plug.cavities.push(Cavity { name: name.clone(), label: String::new(), contact: None, plugged: false, nc: false });
     }
     Ok(End::Cavity { plug: plug.id, cavity: name })
 }
@@ -178,6 +180,7 @@ pub fn apply(harness: &Harness, text: &str, separator: u8) -> Result<Harness, Im
             strip_um: [0; 2],
             slack_um: [0; 2],
             waypoints: Vec::new(),
+            idents: Vec::new(),
         });
     }
     for plug in &mut next.plugs {

@@ -33,6 +33,8 @@ impl Harness {
         next.splices.retain(|splice| !omit.contains(&splice.id));
         next.clips.retain(|clip| !omit.contains(&clip.id));
         next.labels.retain(|label| !omit.contains(&label.id));
+        next.inlines.retain(|inline| !omit.contains(&inline.id));
+        next.frames.retain(|frame| !omit.contains(&frame.id));
         for segment in &mut next.segments {
             segment.coverings.retain(|covering| !omit.contains(&covering.id));
         }
@@ -60,6 +62,8 @@ impl Harness {
         next.splices.iter_mut().for_each(|splice| swap(&splice.id, &mut splice.item));
         next.clips.iter_mut().for_each(|clip| swap(&clip.id, &mut clip.item));
         next.labels.iter_mut().for_each(|label| swap(&label.id, &mut label.item));
+        next.inlines.iter_mut().for_each(|inline| swap(&inline.id, &mut inline.item));
+        next.frames.iter_mut().for_each(|frame| swap(&frame.id, &mut frame.item));
         for covering in next.segments.iter_mut().flat_map(|segment| segment.coverings.iter_mut()) {
             swap(&covering.id, &mut covering.item);
         }

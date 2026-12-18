@@ -78,6 +78,14 @@ pub const MOVE_CONNECTIONS: &str = "harness.move_connections";
 pub const SET_WAYPOINTS: &str = "harness.set_waypoints";
 /// Read the cross section of one segment: its wires packed as circles, Batch 17.
 pub const CROSS_SECTION: &str = "harness.cross_section";
+/// Fill cavity signal names from a pasted column, in one undo step, Batch 18.
+pub const SET_SIGNALS: &str = "harness.set_signals";
+/// Put a diode or a resistor inline on a wire, which breaks its net, Batch 18.
+pub const ADD_INLINE: &str = "harness.add_inline";
+/// Put a note, with an optional picture, on the wiring canvas, Batch 18.
+pub const ADD_NOTE: &str = "harness.add_note";
+/// Add or change a named frame (a device or a region) around plugs, Batch 18.
+pub const FRAME: &str = "harness.frame";
 
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 6] = ["bom", "loading_tables", "formboard", "test_netlist", "cut_list", "labels"];
@@ -158,6 +166,16 @@ pub(crate) enum Parameter {
     Date,
     /// Drawing points `[[x, y], ...]` in micrometres, up to 64, possibly none.
     Points,
+    /// Signal names, one per cavity in order, Batch 18.
+    Signals,
+    /// `diode` or `resistor`, Batch 18.
+    InlineKind,
+    /// `device` or `region`, Batch 18.
+    FrameKind,
+    /// A note text, 1-2000 characters, Batch 18.
+    NoteText,
+    /// A base64 PNG or JPEG of at most 512 KiB, Batch 18.
+    Picture,
 }
 
 /// The fields of a `harness.dress` covering, clip and label object, and the ones each needs.
@@ -285,6 +303,11 @@ impl Parameter {
             }
             Self::Date => json!({"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}),
             Self::Points => json!({"type":"array","maxItems":MAX_WAYPOINTS,"items":Self::Point.schema()}),
+            Self::Signals => json!({"type":"array","minItems":1,"maxItems":MAX_CAVITIES,"items":{"type":"string","maxLength":MAX_TEXT}}),
+            Self::InlineKind => json!({"type":"string","enum":["diode","resistor"]}),
+            Self::FrameKind => json!({"type":"string","enum":["device","region"]}),
+            Self::NoteText => json!({"type":"string","minLength":1,"maxLength":super::wiring::MAX_NOTE}),
+            Self::Picture => json!({"type":"string","maxLength":super::wiring::MAX_PICTURE}),
         }
     }
 
@@ -336,6 +359,14 @@ impl Parameter {
             Self::Points => {
                 value.as_array().is_some_and(|points| points.len() <= MAX_WAYPOINTS && points.iter().all(|point| Self::Point.validate(point).is_ok()))
             }
+            Self::Signals => value.as_array().is_some_and(|items| {
+                (1..=MAX_CAVITIES).contains(&items.len())
+                    && items.iter().all(|item| item.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT))
+            }),
+            Self::InlineKind => matches!(value.as_str(), Some("diode" | "resistor")),
+            Self::FrameKind => matches!(value.as_str(), Some("device" | "region")),
+            Self::NoteText => value.as_str().is_some_and(|text| !text.trim().is_empty() && text.chars().count() <= super::wiring::MAX_NOTE),
+            Self::Picture => value.as_str().is_some_and(|text| text.len() <= super::wiring::MAX_PICTURE),
         };
         if fits {
             return Ok(());
@@ -380,6 +411,11 @@ impl Parameter {
             Self::Replace => "must map item UUIDs or designators to {part?, description?, manufacturer?, mpn?}",
             Self::Date => "must be a date YYYY-MM-DD",
             Self::Points => "must list up to 64 points [x, y] in micrometres, each within 1000000000; [] clears them",
+            Self::Signals => "must list 1-256 signal names of up to 200 characters",
+            Self::InlineKind => "harness.unknown_kind: must be diode or resistor",
+            Self::FrameKind => "harness.unknown_kind: must be device or region",
+            Self::NoteText => "harness.invalid_note: must be a text of 1 to 2000 characters",
+            Self::Picture => "harness.invalid_picture: must be a base64 PNG or JPEG of at most 512 KiB",
         })
     }
 }
@@ -416,7 +452,7 @@ const REPLACE: Param =
     param("replace", false, "Parts the variant swaps: item UUID or designator to {part?, description?, manufacturer?, mpn?}", Parameter::Replace);
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 34] = [
+pub(crate) const COMMANDS: [Command; 38] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -645,6 +681,12 @@ pub(crate) const COMMANDS: [Command; 34] = [
                 "Contact {part, description, manufacturer, mpn}; a harness-basics contact part gives harness.check its wire and seal ranges; {} clears it",
                 Parameter::Contact,
             ),
+            Param {
+                name: "nc",
+                required: false,
+                summary: "Mark the cavity not connected (true) or clear the mark (false); harness.check flags a wire on it with nc_cavity_wired",
+                kind: ParamKind::Flag,
+            },
         ],
     },
     Command {
@@ -818,5 +860,74 @@ pub(crate) const COMMANDS: [Command; 34] = [
         title: "Harness Cross Section",
         summary: "Read the cross section of one segment without editing: its routed wires packed as circles in a round bundle, largest first, each touching two others as close to the middle as it fits (seven equal wires make the hexagon, three diameters across). Returns segment, id, count (wires), diameter_um (the packed bundle), bundle_um (the 1.155 * sqrt(sum d^2) estimate the dress checks use), wires [{id, designator, color, stripe, od_um, conductor_um, at_um [x, y] about the bundle centre}], coverings [{id, kind, description, inner_d_um, fill, ok}] (ok: fill 0.3 to 1; null when the inner diameter is unknown) and clips [{id, designator, range_um, ok}] (ok: the bundle within the clip's range; null when it has none). An unknown segment is refused with harness.unknown_item.",
         params: &[HARNESS, param("segment", true, "Segment as N1-N2 or its UUID", Parameter::Item), VARIANT],
+    },
+    Command {
+        id: SET_SIGNALS,
+        title: "Set Harness Signals",
+        summary: "Fill the signal names (cavity labels) of consecutive cavities of one plug from a pasted column, in one undo step: one name per line of `text` (a tab ends a cell, so a spreadsheet column pastes as is) or per item of `signals`, from cavity `start` (default the first) on; the shell cavity is skipped. A blank line clears that label. More names than cavities left is refused with harness.invalid_cavities; a plug in a locked frame with harness.frame_locked. harness.inspect lists each cavity's signal in `signals`: its own label, or the label of its net carried over wires and splices (propagated: true), which stops at a wire with a diode or resistor inline.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("plug", true, "Plug UUID or designator", Parameter::Item),
+            param("start", false, "First cavity to fill, such as 3; default the first cavity", Parameter::Text),
+            param("signals", false, "Signal names in cavity order", Parameter::Signals),
+            param("text", false, "Pasted text, one signal name per line", Parameter::Document),
+        ],
+    },
+    Command {
+        id: ADD_INLINE,
+        title: "Add Harness Inline Part",
+        summary: "Put a diode (D1, ...) or a resistor (R1, ...) inline on a wire, in one undo step. The wiring canvas draws it as a small symbol on the wire with its ID box above. It breaks the wire's net: a signal does not propagate past it and harness.check does not flag net_mismatch on that wire. The BOM lists one `Diode, <value>` or `Resistor, <value>` row per part. Returns the new part's `id` and `designator` in `inline`. Delete it with harness.delete_items.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("wire", true, "Wire designator or UUID", Parameter::Item),
+            param("kind", true, "diode or resistor", Parameter::InlineKind),
+            param("value", false, "Value such as 1N4148 or 120R", Parameter::Text),
+            param("designator", false, "Designator; default the next free D<n> or R<n>", Parameter::Text),
+            PART,
+            DESCRIPTION,
+            MANUFACTURER,
+            MPN,
+        ],
+    },
+    Command {
+        id: ADD_NOTE,
+        title: "Add Harness Note",
+        summary: "Put a note (NT1, ...) on the wiring canvas in one undo step, with an optional picture (base64 PNG or JPEG, at most 512 KiB; else harness.invalid_picture). harness.set_item changes its text, position or picture; harness.delete_items removes it. Returns the new note's `id` and `designator` in `note`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("text", true, "Note text, 1 to 2000 characters", Parameter::NoteText),
+            param("position", true, "Top-left corner [x, y] in canvas micrometres (1000 per point)", Parameter::Point),
+            param("picture", false, "Picture as base64 PNG or JPEG", Parameter::Picture),
+            param("designator", false, "Designator; default the next free NT<n>", Parameter::Text),
+        ],
+    },
+    Command {
+        id: FRAME,
+        title: "Frame Harness Plugs",
+        summary: "Add a named frame (F1, ...) around plugs on the wiring canvas, or change one given `frame`, in one undo step. A device frame is a box the plugs belong to; with a part it lists one `Device, <description>` row in the BOM. A region frame names a place. A plug sits in one frame at most (harness.already_framed). A collapsed frame draws its header only; a locked one refuses edits of its plugs with harness.frame_locked. With `footprint` a device frame stands for a board footprint: harness.review_boards reports frame_renamed when the footprint's reference changes, and harness.sync_boards renames the frame with it. Returns the new frame's `id` and `designator` in `frame`.",
+        params: &[
+            EXPECTED_REVISION,
+            HARNESS,
+            param("frame", false, "Frame designator or UUID to change; absent adds a frame", Parameter::Item),
+            param("name", false, "Frame name; default its designator", Parameter::Text),
+            param("kind", false, "device or region; default region", Parameter::FrameKind),
+            param("members", false, "Plug designators or UUIDs inside the frame; replaces the list", Parameter::Items),
+            Param { name: "collapsed", required: false, summary: "Draw the header only (true) or the whole frame (false)", kind: ParamKind::Flag },
+            Param {
+                name: "locked",
+                required: false,
+                summary: "Refuse edits of the frame's plugs (true) or allow them (false)",
+                kind: ParamKind::Flag,
+            },
+            param("footprint", false, "Board footprint the device stands for, such as J1", Parameter::Footprint),
+            param("designator", false, "Designator; default the next free F<n>", Parameter::Text),
+            PART,
+            DESCRIPTION,
+            MANUFACTURER,
+            MPN,
+        ],
     },
 ];

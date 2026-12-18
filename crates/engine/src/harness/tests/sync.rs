@@ -3,7 +3,7 @@
 //! brings the plugs up to date in one undo step and never deletes a wired cavity.
 use crate::{
     CommandError, PLACE_FOOTPRINT, PLACE_SYMBOL, Session,
-    harness::commands::{ADD_PLUG, ADD_WIRE, CHECK, CREATE, INSPECT, MATE, REVIEW_BOARDS, SYNC_BOARDS},
+    harness::commands::{ADD_PLUG, ADD_WIRE, CHECK, CREATE, FRAME, INSPECT, MATE, REVIEW_BOARDS, SYNC_BOARDS},
     schematic::label_pins::LABEL_PINS,
 };
 use serde_json::{Value, json};
@@ -100,7 +100,7 @@ fn sync_boards_never_deletes_wired_cavity() {
     let mut harness = project.harnesses().next().unwrap().clone();
     let plug = &mut harness.plugs[0];
     for name in ["7", "8"] {
-        plug.cavities.push(crate::harness::model::Cavity { name: name.into(), label: "OLD".into(), contact: None, plugged: false });
+        plug.cavities.push(crate::harness::model::Cavity { name: name.into(), label: "OLD".into(), contact: None, plugged: false, nc: false });
         plug.mates.as_mut().unwrap().pin_map.insert(name.into(), name.into());
     }
     s.open_snapshot(std::sync::Arc::new(project.with_harness(harness)));
@@ -117,4 +117,24 @@ fn sync_boards_never_deletes_wired_cavity() {
     let check = apply(&mut s, CHECK, json!({})).unwrap();
     let codes: Vec<_> = check["findings"].as_array().unwrap().iter().map(|finding| finding["code"].clone()).collect();
     assert!(codes.contains(&json!("pin_map")), "check still flags the stale pad: {codes:?}");
+}
+
+#[test]
+fn device_frame_bound_to_a_footprint_follows_its_rename() {
+    let mut s = grown_header();
+    apply(&mut s, SYNC_BOARDS, json!({})).unwrap();
+    let reply = apply(&mut s, FRAME, json!({"name":"J1","kind":"device","members":["X1"],"footprint":"J1"})).unwrap();
+    assert_eq!(reply["frame"]["designator"], "F1", "{reply}");
+    let frame = apply(&mut s, INSPECT, json!({})).unwrap()["harness"]["frames"][0].clone();
+    assert_eq!(frame["mates"]["reference"], "J1", "{frame}");
+    assert!(changes(&mut s).is_empty());
+    let symbol = s.project().unwrap().symbols()[0].id();
+    apply(&mut s, "schematic.set_symbol_fields", json!({"symbol":symbol,"reference":"J5"})).unwrap();
+    assert_eq!(changes(&mut s), ["frame_renamed F1 J1->J5"]);
+    apply(&mut s, SYNC_BOARDS, json!({})).unwrap();
+    let frame = apply(&mut s, INSPECT, json!({})).unwrap()["harness"]["frames"][0].clone();
+    assert_eq!((frame["name"].as_str(), frame["mates"]["reference"].as_str()), (Some("J5"), Some("J5")), "{frame}");
+    assert!(changes(&mut s).is_empty(), "the frame is in step with the board");
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(changes(&mut s), ["frame_renamed F1 J1->J5"], "one undo step");
 }

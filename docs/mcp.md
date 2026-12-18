@@ -753,6 +753,12 @@ shield (with a drain and a termination); `harness.add_splice` joins wires in a
 splice; `harness.set_cavity` plugs an empty cavity or sets its contact. Each is
 one undo step. A wire end may be a splice (`S1`) or `open`.
 
+`harness.set_signals` fills a plug's cavity signals from a list or a pasted
+column; `harness.add_inline` puts a diode or a resistor on a wire, which stops
+the signal there; `harness.add_note` puts a note with an optional picture on
+the wiring canvas; `harness.frame` boxes plugs in a device or region frame that
+collapses, locks and can follow a board footprint. Each is one undo step.
+
 `harness.add_node` and `harness.add_segment` lay the harness out as a tree of
 nodes and segments with typed lengths and tolerances (a loop is refused with
 `harness.topology_cycle`); `harness.route_wire` puts a wire on segments (or on

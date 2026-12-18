@@ -154,11 +154,23 @@ fn card_height(reply: &Value) -> f32 {
     28.0 + drawing + (rows("coverings") + rows("clips")) as f32 * ROW + 20.0
 }
 
-/// The card's rect at the bottom left of `area`, above the summary line.
-pub(super) fn docked(area: Rect, reply: &Value) -> Rect {
+/// The card's rect in the corner of `area` that covers the least of `items` (the drawn nodes,
+/// plugs and captions): bottom left first, above the summary line, then bottom right above the
+/// toggles, then the top corners. The flag is true when that corner covers none of them.
+pub(super) fn docked(area: Rect, reply: &Value, items: &[Rect]) -> (Rect, bool) {
     let size = vec2(CARD_WIDTH, card_height(reply));
-    Rect::from_min_size(pos2(area.left() + 8.0, area.bottom() - ROW - 12.0 - size.y), size)
+    let (low, high) = (area.bottom() - ROW - 12.0 - size.y, area.top() + 8.0);
+    let (left, right) = (area.left() + 8.0, area.right() - 8.0 - size.x);
+    let corners = [pos2(left, low), pos2(right, low), pos2(left, high), pos2(right, high)].map(|min| Rect::from_min_size(min, size));
+    let covered = |card: &Rect| items.iter().map(|item| card.intersect(*item)).filter(|cut| cut.is_positive()).map(|cut| cut.area()).sum::<f32>();
+    // The first corner with the least cover wins, so an empty drawing keeps the bottom left.
+    let (rect, cover) =
+        corners.into_iter().fold((corners[0], f32::INFINITY), |best, card| if covered(&card) < best.1 { (card, covered(&card)) } else { best });
+    (rect, cover <= 0.0)
 }
+
+/// The width the layout gives up on its left for a docked card no corner can hold clear.
+pub(super) const DOCK_STRIP: f32 = CARD_WIDTH + 16.0;
 
 /// The card's rect beside the bundle at `at`, `across` pointing away from it, kept inside `area`.
 pub(super) fn beside(area: Rect, reply: &Value, at: Pos2, across: Vec2) -> Rect {
@@ -180,7 +192,10 @@ pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool) ->
     let segment = reply["id"].as_str().and_then(|id| Uuid::parse_str(id).ok())?;
     let tokens = pcbcraft_chrome::Tokens::get();
     // The card takes the clicks that miss its widgets, so they do not reach the canvas under it.
-    let _ = ui.interact(rect, ui.scope_id().with(("harness_section_card", segment, pinned)), Sense::click());
+    let card = ui.interact(rect, ui.scope_id().with(("harness_section_card", segment, pinned)), Sense::click());
+    if !pinned {
+        pcbcraft_chrome::automation::publish(ui, &card, "harness.section.card");
+    }
     ui.painter().rect(rect, 6.0, tokens.panel, Stroke::new(1.0, tokens.border), egui::StrokeKind::Inside);
     let mut action = None;
     ui.scope_builder(egui::UiBuilder::new().id_salt(("harness_section", segment, pinned)).max_rect(rect.shrink(8.0)), |ui| {

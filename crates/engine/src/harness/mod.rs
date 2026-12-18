@@ -18,6 +18,7 @@ mod tests;
 pub(crate) mod trace;
 pub mod units;
 pub mod variant;
+pub mod wiring;
 
 use crate::Project;
 pub use model::Harness;

@@ -471,6 +471,15 @@ fn polyline(painter: &egui::Painter, line: &[Pos2], stroke: Stroke) {
     }
 }
 
+/// The memory key of the item boxes the last layout frame drew.
+const ITEMS: &str = "harness_layout_items";
+
+/// The boxes of the nodes, plugs and captions the last layout frame drew, for overlays to keep
+/// clear of.
+pub(super) fn items(ui: &Ui) -> Vec<Rect> {
+    ui.data(|data| data.get_temp::<Vec<Rect>>(egui::Id::unique(ITEMS))).unwrap_or_default()
+}
+
 /// Paint the layout of `harness` in `area` and return the person's click, drag or right click,
 /// if any. `chosen` is the selection (a selected plug lights its wires inside the bundles, a
 /// selected wire runs alone along the centres, a selected segment shows its bend points);
@@ -543,6 +552,24 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     let mut labels: Vec<Rect> = Vec::new();
     let mut avoid: Vec<Rect> =
         harness.nodes.iter().map(|node| Rect::from_center_size(view.screen(node.position), vec2(NODE * 4.0, NODE * 4.0))).collect();
+    // The clip marks and their names, so no bundle name or length tag lands on them.
+    let clip_boxes: Vec<Rect> = harness
+        .clips
+        .iter()
+        .filter(|_| overlay.view.inline)
+        .filter_map(|clip| {
+            let segment = harness.segments.iter().find(|segment| segment.id == clip.segment)?;
+            let line = lines.get(&segment.id)?;
+            let outer = widths.get(&segment.id).copied().unwrap_or(4.0);
+            let (at, dir) = point_on(line, (clip.at_um as f32 / segment.length.nominal_um.max(1) as f32).clamp(0.0, 1.0));
+            let across = dir.rot90();
+            let below = if across.y < 0.0 { -across } else { across };
+            let size = painter.layout_no_wrap(clip.designator.clone(), egui::FontId::proportional(11.0), t.text).size();
+            let name = Rect::from_center_size(at + below * (outer / 2.0 + 22.0), size + vec2(6.0, 2.0));
+            Some(name.union(Rect::from_center_size(at, Vec2::splat(outer + 10.0))))
+        })
+        .collect();
+    avoid.extend(clip_boxes);
     for segment in &harness.segments {
         let Some(line) = lines.get(&segment.id) else { continue };
         let fraction = |um: i64| (um as f32 / segment.length.nominal_um.max(1) as f32).clamp(0.0, 1.0);
@@ -608,6 +635,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     // The node a node drag started on, kept across frames.
     let join_key = ui.scope_id().with("harness_join");
     let joining = ui.data(|data| data.get_temp::<Uuid>(join_key));
+    let mut items: Vec<Rect> = Vec::new();
     for node in &harness.nodes {
         let point = view.screen(node.position);
         let plug = match node.at {
@@ -678,7 +706,13 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             (false, _, true) => egui::Align2::CENTER_BOTTOM,
             (false, _, false) => egui::Align2::CENTER_TOP,
         };
-        painter.text(point + away * reach, anchor, caption, egui::FontId::proportional(11.0), t.text);
+        let caption = painter.text(point + away * reach, anchor, caption, egui::FontId::proportional(11.0), t.text);
+        // The item box: the node mark, the plug body out past it and the caption.
+        let body = if plug.is_some() { Rect::from_center_size(point, vec2(64.0, 64.0)) } else { hit };
+        let item = body.union(caption);
+        items.push(item);
+        let boxed = ui.interact(item, ui.scope_id().with(("harness_node_item", node.id)), Sense::hover());
+        pcbcraft_chrome::automation::publish(ui, &boxed, format!("harness.layout.item.{}", node.name));
         if response.clicked() {
             action = Some(Action::Node(node.name.clone()));
         }
@@ -793,6 +827,7 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     if background.drag_stopped() {
         ui.data_mut(|data| data.remove::<Pos2>(key));
     }
+    ui.data_mut(|data| data.insert_temp(egui::Id::unique(ITEMS), items));
     action
 }
 

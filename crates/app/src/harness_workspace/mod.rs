@@ -13,8 +13,8 @@ pub(crate) mod tools;
 use crate::{Dialog, PcbApp, ViewId, editor_windows, keymap};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
-    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CHECK, CREATE, CROSS_SECTION, DELETE_ITEMS, DRESS, EXPORT, GROUP,
-    MOVE_CONNECTIONS, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
+    ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CHECK, CREATE, CROSS_SECTION, DELETE_ITEMS, DRESS,
+    EXPORT, FRAME, GROUP, MOVE_CONNECTIONS, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
 };
 use pcbcraft_engine::harness::{Harness, model::End};
 use serde_json::json;
@@ -67,6 +67,18 @@ pub(super) enum Action {
     Pin(Uuid),
     /// Remove a pinned cross-section card, by its segment's UUID.
     Unpin(Uuid),
+    /// The wiring canvas background was clicked, at this canvas position in micrometres.
+    Canvas([i64; 2]),
+    /// Set the card fields of a plug (rotation, card width, shell), by its UUID.
+    PlugFields(Uuid, serde_json::Value),
+    /// Mark a cavity not connected (true) or clear the mark, by its `X1:6` endpoint.
+    CavityNc(String, bool),
+    /// Ctrl+V of a signal column on a cavity, by its `X1:6` endpoint, with the pasted text.
+    Paste(String, String),
+    /// Set a frame's collapsed or locked flag, by its designator.
+    FrameFields(String, serde_json::Value),
+    /// A note was dragged to this canvas position in micrometres, by its UUID.
+    NoteMoved(Uuid, [i64; 2]),
 }
 
 /// The pointer tool of the canvas.
@@ -88,6 +100,12 @@ pub(super) enum Tool {
     Label,
     /// Click a cavity or a wire to trace its signal through the harness and the mated boards.
     Trace,
+    /// Click a wire to put a diode on it.
+    Diode,
+    /// Click a wire to put a resistor on it.
+    Resistor,
+    /// Click the wiring canvas to put a note there.
+    Note,
 }
 
 /// The Harness workspace's ribbon tabs, in order.
@@ -159,6 +177,9 @@ impl State {
             Tool::Clip => "clip",
             Tool::Label => "label",
             Tool::Trace => "trace",
+            Tool::Diode => "diode",
+            Tool::Resistor => "resistor",
+            Tool::Note => "note",
         };
         let trace: Vec<_> = self.trace.iter().map(|hop| hop["designator"].clone()).collect();
         json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant, "view": self.view.inspect(), "section": self.section, "pinned": self.pinned})
@@ -337,6 +358,25 @@ impl PcbApp {
             ),
             tool(ToolIcon::Shared("plus"), "Splice", "Join the selected wires in a splice", can_edit && wires.len() >= 2),
         ];
+        let framed: Vec<Uuid> = state
+            .chosen()
+            .into_iter()
+            .filter(|item| shown.as_ref().is_some_and(|harness| harness.plugs.iter().any(|plug| plug.id == *item)))
+            .collect();
+        let mut inline = [
+            tool(ToolIcon::Wire, "Diode", "Click a wire to put a diode on it; it stops the signal there", can_edit),
+            tool(ToolIcon::Wire, "Resistor", "Click a wire to put a resistor on it; it stops the signal there", can_edit),
+            tool(ToolIcon::Shared("table"), "Note", "Click the wiring canvas to put a note there", can_edit),
+            tool(
+                ToolIcon::Shared("plus"),
+                "Frame",
+                "Box the selected plugs in a named frame (Ctrl-click to select several)",
+                can_edit && !framed.is_empty(),
+            ),
+        ];
+        for (index, mode) in [Tool::Diode, Tool::Resistor, Tool::Note].into_iter().enumerate() {
+            inline[index].active = state.tool == mode;
+        }
         let spare = shown.as_ref().and_then(|harness| harness.wires.iter().find(|wire| Some(wire.id) == state.selection)).map(|wire| wire.spare);
         let mut modify = [tool(ToolIcon::Wire, "Spare", "Mark the selected wire as a spare, or clear the mark", can_edit && spare.is_some())];
         modify[0].active = spare == Some(true);
@@ -390,6 +430,7 @@ impl PcbApp {
         ];
         let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
         let (mut drawings_action, mut release_action, mut variant_action) = (None, None, None);
+        let mut inline_action = None;
         let (mut modify_action, mut topology_action, mut dress_action, mut fit_action, mut check_action) = (None, None, None, None, None);
         let response = workspace::ribbon(
             ui,
@@ -404,6 +445,7 @@ impl PcbApp {
                     place_action = workspace::ribbon_group(ui, "Place", &place);
                     connect_action = workspace::ribbon_group(ui, "Connect", &connect);
                     modify_action = workspace::ribbon_group(ui, "Modify", &modify);
+                    inline_action = workspace::ribbon_group(ui, "Inline", &inline);
                 }
                 if shown == LAYOUT_TAB {
                     topology_action = workspace::ribbon_group(ui, "Topology", &topology);
@@ -462,6 +504,17 @@ impl PcbApp {
         }
         if connect_action == Some(2) {
             self.delete_harness_selection(id);
+        }
+        match inline_action {
+            Some(3) => self.harness_command(id, FRAME, json!({"members":framed,"kind":"region"})),
+            Some(index) => {
+                let mode = [Tool::Diode, Tool::Resistor, Tool::Note][index.min(2)];
+                if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+                    state.tool = if state.tool == mode { Tool::Select } else { mode };
+                    state.pending = None;
+                }
+            }
+            None => {}
         }
         if topology_action == Some(3) {
             self.tidy_harness_selection(id);
@@ -608,7 +661,7 @@ impl PcbApp {
         let shown = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness);
         let shown = shown.and_then(|harness| self.session.project()?.harness(harness).cloned());
         let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
-        if matches!(action, Action::Select(None) | Action::Layout(_)) {
+        if matches!(action, Action::Select(None) | Action::Layout(_) | Action::Canvas(_)) {
             (state.finding, state.focus, state.section) = (None, Vec::new(), None);
         }
         match action {
@@ -636,7 +689,31 @@ impl PcbApp {
             {
                 self.run_harness_trace(id, json!({"wire":item}));
             }
+            Action::Select(Some(item))
+                if matches!(state.tool, Tool::Diode | Tool::Resistor)
+                    && shown.as_ref().is_some_and(|harness| harness.wires.iter().any(|wire| wire.id == item)) =>
+            {
+                let kind = if state.tool == Tool::Diode { "diode" } else { "resistor" };
+                self.harness_command(id, ADD_INLINE, json!({"wire":item,"kind":kind}));
+            }
             Action::Select(item) => (state.selection, state.marked) = (item, Vec::new()),
+            Action::Canvas(position) if state.tool == Tool::Note => self.harness_command(id, ADD_NOTE, json!({"text":"Note","position":position})),
+            Action::Canvas(_) => (state.selection, state.marked) = (None, Vec::new()),
+            Action::PlugFields(plug, fields) => self.harness_command(id, SET_ITEM, json!({"item":plug,"fields":fields})),
+            Action::CavityNc(endpoint, nc) => {
+                let Some((plug, cavity)) = endpoint.rsplit_once(':') else { return };
+                self.harness_command(id, SET_CAVITY, json!({"plug":plug,"cavity":cavity,"nc":nc}));
+            }
+            Action::Paste(endpoint, text) => {
+                let Some((plug, cavity)) = endpoint.rsplit_once(':') else { return };
+                self.harness_command(id, SET_SIGNALS, json!({"plug":plug,"start":cavity,"text":text}));
+            }
+            Action::FrameFields(frame, fields) => {
+                let mut params = fields;
+                params["frame"] = json!(frame);
+                self.harness_command(id, FRAME, params);
+            }
+            Action::NoteMoved(note, position) => self.harness_command(id, SET_ITEM, json!({"item":note,"fields":{"position":position}})),
             Action::Toggle(item) if state.selection.is_none() => state.selection = Some(item),
             Action::Toggle(item) if state.selection == Some(item) => state.selection = (!state.marked.is_empty()).then(|| state.marked.remove(0)),
             Action::Toggle(item) => match state.marked.iter().position(|marked| *marked == item) {
@@ -907,22 +984,40 @@ impl PcbApp {
             let table_width = (rest.width() * 0.42).clamp(260.0, 520.0).min(rest.width() * 0.6);
             let canvas_rect = egui::Rect::from_min_max(rest.min, egui::pos2(rest.right() - table_width - 12.0, rest.bottom()));
             let table_rect = egui::Rect::from_min_max(egui::pos2(rest.right() - table_width, rest.top()), rest.max);
+            // A docked card that no corner of the layout holds clear moves the drawing right of it,
+            // for as long as that card shows.
+            let strip_key = ui.scope_id().with("harness_dock_strip");
+            let strip = laying_out && card.is_some() && ui.data(|data| data.get_temp::<bool>(strip_key)).unwrap_or(false);
+            let mut layout_rect = canvas_rect;
+            if strip {
+                ui.painter().rect_filled(canvas_rect, 4.0, pcbcraft_chrome::Tokens::get().canvas);
+                layout_rect.min.x = (canvas_rect.left() + section::DOCK_STRIP).min(canvas_rect.right() - 40.0);
+            }
             let mut canvas_action = if laying_out {
-                layout::show(ui, harness, canvas_rect, &chosen, pending.as_deref(), &overlay)
+                layout::show(ui, harness, layout_rect, &chosen, pending.as_deref(), &overlay)
             } else {
                 canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref(), &overlay, tidy)
             };
+            // The docked card keeps clear of the drawn nodes, plugs and captions of the layout.
+            let drawn = if laying_out { layout::items(ui) } else { Vec::new() };
             // The overlays paint over the canvas, so their clicks win over the canvas under them.
             if laying_out {
                 for (segment, reply) in &pinned_cards {
-                    if let Some((at, across)) = layout::anchor(harness, canvas_rect, *segment) {
+                    if let Some((at, across)) = layout::anchor(harness, layout_rect, *segment) {
                         let rect = section::beside(canvas_rect, reply, at, across);
                         canvas_action = section::show_card(ui, rect, reply, true).or(canvas_action);
                     }
                 }
             }
             if let Some(reply) = &card {
-                canvas_action = section::show_card(ui, section::docked(canvas_rect, reply), reply, false).or(canvas_action);
+                let (rect, clear) = section::docked(canvas_rect, reply, &drawn);
+                if laying_out && !clear && !strip {
+                    ui.data_mut(|data| data.insert_temp(strip_key, true));
+                    ui.ctx().request_repaint();
+                }
+                canvas_action = section::show_card(ui, rect, reply, false).or(canvas_action);
+            } else {
+                ui.data_mut(|data| data.remove::<bool>(strip_key));
             }
             if let Some(line) = section::summary(harness, &chosen) {
                 section::show_summary(ui, canvas_rect, &line);

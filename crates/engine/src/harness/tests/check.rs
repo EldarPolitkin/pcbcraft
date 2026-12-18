@@ -272,7 +272,7 @@ fn check_lookalike_has_no_errors() {
     for mut s in [lookalike(), y_lead()] {
         let reply = apply(&mut s, CHECK, json!({})).unwrap();
         assert_eq!(reply["counts"]["error"], 0, "{reply}");
-        assert_eq!(reply["rules"], 12);
+        assert_eq!(reply["rules"], 13);
     }
 }
 

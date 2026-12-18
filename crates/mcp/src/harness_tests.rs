@@ -5,9 +5,9 @@ use crate::{live::call_editor, net_registry_tests::OpenEditor};
 use pcbcraft_engine::{
     Session,
     harness::commands::{
-        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT,
-        GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
-        SET_VARIANT, SYNC_BOARDS, TRACE,
+        ADD_ACCESSORY, ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CHECK, CREATE, DELETE,
+        DELETE_ITEMS, DRESS, EXPORT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RELEASE, RENAME,
+        REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_VARIANT, SYNC_BOARDS, TRACE,
     },
 };
 use serde_json::{Value, json};
@@ -68,7 +68,7 @@ fn harness_create_list_share_live_and_headless_behavior() {
 /// fresh identities compare equal.
 fn match_items(mut inspected: Value) -> String {
     let mut text = inspected.to_string();
-    for kind in ["plugs", "wires", "groups", "splices"] {
+    for kind in ["plugs", "wires", "groups", "splices", "inlines", "notes", "frames"] {
         for item in inspected["harness"][kind].as_array_mut().into_iter().flatten() {
             let (id, designator) = (item["id"].as_str().unwrap_or_default().to_owned(), item["designator"].as_str().unwrap_or_default().to_owned());
             text = text.replace(&id, &format!("<{designator}>"));
@@ -267,7 +267,7 @@ fn harness_check_share_live_and_headless_behavior() {
     let report = live(&mut editor, CHECK, json!({"harness":"Lead"}));
     let other = headless(&mut backend, CHECK, json!({"harness":"Lead"}));
     assert_eq!((&report["findings"], &report["counts"]), (&other["findings"], &other["counts"]));
-    assert_eq!(report["rules"], 12);
+    assert_eq!(report["rules"], 13);
     assert_eq!(report["counts"]["error"], 1, "{report}");
     assert_eq!(report["findings"][0]["code"], "open_end");
     assert_eq!(report["findings"][0]["location"], "X1:1");
@@ -656,7 +656,7 @@ fn every_harness_command_is_a_live_mcp_tool() {
     let live_catalog = call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap();
     let live_ids: Vec<&str> = live_catalog.as_array().unwrap().iter().filter_map(|entry| entry["id"].as_str()).collect();
     let harness: Vec<&str> = pcbcraft_engine::catalog().iter().map(|command| command.id).filter(|id| id.starts_with("harness.")).collect();
-    assert_eq!(harness.len(), 34, "{harness:?}");
+    assert_eq!(harness.len(), 38, "{harness:?}");
     for id in harness {
         assert!(!pcbcraft_engine::headless_only(id), "{id} is headless only");
         assert!(live_ids.contains(&id), "{id} missing from the live catalog");
@@ -708,4 +708,46 @@ fn harness_full_build_by_mcp_matches_import() {
     }
     let exported = live(&mut editor, EXPORT, json!({"harness":"Lead","kind":"bom","format":"tsv"}));
     assert_eq!(exported["file"]["contents"], golden);
+}
+
+/// Both hosts fill a signal column, put a diode on a wire, a note on the canvas and a device
+/// frame round X1 with the same replies, each as one undo step, and list the diode and the
+/// device in the BOM.
+#[test]
+fn harness_wiring_view_items_share_live_and_headless_behavior() {
+    let mut setup = Session::default();
+    setup.apply("project.new", &json!({})).unwrap();
+    edit(&mut setup, CREATE, json!({"name":"Lead"}));
+    edit(&mut setup, ADD_PLUG, json!({"harness":"Lead","kind":"connector","cavities":4}));
+    edit(&mut setup, ADD_WIRE, json!({"harness":"Lead","from":"X1:1","to":"open","gauge":22}));
+    let snapshot = setup.snapshot().unwrap();
+    let mut backend = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut editor = OpenEditor { session, blocked: false };
+    let steps = [
+        (SET_SIGNALS, json!({"harness":"Lead","plug":"X1","text":"CAN_H\nCAN_L\nGND"})),
+        (ADD_INLINE, json!({"harness":"Lead","wire":"W1","kind":"diode","value":"1N4148"})),
+        (ADD_NOTE, json!({"harness":"Lead","text":"Keep away from the motor","position":[0, 0]})),
+        (FRAME, json!({"harness":"Lead","name":"Amplifier","kind":"device","members":["X1"],"description":"Amplifier box"})),
+    ];
+    for (command, params) in steps {
+        let before = editor.session.revision();
+        let mut params = params;
+        params["expected_revision"] = json!(before);
+        let live_reply = live(&mut editor, command, params.clone());
+        let headless_reply = headless(&mut backend, command, params);
+        assert_eq!(live_reply["revision"], headless_reply["revision"], "{command}");
+        assert_eq!(editor.session.revision(), before + 1, "{command} is one undo step");
+    }
+    let inspected = live(&mut editor, INSPECT, json!({"harness":"Lead"}));
+    assert_eq!(match_items(inspected.clone()), match_items(headless(&mut backend, INSPECT, json!({"harness":"Lead"}))));
+    assert_eq!(inspected["harness"]["plugs"][0]["cavities"][1]["label"], "CAN_L", "{inspected}");
+    let bom = live(&mut editor, BOM, json!({"harness":"Lead"}));
+    let rows = bom["rows"].as_array().unwrap();
+    for name in ["Diode, 1N4148", "Device, Amplifier box"] {
+        assert!(rows.iter().any(|row| row[1] == name), "{name}: {bom}");
+    }
+    call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
+    assert!(live(&mut editor, INSPECT, json!({"harness":"Lead"}))["harness"].get("frames").is_none(), "one frame is one undo step");
 }
