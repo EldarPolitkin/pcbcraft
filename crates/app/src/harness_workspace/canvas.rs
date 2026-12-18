@@ -10,7 +10,10 @@
 //! moves the first cavity's wires to the second, with dots running along them while the rest dims.
 //! A wire not yet routed on the layout is dashed. A double click on a wire adds a bend point; a
 //! selected wire shows its bend points, which drag to move and double-click to remove.
-use super::Action;
+use super::{
+    Action,
+    section::{Overlay, WARNING},
+};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use pcbcraft_engine::harness::{
     Harness,
@@ -154,18 +157,21 @@ fn from_um(origin: Pos2, um: [i64; 2]) -> Pos2 {
 }
 
 /// Paint the canvas of `harness` in `area` and return the click the person made, if any.
-/// `selection` is drawn highlighted; `pending` is the first end of a wire being drawn; `traced`
-/// holds the wire designators and `X1:6` cavities of a trace, drawn highlighted too. With `tidy`
-/// the selected wire's bend points are squared into one `harness.set_waypoints`.
+/// `selection` is drawn highlighted; `pending` is the first end of a wire being drawn; `overlay`
+/// holds the view toggles, the trace (wire designators and `X1:6` cavities, drawn highlighted
+/// too), the net-highlight wires and the items with check findings. With `tidy` the selected
+/// wire's bend points are squared into one `harness.set_waypoints`.
 pub(super) fn show(
     ui: &mut Ui,
     harness: &Harness,
     area: Rect,
     chosen: &[Uuid],
     pending: Option<&str>,
-    traced: &[String],
+    overlay: &Overlay,
     tidy: bool,
 ) -> Option<Action> {
+    let traced = &overlay.traced;
+    let view = overlay.view;
     let t = pcbcraft_chrome::Tokens::get();
     let background = ui.interact(area, ui.scope_id().with("harness_canvas"), Sense::click());
     // The cavity a drag started on (`X1:6`), kept across frames; Ctrl moves its wires instead.
@@ -220,7 +226,7 @@ pub(super) fn show(
             line.push(b);
             line
         };
-        let selected = chosen.contains(&wire.id) || traced.contains(&wire.designator);
+        let selected = chosen.contains(&wire.id) || traced.contains(&wire.designator) || overlay.lit.contains(&wire.id);
         let width = if selected { 6.0 } else { 3.5 };
         // While a Ctrl-drag moves a cavity's wires, those run with dots and the rest dim.
         let moved = moving.as_ref().map(|(plug, cavity)| {
@@ -228,7 +234,7 @@ pub(super) fn show(
         });
         let color = if moved == Some(false) { wire_color(&wire.color).gamma_multiply(super::layout::DIM) } else { wire_color(&wire.color) };
         // Not yet routed on a layout that has segments: dashed until it is.
-        let unrouted = wire.path.is_empty() && !harness.segments.is_empty();
+        let unrouted = view.dash && wire.path.is_empty() && !harness.segments.is_empty();
         if wire.spare || unrouted {
             painter.extend(egui::Shape::dashed_line(&line, Stroke::new(width, color), 8.0, 5.0));
         } else {
@@ -246,7 +252,12 @@ pub(super) fn show(
             ui.ctx().request_repaint();
         }
         let label = line[line.len() / 4];
-        painter.text(label + vec2(0.0, -8.0), egui::Align2::CENTER_BOTTOM, &wire.designator, egui::FontId::proportional(12.0), t.text);
+        if view.ids {
+            painter.text(label + vec2(0.0, -8.0), egui::Align2::CENTER_BOTTOM, &wire.designator, egui::FontId::proportional(12.0), t.text);
+        }
+        if view.warnings && overlay.warned.contains(&wire.id) {
+            painter.circle_filled(label + vec2(10.0, -14.0), 4.0, WARNING);
+        }
         curves.insert(wire.id, line);
     }
     // Groups over their members: a jacket band for a cable, a twist glyph for a pair, a dashed band for a shield.
@@ -302,12 +313,22 @@ pub(super) fn show(
                 painter.extend(egui::Shape::dashed_line(&[upper[0], lower[0]], Stroke::new(1.5, t.accent), 4.0, 3.0));
             }
         }
-        painter.text(top - vec2(0.0, 3.0), egui::Align2::CENTER_BOTTOM, &group.designator, egui::FontId::proportional(12.0), t.accent);
+        if view.ids {
+            painter.text(top - vec2(0.0, 3.0), egui::Align2::CENTER_BOTTOM, &group.designator, egui::FontId::proportional(12.0), t.accent);
+        }
     }
-    for splice in &harness.splices {
+    for splice in harness.splices.iter().filter(|_| view.inline) {
         let Some(&point) = splices.get(&splice.id) else { continue };
         painter.circle_filled(point, SPLICE_DOT, t.text);
-        painter.text(point + vec2(0.0, -SPLICE_DOT - 2.0), egui::Align2::CENTER_BOTTOM, &splice.designator, egui::FontId::proportional(12.0), t.text);
+        if view.ids {
+            painter.text(
+                point + vec2(0.0, -SPLICE_DOT - 2.0),
+                egui::Align2::CENTER_BOTTOM,
+                &splice.designator,
+                egui::FontId::proportional(12.0),
+                t.text,
+            );
+        }
     }
     for plug in &harness.plugs {
         let Some(&plug_box) = boxes.get(&plug.id) else { continue };
@@ -320,8 +341,12 @@ pub(super) fn show(
             egui::StrokeKind::Inside,
         );
         let header = Rect::from_min_size(plug_box.min, vec2(plug_box.width(), HEADER));
-        let title =
-            if plug.item.description.is_empty() { plug.designator.clone() } else { format!("{}  {}", plug.designator, plug.item.description) };
+        // IDs and parts each show their half of the title; the designator stays when both are off.
+        let title = match (view.ids, view.parts && !plug.item.description.is_empty()) {
+            (true, true) => format!("{}  {}", plug.designator, plug.item.description),
+            (false, true) => plug.item.description.clone(),
+            _ => plug.designator.clone(),
+        };
         painter.with_clip_rect(header.shrink(2.0)).text(
             header.left_center() + vec2(8.0, 0.0),
             egui::Align2::LEFT_CENTER,
@@ -329,6 +354,9 @@ pub(super) fn show(
             egui::FontId::proportional(13.0),
             t.text,
         );
+        if view.warnings && overlay.warned.contains(&plug.id) {
+            painter.circle_filled(header.right_top() + vec2(-5.0, 5.0), 4.0, WARNING);
+        }
         if let Some(mate) = &plug.mates {
             // The mated board header, as a badge on the right of the title row.
             let badge = format!("mates {}", mate.reference);

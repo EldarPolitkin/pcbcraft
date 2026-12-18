@@ -953,10 +953,15 @@ fn harness_cases(coverage: &mut Coverage) {
     s.execute("project.new", &json!({})).unwrap();
     let created = seed(&mut s, "harness.create", json!({"name":"Cable A"}));
     let harness = created["harness"].as_str().unwrap().to_owned();
+    for position in [[0, 0], [100_000, 0]] {
+        seed(&mut s, "harness.add_node", json!({"harness":harness,"position":position}));
+    }
+    seed(&mut s, "harness.add_segment", json!({"harness":harness,"from":"N1","to":"N2","length_um":100_000}));
     coverage.run(
         &s,
         &[
             ("harness.list", Payload("harnesses"), json!({})),
+            ("harness.cross_section", Payload("wires"), json!({"harness":harness,"segment":"N1-N2"})),
             ("harness.inspect", Payload("harness"), json!({"harness":harness})),
             ("harness.bom", Payload("rows"), json!({"harness":harness})),
             ("harness.check", Payload("findings"), json!({"harness":harness})),

@@ -3,7 +3,8 @@
 use super::{ADD_PLUG, ADD_SPLICE, ANALYZE_TAB, GROUP, LAYOUT_TAB, NEW_PLUG_CAVITIES, ROUTE_WIRE, Tool};
 use crate::keymap::{
     self, HARNESS_CABLE, HARNESS_CHECK, HARNESS_CLIP, HARNESS_COVERING, HARNESS_LABEL, HARNESS_MEASURE, HARNESS_NODE, HARNESS_PAIR, HARNESS_PLUG,
-    HARNESS_ROUTE, HARNESS_SEGMENT, HARNESS_SELECT, HARNESS_SPLICE, HARNESS_TERMINAL, HARNESS_TRACE, HARNESS_WIRE,
+    HARNESS_ROUTE, HARNESS_SEGMENT, HARNESS_SELECT, HARNESS_SPLICE, HARNESS_TERMINAL, HARNESS_TRACE, HARNESS_VIEW_DASH, HARNESS_VIEW_FIT,
+    HARNESS_VIEW_IDS, HARNESS_VIEW_INLINE, HARNESS_VIEW_NET, HARNESS_VIEW_PARTS, HARNESS_VIEW_WARNINGS, HARNESS_WIRE,
 };
 use crate::{PcbApp, ViewId};
 use serde_json::json;
@@ -11,7 +12,7 @@ use uuid::Uuid;
 
 /// The editable Harness key actions in dispatch order: the shifted chords first, because an
 /// unshifted binding also matches a shifted key.
-const KEYS: [&str; 15] = [
+const KEYS: [&str; 22] = [
     HARNESS_PAIR,
     HARNESS_TRACE,
     HARNESS_PLUG,
@@ -27,11 +28,18 @@ const KEYS: [&str; 15] = [
     HARNESS_LABEL,
     HARNESS_MEASURE,
     HARNESS_CHECK,
+    HARNESS_VIEW_FIT,
+    HARNESS_VIEW_NET,
+    HARNESS_VIEW_DASH,
+    HARNESS_VIEW_PARTS,
+    HARNESS_VIEW_IDS,
+    HARNESS_VIEW_WARNINGS,
+    HARNESS_VIEW_INLINE,
 ];
 
 impl PcbApp {
     /// Run the Harness key pressed in the active pane, unless a field, a dialog or a popup owns the
-    /// keyboard. Escape returns to the Select tool.
+    /// keyboard. Escape returns to the Select tool; with Select already on it clears the selection.
     pub(super) fn harness_shortcuts(&mut self, ctx: &egui::Context) {
         if self.home
             || !matches!(self.dialog, crate::Dialog::None)
@@ -72,6 +80,19 @@ impl PcbApp {
         let wires = self.harness_wires(id);
         let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
         let selected_wire = state.selection.filter(|item| wires.contains(item));
+        if state.view.flip(action) {
+            return;
+        }
+        if action == HARNESS_VIEW_FIT {
+            // Fit drops the zoom to a check finding, so the whole harness shows again.
+            (state.finding, state.focus) = (None, Vec::new());
+            return;
+        }
+        if action == HARNESS_SELECT && state.tool == Tool::Select {
+            (state.selection, state.section, state.pending) = (None, None, None);
+            state.marked.clear();
+            return;
+        }
         let tool = match action {
             HARNESS_SELECT => Some((Tool::Select, None)),
             HARNESS_WIRE => Some((Tool::Wire, Some(0))),

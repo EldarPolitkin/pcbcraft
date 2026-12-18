@@ -332,6 +332,108 @@ pub fn orthogonal(from: [Um; 2], to: [Um; 2], waypoints: &[[Um; 2]]) -> Vec<[Um;
     tidy[1..tidy.len() - 1].to_vec()
 }
 
+/// Pack circles of `diameters` into a round bundle: the largest at the middle, then each next
+/// (largest first) touching two placed circles as close to the middle as it fits. Returns each
+/// circle's centre (in the order given) about the bundle centre, and the bundle diameter, in
+/// micrometres. Seven equal circles give the hexagon, three diameters across.
+/// shortcut: greedy, O(n^4), and centred on the centres' mean rather than the smallest enclosing
+/// circle; a lopsided pack of mixed sizes reads a little large. Fine up to some 100 wires.
+pub fn pack_circles(diameters: &[Um]) -> (Vec<[Um; 2]>, Um) {
+    let mut order: Vec<usize> = (0..diameters.len()).collect();
+    order.sort_by_key(|index| std::cmp::Reverse(diameters[*index]));
+    let radius = |index: usize| diameters[index].max(0) as f64 / 2.0;
+    let mut placed: Vec<(usize, f64, f64)> = Vec::new();
+    for &index in &order {
+        let r = radius(index);
+        let spot = match placed.as_slice() {
+            [] => (0.0, 0.0),
+            [(first, x, y)] => (x + radius(*first) + r, *y),
+            _ => {
+                let free = |x: f64, y: f64| placed.iter().all(|(other, ox, oy)| (x - ox).hypot(y - oy) >= radius(*other) + r - 1e-6);
+                let mut best: Option<(f64, f64)> = None;
+                for (i, (a, ax, ay)) in placed.iter().enumerate() {
+                    for (b, bx, by) in &placed[i + 1..] {
+                        // Both points at distance ra + r from a and rb + r from b.
+                        let (da, db) = (radius(*a) + r, radius(*b) + r);
+                        let (dx, dy) = (bx - ax, by - ay);
+                        let d = dx.hypot(dy);
+                        if d <= 0.0 || d > da + db || d < (da - db).abs() {
+                            continue;
+                        }
+                        let along = (da * da - db * db + d * d) / (2.0 * d);
+                        let across = (da * da - along * along).max(0.0).sqrt();
+                        let (mx, my) = (ax + dx * along / d, ay + dy * along / d);
+                        for sign in [1.0, -1.0] {
+                            let (x, y) = (mx - sign * dy * across / d, my + sign * dx * across / d);
+                            if free(x, y) && best.is_none_or(|(bx, by)| x.hypot(y) < bx.hypot(by) - 1e-6) {
+                                best = Some((x, y));
+                            }
+                        }
+                    }
+                }
+                // No gap between two circles fits it: put it outside everything on the right.
+                best.unwrap_or_else(|| (placed.iter().map(|(other, x, _)| x + radius(*other)).fold(0.0, f64::max) + r, 0.0))
+            }
+        };
+        placed.push((index, spot.0, spot.1));
+    }
+    if placed.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let count = placed.len() as f64;
+    let (cx, cy) = (placed.iter().map(|p| p.1).sum::<f64>() / count, placed.iter().map(|p| p.2).sum::<f64>() / count);
+    let outer = placed.iter().map(|(index, x, y)| (x - cx).hypot(y - cy) + radius(*index)).fold(0.0, f64::max);
+    let mut centres = vec![[0, 0]; diameters.len()];
+    for (index, x, y) in placed {
+        centres[index] = [(x - cx).round() as Um, (y - cy).round() as Um];
+    }
+    (centres, (2.0 * outer).round() as Um)
+}
+
+/// The conductor diameter of `gauge` in micrometres, from its cross-section.
+pub fn conductor_um(gauge: super::model::Gauge) -> Um {
+    let area_mm2 = super::check::cross_section_milli(gauge) as f64 / 1000.0;
+    ((4.0 * area_mm2 / std::f64::consts::PI).sqrt() * 1000.0).round() as Um
+}
+
+/// The `harness.cross_section` reply for `segment`: each routed wire as a circle (colour, stripe,
+/// outer and conductor diameter, centre), the packed diameter, the bundle estimate, the wire
+/// count, and each covering's fill and each clip's range with `ok` from the dress check limits.
+pub fn cross_section(harness: &Harness, segment: &super::model::Segment) -> Value {
+    let wires: Vec<&Wire> = harness.wires.iter().filter(|wire| wire.path.contains(&segment.id)).collect();
+    let diameters: Vec<Um> = wires.iter().map(|wire| wire.od_um.unwrap_or_else(|| estimate_od_um(wire.gauge))).collect();
+    let (centres, diameter) = pack_circles(&diameters);
+    let bundle = segment_bundle_um(harness, segment.id);
+    let circles: Vec<Value> = wires
+        .iter()
+        .zip(&diameters)
+        .zip(&centres)
+        .map(|((wire, od), at)| {
+            json!({"id":wire.id,"designator":wire.designator,"color":wire.color,"stripe":wire.stripe,"od_um":od,"conductor_um":conductor_um(wire.gauge),"at_um":at})
+        })
+        .collect();
+    let coverings: Vec<Value> = segment
+        .coverings
+        .iter()
+        .map(|covering| {
+            let fill = fill(bundle, covering.inner_d_um).filter(|_| bundle > 0);
+            let ok = fill.map(|ratio| (super::check::FILL_MIN..=super::check::FILL_MAX).contains(&ratio));
+            json!({"id":covering.id,"kind":covering.kind,"description":covering.item.description,"inner_d_um":covering.inner_d_um,"fill":fill,"ok":ok})
+        })
+        .collect();
+    let clips: Vec<Value> = harness
+        .clips
+        .iter()
+        .filter(|clip| clip.segment == segment.id)
+        .map(|clip| {
+            let [low, high] = clip.bundle_range_um;
+            let ok = (low != 0 || high != 0).then_some((low..=high).contains(&bundle));
+            json!({"id":clip.id,"designator":clip.designator,"range_um":clip.bundle_range_um,"ok":ok})
+        })
+        .collect();
+    json!({"segment":harness.segment_name(segment),"id":segment.id,"count":wires.len(),"diameter_um":diameter,"bundle_um":bundle,"wires":circles,"coverings":coverings,"clips":clips})
+}
+
 #[cfg(test)]
 mod tests {
     use super::orthogonal;

@@ -35,6 +35,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.check` | no | `harness`, `variant?` | `rules`, `counts` (`error`, `warning`, `info`), `findings` |
 | `harness.follow_signal` | no | `harness`, one of `net`, `endpoint` (`X1:6`, `S1`), `wire` | `hops` (`kind`, `designator`, `id`, `parent`) |
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
+| `harness.cross_section` | no | `harness`, `segment` (`N1-N2` or UUID), `variant?` | `segment`, `id`, `count`, `diameter_um`, `bundle_um`, `wires` (`id`, `designator`, `color`, `stripe`, `od_um`, `conductor_um`, `at_um`), `coverings` (`id`, `kind`, `description`, `inner_d_um`, `fill`, `ok`), `clips` (`id`, `designator`, `range_um`, `ok`) |
 | `harness.sync_boards` | yes | `harness` | `revision` |
 | `harness.add_variant` | yes | `harness`, `name`, `omit?` (items), `replace?` (item to part) | `revision` |
 | `harness.set_variant` | yes | `harness`, `variant`, `name?`, `omit?`, `replace?`, `delete?` | `revision` |

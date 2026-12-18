@@ -6,14 +6,15 @@ mod check_pane;
 pub(crate) mod dialogs;
 pub(crate) mod layout;
 mod outputs;
+mod section;
 mod tables;
 pub(crate) mod tools;
 
 use crate::{Dialog, PcbApp, ViewId, editor_windows, keymap};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
-    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CHECK, CREATE, DELETE_ITEMS, DRESS, EXPORT, GROUP, MOVE_CONNECTIONS,
-    PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
+    ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CHECK, CREATE, CROSS_SECTION, DELETE_ITEMS, DRESS, EXPORT, GROUP,
+    MOVE_CONNECTIONS, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
 };
 use pcbcraft_engine::harness::{Harness, model::End};
 use serde_json::json;
@@ -62,6 +63,10 @@ pub(super) enum Action {
     Split(String, f32, [i64; 2]),
     /// New bend points of a wire or a segment, by its UUID.
     Waypoints(Uuid, Vec<[i64; 2]>),
+    /// Pin the cross-section card of a segment beside its bundle, by its UUID.
+    Pin(Uuid),
+    /// Remove a pinned cross-section card, by its segment's UUID.
+    Unpin(Uuid),
 }
 
 /// The pointer tool of the canvas.
@@ -129,6 +134,12 @@ pub(super) struct State {
     variant: Option<String>,
     /// Whether the wiring canvas squares the selected wire's bend points on its next paint.
     tidy: bool,
+    /// The view toggles of the canvases.
+    view: section::Toggles,
+    /// The segment whose cross-section card shows at the bottom left, set by a segment click.
+    section: Option<Uuid>,
+    /// The segments whose cross-section cards are pinned beside their bundles on the layout.
+    pinned: Vec<Uuid>,
 }
 
 impl State {
@@ -150,7 +161,7 @@ impl State {
             Tool::Trace => "trace",
         };
         let trace: Vec<_> = self.trace.iter().map(|hop| hop["designator"].clone()).collect();
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.format(), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant, "view": self.view.inspect(), "section": self.section, "pinned": self.pinned})
     }
 
     /// Every selected item: the selection, then the marked wires.
@@ -598,7 +609,7 @@ impl PcbApp {
         let shown = shown.and_then(|harness| self.session.project()?.harness(harness).cloned());
         let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
         if matches!(action, Action::Select(None) | Action::Layout(_)) {
-            (state.finding, state.focus) = (None, Vec::new());
+            (state.finding, state.focus, state.section) = (None, Vec::new(), None);
         }
         match action {
             Action::Finding(index) => {
@@ -713,7 +724,15 @@ impl PcbApp {
             Action::Segment(segment, ..) => {
                 (state.selection, state.marked) =
                     (shown.as_ref().and_then(|harness| harness.segment(&segment)).map(|segment| segment.id), Vec::new());
+                state.section = state.selection;
             }
+            Action::Pin(segment) => {
+                if !state.pinned.contains(&segment) {
+                    state.pinned.push(segment);
+                }
+                state.section = None;
+            }
+            Action::Unpin(segment) => state.pinned.retain(|pinned| *pinned != segment),
             Action::Range(segment, from, to) if state.tool == Tool::Covering => {
                 let (Some(start), Some(end)) = (self.segment_point(id, &segment, from.min(to)), self.segment_point(id, &segment, from.max(to)))
                 else {
@@ -749,7 +768,8 @@ impl PcbApp {
         // Show the first harness when none is chosen or the chosen one was deleted.
         if !rows.iter().any(|(harness, _)| Some(*harness) == state.harness) {
             state.harness = rows.first().map(|(harness, _)| *harness);
-            state.selection = None;
+            (state.selection, state.section) = (None, None);
+            state.pinned.clear();
             state.marked.clear();
             state.pending = None;
         }
@@ -785,6 +805,17 @@ impl PcbApp {
         } else {
             Vec::new()
         };
+        let warned: Vec<Uuid> = state
+            .check
+            .as_ref()
+            .and_then(|report| report["findings"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|finding| finding["items"].as_array())
+            .flatten()
+            .filter_map(|item| item.as_str().and_then(|text| Uuid::parse_str(text).ok()))
+            .collect();
+        let (view, section, pinned) = (state.view, state.section, state.pinned.clone());
         let mut finding_clicked = None;
         let mut segment_mm = state.segment_mm.clone();
         let mut label_text = state.label_text.clone();
@@ -793,6 +824,21 @@ impl PcbApp {
             Some(name) => shown.and_then(|harness| harness.for_variant(name)),
             None => shown,
         };
+        let overlay = section::Overlay {
+            view,
+            warned,
+            lit: shown.as_ref().filter(|_| view.net).map(|harness| section::net_lit(harness, &chosen)).unwrap_or_default(),
+            traced,
+        };
+        // shortcut: the read-only cross sections run on every painted frame, like the preview; cache them by revision if large harnesses make it slow.
+        let mut cross_section = |segment: Uuid| {
+            let params = json!({"harness": selected, "segment": segment.to_string(), "variant": variant});
+            self.session.execute(CROSS_SECTION, &params).ok()
+        };
+        let card = section.and_then(&mut cross_section);
+        let pinned_cards: Vec<(Uuid, serde_json::Value)> =
+            pinned.iter().filter_map(|segment| cross_section(*segment).map(|reply| (*segment, reply))).collect();
+        let mut view_clicked = None;
         let mut picked_variant = None;
         let connectors = if board_pick { self.session.project().map(board_pick::connectors).unwrap_or_default() } else { Vec::new() };
         let mut picked = None;
@@ -861,11 +907,27 @@ impl PcbApp {
             let table_width = (rest.width() * 0.42).clamp(260.0, 520.0).min(rest.width() * 0.6);
             let canvas_rect = egui::Rect::from_min_max(rest.min, egui::pos2(rest.right() - table_width - 12.0, rest.bottom()));
             let table_rect = egui::Rect::from_min_max(egui::pos2(rest.right() - table_width, rest.top()), rest.max);
-            let canvas_action = if laying_out {
-                layout::show(ui, harness, canvas_rect, &chosen, pending.as_deref())
+            let mut canvas_action = if laying_out {
+                layout::show(ui, harness, canvas_rect, &chosen, pending.as_deref(), &overlay)
             } else {
-                canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref(), &traced, tidy)
+                canvas::show(ui, harness, canvas_rect, &chosen, pending.as_deref(), &overlay, tidy)
             };
+            // The overlays paint over the canvas, so their clicks win over the canvas under them.
+            if laying_out {
+                for (segment, reply) in &pinned_cards {
+                    if let Some((at, across)) = layout::anchor(harness, canvas_rect, *segment) {
+                        let rect = section::beside(canvas_rect, reply, at, across);
+                        canvas_action = section::show_card(ui, rect, reply, true).or(canvas_action);
+                    }
+                }
+            }
+            if let Some(reply) = &card {
+                canvas_action = section::show_card(ui, section::docked(canvas_rect, reply), reply, false).or(canvas_action);
+            }
+            if let Some(line) = section::summary(harness, &chosen) {
+                section::show_summary(ui, canvas_rect, &line);
+            }
+            view_clicked = section::show_toggles(ui, canvas_rect, &view, &self.keymap);
             let table = ui
                 .scope_builder(egui::UiBuilder::new().id_salt("harness_table").max_rect(table_rect), |ui| {
                     if fitting {
@@ -896,18 +958,22 @@ impl PcbApp {
         if let Some(harness) = clicked
             && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
         {
-            (state.harness, state.selection, state.pending) = (Some(harness), None, None);
+            (state.harness, state.selection, state.pending, state.section) = (Some(harness), None, None, None);
             (state.check, state.finding) = (None, None);
             state.marked.clear();
+            state.pinned.clear();
             state.trace.clear();
             state.focus.clear();
         }
         if let Some(choice) = picked_variant
             && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
         {
-            (state.variant, state.selection, state.pending, state.check, state.finding) = (choice, None, None, None, None);
+            (state.variant, state.selection, state.pending, state.check, state.finding, state.section) = (choice, None, None, None, None, None);
             state.marked.clear();
             state.focus.clear();
+        }
+        if let Some(action) = view_clicked {
+            self.harness_tool(id, action);
         }
         if let Some(item) = item_action.or(finding_clicked.map(Action::Finding)) {
             self.harness_action(id, item);

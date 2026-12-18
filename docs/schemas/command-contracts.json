@@ -1009,6 +1009,35 @@
         "type": "object"
       }
     },
+    "harness.cross_section": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "segment": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 200,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "harness",
+          "segment"
+        ],
+        "type": "object"
+      }
+    },
     "harness.delete": {
       "params": {
         "additionalProperties": false,

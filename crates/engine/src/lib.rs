@@ -4243,6 +4243,7 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[30],
     harness::commands::COMMANDS[31],
     harness::commands::COMMANDS[32],
+    harness::commands::COMMANDS[33],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7860,6 +7861,7 @@ impl Session {
             | harness::commands::CHECK
             | harness::commands::TRACE
             | harness::commands::REVIEW_BOARDS
+            | harness::commands::CROSS_SECTION
             | harness::commands::SYNC_BOARDS
             | harness::commands::ADD_VARIANT
             | harness::commands::SET_VARIANT
@@ -9475,6 +9477,7 @@ impl Session {
                 | harness::commands::CHECK
                 | harness::commands::TRACE
                 | harness::commands::REVIEW_BOARDS
+                | harness::commands::CROSS_SECTION
                 | harness::commands::SYNC_BOARDS
                 | harness::commands::ADD_VARIANT
                 | harness::commands::SET_VARIANT
@@ -9695,7 +9698,8 @@ impl Session {
             | harness::commands::EXPORT
             | harness::commands::CHECK
             | harness::commands::TRACE
-            | harness::commands::REVIEW_BOARDS => {
+            | harness::commands::REVIEW_BOARDS
+            | harness::commands::CROSS_SECTION => {
                 self.harness_query(id, params)?;
             }
             part_groups::SET_GROUPS => self.set_part_instance_groups(params)?,

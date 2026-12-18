@@ -28,8 +28,8 @@ const CROSS_SECTION_MAX: &str = "harness-basics:cross-section-max";
 const SEAL_OD_MIN: &str = "harness-basics:seal-od-min";
 const SEAL_OD_MAX: &str = "harness-basics:seal-od-max";
 /// Covering fill limits: over 1 does not fit, under 0.3 is too loose.
-const FILL_MAX: f64 = 1.0;
-const FILL_MIN: f64 = 0.3;
+pub(crate) const FILL_MAX: f64 = 1.0;
+pub(crate) const FILL_MIN: f64 = 0.3;
 
 /// How bad a finding is; errors sort first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

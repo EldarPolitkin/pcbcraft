@@ -88,6 +88,14 @@ pub const HARNESS_LABEL: &str = "harness.tool.label";
 pub const HARNESS_MEASURE: &str = "harness.tool.measure";
 pub const HARNESS_TRACE: &str = "harness.tool.trace";
 pub const HARNESS_CHECK: &str = "harness.tool.check";
+/// The view toggles at the bottom right of the Harness canvases.
+pub const HARNESS_VIEW_FIT: &str = "harness.view.fit";
+pub const HARNESS_VIEW_NET: &str = "harness.view.net";
+pub const HARNESS_VIEW_DASH: &str = "harness.view.dash";
+pub const HARNESS_VIEW_PARTS: &str = "harness.view.parts";
+pub const HARNESS_VIEW_IDS: &str = "harness.view.ids";
+pub const HARNESS_VIEW_WARNINGS: &str = "harness.view.warnings";
+pub const HARNESS_VIEW_INLINE: &str = "harness.view.inline";
 
 // Board
 pub const BOARD_ROUTE: &str = "board.route";
@@ -439,6 +447,13 @@ pub const SHORTCUTS: &[ShortcutSpec] = &[
     spec(HARNESS_MEASURE, "Harness", "Measure selected wire", &["M"], Scope::Harness),
     spec(HARNESS_TRACE, "Harness", "Trace tool", &["Shift+T"], Scope::Harness),
     spec(HARNESS_CHECK, "Harness", "Run check", &["F5"], Scope::Harness),
+    spec(HARNESS_VIEW_FIT, "Harness", "Fit view", &["F"], Scope::Harness),
+    spec(HARNESS_VIEW_NET, "Harness", "Net highlight", &["H"], Scope::Harness),
+    spec(HARNESS_VIEW_DASH, "Harness", "Dash unrouted wires", &["D"], Scope::Harness),
+    spec(HARNESS_VIEW_PARTS, "Harness", "Show parts", &["A"], Scope::Harness),
+    spec(HARNESS_VIEW_IDS, "Harness", "Show IDs", &["I"], Scope::Harness),
+    spec(HARNESS_VIEW_WARNINGS, "Harness", "Show warnings", &["E"], Scope::Harness),
+    spec(HARNESS_VIEW_INLINE, "Harness", "Show inline items", &["U"], Scope::Harness),
     spec(LIBRARY_PLACE_PIN_PAD, "Library Editors", "Place pin / pad", &["P"], Scope::LibraryEditor),
     spec(LIBRARY_PLACE_LINE, "Library Editors", "Draw line", &["L"], Scope::LibraryEditor),
     spec(LIBRARY_PLACE_TEXT, "Library Editors", "Place text", &["T"], Scope::LibraryEditor),
@@ -2154,6 +2169,13 @@ mod tests {
         (HARNESS_MEASURE, "M"),
         (HARNESS_TRACE, "Shift+T"),
         (HARNESS_CHECK, "F5"),
+        (HARNESS_VIEW_FIT, "F"),
+        (HARNESS_VIEW_NET, "H"),
+        (HARNESS_VIEW_DASH, "D"),
+        (HARNESS_VIEW_PARTS, "A"),
+        (HARNESS_VIEW_IDS, "I"),
+        (HARNESS_VIEW_WARNINGS, "E"),
+        (HARNESS_VIEW_INLINE, "U"),
     ];
 
     #[test]
@@ -2165,7 +2187,7 @@ mod tests {
         // No action that can run in the Harness workspace (Harness or Everywhere) shares a default key.
         let keymap = Keymap::default();
         for &(id, key) in HARNESS_KEYS {
-            assert!(id.starts_with("harness.tool."), "{id}");
+            assert!(id.starts_with("harness.tool.") || id.starts_with("harness.view."), "{id}");
             let holders: Vec<_> =
                 SHORTCUTS.iter().filter(|spec| spec.id != id && clash(spec.id, id) && spec.defaults.contains(&key)).map(|spec| spec.id).collect();
             assert!(holders.is_empty(), "{id} `{key}` clashes with {holders:?}");

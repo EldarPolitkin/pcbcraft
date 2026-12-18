@@ -769,6 +769,12 @@ each; a range off the segment is refused with `harness.range_outside_segment`.
 `harness.inspect` lists each segment's bundle diameter and each covering's fill
 in `segments`, and the BOM lists coverings in metres, clips and labels in pieces.
 
+`harness.cross_section` packs the wires routed on one segment as circles (their
+outer diameters, centres in `at_um` around the bundle centre) and returns the
+packed `diameter_um` and `count`, plus each covering's `fill` and each clip's
+`range_um`, with `ok` true inside the check limits and false outside. Seven
+equal wires pack as a hexagon three diameters across. It only reads.
+
 `harness.bom` lists a harness BOM in WireViz columns and `harness.export`
 returns one output as a file: `bom`, `loading_tables`, `formboard` (1:1 tiled
 A3 PDF), `test_netlist`, `cut_list` or `labels`, in the formats each takes

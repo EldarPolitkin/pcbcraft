@@ -386,7 +386,7 @@ fn spare_button_and_cavity_menu_edit_in_one_step() {
 fn harness_edit(h: &mut Harness<'_, PcbApp>, id: &str, mut params: Value) {
     params["harness"] = json!("Cable A");
     params["expected_revision"] = json!(h.state().session.revision());
-    command(h, id, params).unwrap();
+    command(h, id, params.clone()).unwrap_or_else(|error| panic!("{id} {params}: {error}"));
 }
 
 /// `Cable A` with W1 X1:6-T1, node N1 at X1 and node N2 at T1, shown on the Layout tab.
@@ -1087,4 +1087,161 @@ fn double_click_adds_a_bend_point_and_tidy_squares_it() {
     pump(&mut h);
     live_click(&mut h, "toolbar:Topology:Tidy");
     assert_eq!(inspected(&mut h)["segments"][0]["waypoints"], json!([[500_000, 0], [500_000, 300_000]]));
+}
+
+/// The look-alike lead as `Cable A` laid out with a short branch to X2 beside the branch point
+/// N2 (as in the Batch 16 shots): N1-N2 300 mm, N2-N3 900 mm, N2-N4 5700 mm, N2-N5 250 mm, the
+/// five X1-X2 wires and both lead wires routed, on the Layout tab.
+fn lookalike_layout() -> Harness<'static, PcbApp> {
+    let mut h = project();
+    enter(&mut h);
+    let yaml = std::fs::read_to_string(fixture("ant-lookalike.yml")).unwrap();
+    let revision = h.state().session.revision();
+    command(&mut h, "harness.import_wireviz", json!({"name":"Cable A","yaml":yaml,"expected_revision":revision})).unwrap();
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"connector","designator":"X2","cavities":8}));
+    harness_edit(&mut h, "harness.add_node", json!({"position":[0,0],"at":"X1"}));
+    harness_edit(&mut h, "harness.add_node", json!({"position":[400_000,0]}));
+    for (position, at) in [([900_000, -250_000], "T1"), ([900_000, 250_000], "T2"), ([650_000, 0], "X2")] {
+        harness_edit(&mut h, "harness.add_node", json!({"position":position,"at":at}));
+    }
+    for (from, to, length) in [("N1", "N2", 300_000), ("N2", "N3", 900_000), ("N2", "N4", 5_700_000), ("N2", "N5", 250_000)] {
+        harness_edit(&mut h, "harness.add_segment", json!({"from":from,"to":to,"length_um":length,"plus_um":5_000,"minus_um":2_000}));
+    }
+    for (cavity, color) in ["1", "2", "3", "4", "5"].into_iter().zip(["RD", "BU", "YE", "WH", "VT"]) {
+        harness_edit(&mut h, "harness.add_wire", json!({"from":format!("X1:{cavity}"),"to":format!("X2:{cavity}"),"gauge":20,"color":color}));
+    }
+    for wire in 1..=7 {
+        harness_edit(&mut h, "harness.route_wire", json!({"wire":format!("W{wire}")}));
+    }
+    h.run();
+    live_click(&mut h, "tab:Layout");
+    h
+}
+
+/// The screen box of every segment name and length tag painted on the layout canvas, with its
+/// text: the axis-aligned box around the (maybe turned) text.
+fn segment_label_boxes(h: &mut Harness<'_, PcbApp>) -> Vec<(String, egui::Rect)> {
+    let shown = inspected(h);
+    let mut texts: Vec<String> = Vec::new();
+    for segment in shown["segments"].as_array().unwrap() {
+        let length: pcbcraft_engine::harness::model::Length = serde_json::from_value(segment["length"].clone()).unwrap();
+        texts.push(crate::harness_workspace::layout::with_tolerance(&length));
+    }
+    let names = command(h, "harness.inspect", json!({"harness":"Cable A"})).unwrap()["segments"].clone();
+    texts.extend(names.as_array().unwrap().iter().filter_map(|row| row["segment"].as_str().map(str::to_owned)));
+    let canvas = command(h, "ui.handles", json!({"window":0,"prefix":"harness.layout.canvas"})).unwrap()["handles"][0]["rect"].clone();
+    let at = |index: usize| canvas[index].as_f64().unwrap() as f32;
+    let canvas = egui::Rect::from_min_size(egui::pos2(at(0), at(1)), egui::vec2(at(2), at(3)));
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if texts.contains(&text.galley.text().to_owned()) && canvas.contains(text.pos) => {
+                let size = text.galley.size();
+                let turn = egui::emath::Rot2::from_angle(text.angle);
+                let corners = [egui::vec2(0.0, 0.0), egui::vec2(size.x, 0.0), egui::vec2(0.0, size.y), size].map(|corner| text.pos + turn * corner);
+                Some((text.galley.text().to_owned(), egui::Rect::from_points(&corners)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn layout_segment_labels_do_not_overlap() {
+    let mut h = lookalike_layout();
+    let boxes = segment_label_boxes(&mut h);
+    assert_eq!(boxes.len(), 8, "a name and a length tag per segment: {boxes:?}");
+    for (index, (text, rect)) in boxes.iter().enumerate() {
+        for (other, other_rect) in &boxes[index + 1..] {
+            assert!(!rect.intersects(*other_rect), "`{text}` {rect:?} overlaps `{other}` {other_rect:?}");
+        }
+    }
+}
+
+/// Click segment N1-N2 of `two_wire_segment` 30 % along from N1, which selects it.
+fn select_n1_n2(h: &mut Harness<'_, PcbApp>) {
+    let ((x1, y1), (x2, y2)) = (center(h, "harness.layout.node.N1"), center(h, "harness.layout.node.N2"));
+    command(h, "ui.click", json!({"window":0,"target":{"x":x1 + (x2 - x1) * 0.3,"y":y1 + (y2 - y1) * 0.3}})).unwrap();
+    pump(h);
+}
+
+#[test]
+fn section_card_circle_click_selects_the_wire_in_the_table() {
+    let mut h = two_wire_segment();
+    select_n1_n2(&mut h);
+    assert_eq!(handles(&mut h, "harness.section.wire."), ["harness.section.wire.W1", "harness.section.wire.W2"]);
+    h.get_by_label_contains("Cross section N1-N2");
+    live_click(&mut h, "harness.section.wire.W2");
+    let w2 = wires(&mut h)[1]["id"].as_str().unwrap().to_owned();
+    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(shown.contains(&format!(r#""selection":"{w2}""#)), "{shown}");
+    // The table shares the selection, and the card stays for the next pick.
+    assert_eq!(handles(&mut h, "harness.section.wire.").len(), 2, "the card stays open");
+    // Pinned, the card moves beside the bundle and stays when the selection clears.
+    live_click(&mut h, "harness.section.pin");
+    // Escape with the Select tool clears the selection.
+    command(&mut h, "ui.key", json!({"window":0,"key":"Escape"})).unwrap();
+    pump(&mut h);
+    assert_eq!(
+        handles(&mut h, "harness.section.pinned.N1-N2.wire."),
+        ["harness.section.pinned.N1-N2.wire.W1", "harness.section.pinned.N1-N2.wire.W2"]
+    );
+    assert!(handles(&mut h, "harness.section.wire.").is_empty(), "the bottom card closes with the selection");
+}
+
+#[test]
+fn selection_summary_reads_the_selection() {
+    let mut h = two_wire_segment();
+    select_n1_n2(&mut h);
+    h.get_by_label_contains("N1-N2 · 2 wires · 1.04 mm² · 1000 mm");
+    live_click(&mut h, "harness.table.row.W1");
+    h.get_by_label_contains("W1 · 20 AWG · 0.52 mm²");
+    // An empty segment says no wire passes through it.
+    let mut h = empty_segment();
+    select_n1_n2(&mut h);
+    h.get_by_label_contains("No wires pass through this segment");
+}
+
+/// The first Harness pane state in an `app.inspect_editor` reply.
+fn pane_state(inspected: &Value) -> Value {
+    match inspected {
+        Value::Object(map) => match map.get("harness") {
+            Some(state @ Value::Object(fields)) if fields.contains_key("tool") => state.clone(),
+            _ => map.values().map(pane_state).find(|found| !found.is_null()).unwrap_or(Value::Null),
+        },
+        Value::Array(items) => items.iter().map(pane_state).find(|found| !found.is_null()).unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+#[test]
+fn view_toggles_run_from_their_buttons_and_keys() {
+    let mut h = two_wire_segment();
+    assert_eq!(
+        handles(&mut h, "harness.view."),
+        [
+            "harness.view.fit",
+            "harness.view.net",
+            "harness.view.dash",
+            "harness.view.parts",
+            "harness.view.ids",
+            "harness.view.warnings",
+            "harness.view.inline"
+        ]
+    );
+    let view = |h: &mut Harness<'_, PcbApp>| pane_state(&crate::window_commands::inspect_editor(h.state()))["view"].clone();
+    assert_eq!(view(&mut h), json!({"net":false,"dash":true,"parts":true,"ids":true,"warnings":true,"inline":true}));
+    live_click(&mut h, "harness.view.ids");
+    assert_eq!(view(&mut h)["ids"], false);
+    // The I key turns IDs back on; each toggle has its own key.
+    command(&mut h, "ui.key", json!({"window":0,"key":"I"})).unwrap();
+    pump(&mut h);
+    assert_eq!(view(&mut h)["ids"], true);
+    command(&mut h, "ui.key", json!({"window":0,"key":"H"})).unwrap();
+    pump(&mut h);
+    assert_eq!(view(&mut h)["net"], true);
+    // Segment names hide with IDs off.
+    live_click(&mut h, "harness.view.ids");
+    assert!(segment_label_boxes(&mut h).iter().all(|(text, _)| text != "N1-N2"));
 }

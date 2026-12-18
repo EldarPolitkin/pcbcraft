@@ -76,6 +76,8 @@ pub const SPLIT_SEGMENT: &str = "harness.split_segment";
 pub const MOVE_CONNECTIONS: &str = "harness.move_connections";
 /// Set the bend points of a drawn wire or segment, Batch 16.
 pub const SET_WAYPOINTS: &str = "harness.set_waypoints";
+/// Read the cross section of one segment: its wires packed as circles, Batch 17.
+pub const CROSS_SECTION: &str = "harness.cross_section";
 
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 6] = ["bom", "loading_tables", "formboard", "test_netlist", "cut_list", "labels"];
@@ -397,7 +399,7 @@ const MPN: Param = param("mpn", false, "Manufacturer part number, up to 200 char
 
 /// Whether `id` is a harness command that only reads.
 pub(crate) fn is_read(id: &str) -> bool {
-    matches!(id, LIST | INSPECT | BOM | EXPORT | CHECK | TRACE | REVIEW_BOARDS)
+    matches!(id, LIST | INSPECT | BOM | EXPORT | CHECK | TRACE | REVIEW_BOARDS | CROSS_SECTION)
 }
 
 /// The optional harness variant of a read.
@@ -414,7 +416,7 @@ const REPLACE: Param =
     param("replace", false, "Parts the variant swaps: item UUID or designator to {part?, description?, manufacturer?, mpn?}", Parameter::Replace);
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 33] = [
+pub(crate) const COMMANDS: [Command; 34] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -810,5 +812,11 @@ pub(crate) const COMMANDS: [Command; 33] = [
             param("item", true, "Wire UUID or designator, or a segment as N1-N2 or its UUID", Parameter::Item),
             param("points", true, "Bend points [[x, y], ...] in micrometres, up to 64", Parameter::Points),
         ],
+    },
+    Command {
+        id: CROSS_SECTION,
+        title: "Harness Cross Section",
+        summary: "Read the cross section of one segment without editing: its routed wires packed as circles in a round bundle, largest first, each touching two others as close to the middle as it fits (seven equal wires make the hexagon, three diameters across). Returns segment, id, count (wires), diameter_um (the packed bundle), bundle_um (the 1.155 * sqrt(sum d^2) estimate the dress checks use), wires [{id, designator, color, stripe, od_um, conductor_um, at_um [x, y] about the bundle centre}], coverings [{id, kind, description, inner_d_um, fill, ok}] (ok: fill 0.3 to 1; null when the inner diameter is unknown) and clips [{id, designator, range_um, ok}] (ok: the bundle within the clip's range; null when it has none). An unknown segment is refused with harness.unknown_item.",
+        params: &[HARNESS, param("segment", true, "Segment as N1-N2 or its UUID", Parameter::Item), VARIANT],
     },
 ];

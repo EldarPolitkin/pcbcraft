@@ -8,6 +8,7 @@ mod groups;
 mod import;
 mod outputs;
 mod release;
+mod section;
 mod storage;
 mod sync;
 mod topology;

@@ -1,0 +1,321 @@
+//! The Harness pane overlays: the one-line selection summary at the bottom left, the segment
+//! cross-section card (packed wire circles from `harness.cross_section`, pinned beside the bundle
+//! on request) and the view toggle row at the bottom right. Card circles publish
+//! `harness.section.wire.<wire>` (`harness.section.pinned.<segment>.wire.<wire>` on a pinned
+//! card), the pin buttons `harness.section.pin` and `harness.section.unpin.<segment>`, and the
+//! toggles `harness.view.<name>`.
+use super::{Action, canvas::wire_color};
+use crate::keymap::{
+    HARNESS_VIEW_DASH, HARNESS_VIEW_FIT, HARNESS_VIEW_IDS, HARNESS_VIEW_INLINE, HARNESS_VIEW_NET, HARNESS_VIEW_PARTS, HARNESS_VIEW_WARNINGS,
+};
+use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
+use pcbcraft_engine::harness::{Harness, check::cross_section_milli, model::End};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+/// The dot on a plug, wire or segment with a check finding.
+pub(crate) const WARNING: Color32 = Color32::from_rgb(224, 74, 58);
+/// A covering fill or clip range inside the check limits.
+const GOOD: Color32 = Color32::from_rgb(63, 163, 91);
+/// A covering fill or clip range outside the check limits.
+const AMBER: Color32 = Color32::from_rgb(224, 154, 42);
+const COPPER: Color32 = Color32::from_rgb(200, 127, 58);
+/// The card width and the side of its drawing, in points.
+const CARD_WIDTH: f32 = 210.0;
+const DRAWING: f32 = 140.0;
+/// The height of one text row of the card, in points.
+const ROW: f32 = 18.0;
+
+/// The view toggles of a Harness pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Toggles {
+    /// Light every wire on the selected wire's net or splice.
+    pub(crate) net: bool,
+    /// Draw unrouted wires dashed.
+    pub(crate) dash: bool,
+    /// Show part descriptions on plugs.
+    pub(crate) parts: bool,
+    /// Show designators and segment names.
+    pub(crate) ids: bool,
+    /// Mark items with check findings.
+    pub(crate) warnings: bool,
+    /// Show inline items: splices, clips and labels.
+    pub(crate) inline: bool,
+}
+
+impl Default for Toggles {
+    fn default() -> Self {
+        Self { net: false, dash: true, parts: true, ids: true, warnings: true, inline: true }
+    }
+}
+
+impl Toggles {
+    /// The toggles for `app.inspect_editor`.
+    pub(crate) fn inspect(&self) -> Value {
+        json!({"net":self.net,"dash":self.dash,"parts":self.parts,"ids":self.ids,"warnings":self.warnings,"inline":self.inline})
+    }
+
+    /// Flip the toggle of key action `action`; false for an action that is not a toggle.
+    pub(crate) fn flip(&mut self, action: &str) -> bool {
+        let field = match action {
+            HARNESS_VIEW_NET => &mut self.net,
+            HARNESS_VIEW_DASH => &mut self.dash,
+            HARNESS_VIEW_PARTS => &mut self.parts,
+            HARNESS_VIEW_IDS => &mut self.ids,
+            HARNESS_VIEW_WARNINGS => &mut self.warnings,
+            HARNESS_VIEW_INLINE => &mut self.inline,
+            _ => return false,
+        };
+        *field = !*field;
+        true
+    }
+}
+
+/// What the canvases draw over the harness: the toggles, the items with check findings, the
+/// net-lit wires and the traced designators.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Overlay {
+    pub(crate) view: Toggles,
+    pub(crate) warned: Vec<Uuid>,
+    pub(crate) lit: Vec<Uuid>,
+    pub(crate) traced: Vec<String>,
+}
+
+/// The wires that share a non-empty net or a splice with a chosen wire, the chosen ones included.
+pub(super) fn net_lit(harness: &Harness, chosen: &[Uuid]) -> Vec<Uuid> {
+    let splices = |wire: &pcbcraft_engine::harness::model::Wire| {
+        [&wire.from, &wire.to].into_iter().filter_map(|end| if let End::Splice { splice } = end { Some(*splice) } else { None }).collect::<Vec<_>>()
+    };
+    let picked: Vec<_> = harness.wires.iter().filter(|wire| chosen.contains(&wire.id)).collect();
+    harness
+        .wires
+        .iter()
+        .filter(|wire| {
+            picked.iter().any(|other| {
+                other.id == wire.id
+                    || wire.net.as_ref().is_some_and(|net| !net.is_empty() && other.net.as_ref() == Some(net))
+                    || splices(wire).iter().any(|splice| splices(other).contains(splice))
+            })
+        })
+        .map(|wire| wire.id)
+        .collect()
+}
+
+/// The one-line summary of the selection, `None` when nothing is selected.
+pub(super) fn summary(harness: &Harness, chosen: &[Uuid]) -> Option<String> {
+    let area = |milli: i64| format!("{:.2} mm²", milli as f64 / 1000.0);
+    let count = |n: usize| if n == 1 { "1 wire".to_owned() } else { format!("{n} wires") };
+    match chosen {
+        [] => None,
+        [item] => {
+            if let Some(segment) = harness.segments.iter().find(|segment| segment.id == *item) {
+                let wires: Vec<_> = harness.wires.iter().filter(|wire| wire.path.contains(&segment.id)).collect();
+                let milli: i64 = wires.iter().map(|wire| cross_section_milli(wire.gauge)).sum();
+                let length = super::layout::mm(segment.length.nominal_um);
+                return Some(if wires.is_empty() {
+                    format!("{} · 0 wires · {length}", harness.segment_name(segment))
+                } else {
+                    format!("{} · {} · {} · {length}", harness.segment_name(segment), count(wires.len()), area(milli))
+                });
+            }
+            if let Some(wire) = harness.wires.iter().find(|wire| wire.id == *item) {
+                let color = if wire.stripe.is_empty() { wire.color.clone() } else { format!("{}/{}", wire.color, wire.stripe) };
+                let mut line = format!("{} · {} · {}", wire.designator, wire.gauge, area(cross_section_milli(wire.gauge)));
+                for part in [color, wire.net.clone().unwrap_or_default()].into_iter().filter(|part| !part.is_empty()) {
+                    line += &format!(" · {part}");
+                }
+                return Some(line);
+            }
+            let plug = harness.plugs.iter().find(|plug| plug.id == *item)?;
+            let mut line = plug.designator.clone();
+            if !plug.item.description.is_empty() {
+                line += &format!(" · {}", plug.item.description);
+            }
+            Some(format!("{line} · {} cavities", plug.cavities.len()))
+        }
+        many => {
+            let milli: i64 = harness.wires.iter().filter(|wire| many.contains(&wire.id)).map(|wire| cross_section_milli(wire.gauge)).sum();
+            Some(format!("{} items · {}", many.len(), area(milli)))
+        }
+    }
+}
+
+/// Paint the summary line at the bottom left of `area`.
+pub(super) fn show_summary(ui: &mut Ui, area: Rect, text: &str) {
+    let rect = Rect::from_min_max(pos2(area.left() + 8.0, area.bottom() - ROW - 6.0), pos2(area.center().x, area.bottom() - 6.0));
+    ui.put(rect, egui::Label::new(pcbcraft_chrome::shell::dim(text)).truncate());
+}
+
+/// The height of the card for `reply`, in points.
+fn card_height(reply: &Value) -> f32 {
+    let rows = |key: &str| reply[key].as_array().map_or(0, Vec::len);
+    let drawing = if reply["count"].as_u64().unwrap_or(0) > 0 { DRAWING + ROW } else { ROW };
+    // Title row with the pin button, drawing and size row, dress rows, frame margins.
+    28.0 + drawing + (rows("coverings") + rows("clips")) as f32 * ROW + 20.0
+}
+
+/// The card's rect at the bottom left of `area`, above the summary line.
+pub(super) fn docked(area: Rect, reply: &Value) -> Rect {
+    let size = vec2(CARD_WIDTH, card_height(reply));
+    Rect::from_min_size(pos2(area.left() + 8.0, area.bottom() - ROW - 12.0 - size.y), size)
+}
+
+/// The card's rect beside the bundle at `at`, `across` pointing away from it, kept inside `area`.
+pub(super) fn beside(area: Rect, reply: &Value, at: Pos2, across: Vec2) -> Rect {
+    let size = vec2(CARD_WIDTH, card_height(reply));
+    let center = at + across * (size.length() / 2.0 + 16.0);
+    let rect = Rect::from_center_size(center, size);
+    rect.translate(vec2(
+        (area.left() - rect.left()).max(0.0) + (area.right() - rect.right()).min(0.0),
+        (area.top() - rect.top()).max(0.0) + (area.bottom() - rect.bottom()).min(0.0),
+    ))
+}
+
+/// Paint the cross-section card of `reply` in `rect`: the packed wire circles (insulation,
+/// stripe ring, copper core) inside the dashed outer circle, the diameter and wire count, then
+/// each covering fill and clip range green inside the check limits and amber outside. `pinned`
+/// gives the pinned card its handles and an Unpin button. Returns the clicked wire, pin or unpin.
+pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool) -> Option<Action> {
+    let name = reply["segment"].as_str().unwrap_or_default().to_owned();
+    let segment = reply["id"].as_str().and_then(|id| Uuid::parse_str(id).ok())?;
+    let tokens = pcbcraft_chrome::Tokens::get();
+    // The card takes the clicks that miss its widgets, so they do not reach the canvas under it.
+    let _ = ui.interact(rect, ui.scope_id().with(("harness_section_card", segment, pinned)), Sense::click());
+    ui.painter().rect(rect, 6.0, tokens.panel, Stroke::new(1.0, tokens.border), egui::StrokeKind::Inside);
+    let mut action = None;
+    ui.scope_builder(egui::UiBuilder::new().id_salt(("harness_section", segment, pinned)).max_rect(rect.shrink(8.0)), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("Cross section {name}")).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (text, handle) =
+                    if pinned { ("Unpin", format!("harness.section.unpin.{name}")) } else { ("Pin", "harness.section.pin".to_owned()) };
+                let button = ui.small_button(text).on_hover_text(if pinned { "Remove this card" } else { "Keep this card beside the bundle" });
+                pcbcraft_chrome::automation::publish(ui, &button, handle);
+                if button.clicked() {
+                    action = Some(if pinned { Action::Unpin(segment) } else { Action::Pin(segment) });
+                }
+            });
+        });
+        let wires = reply["wires"].as_array().cloned().unwrap_or_default();
+        if wires.is_empty() {
+            ui.label("No wires pass through this segment.");
+        } else {
+            let (drawing, _) = ui.allocate_exact_size(vec2(ui.available_width(), DRAWING), Sense::hover());
+            let diameter = reply["diameter_um"].as_f64().unwrap_or(1.0).max(1.0) as f32;
+            let scale = (DRAWING - 12.0) / diameter;
+            let center = drawing.center();
+            let painter = ui.painter().with_clip_rect(drawing);
+            let outline: Vec<Pos2> =
+                (0..=64).map(|step| center + Vec2::angled(step as f32 / 64.0 * std::f32::consts::TAU) * (diameter * scale / 2.0 + 3.0)).collect();
+            painter.extend(Shape::dashed_line(&outline, Stroke::new(1.0, tokens.text), 4.0, 3.0));
+            for wire in &wires {
+                let at = |index: usize| wire["at_um"][index].as_f64().unwrap_or(0.0) as f32 * scale;
+                let spot = center + vec2(at(0), -at(1));
+                let radius = wire["od_um"].as_f64().unwrap_or(0.0) as f32 * scale / 2.0;
+                let core = wire["conductor_um"].as_f64().unwrap_or(0.0) as f32 * scale / 2.0;
+                let color = wire_color(wire["color"].as_str().unwrap_or_default());
+                painter.circle(spot, radius, color, Stroke::new(1.0, tokens.border));
+                if let Some(stripe) = wire["stripe"].as_str().filter(|stripe| !stripe.is_empty()) {
+                    // The stripe shows as a ring between the core and the insulation edge.
+                    let band = (radius - core) * 0.4;
+                    painter.circle_stroke(spot, core + (radius - core) * 0.5, Stroke::new(band, wire_color(stripe)));
+                }
+                painter.circle_filled(spot, core, COPPER);
+                let designator = wire["designator"].as_str().unwrap_or_default();
+                let hit = Rect::from_center_size(spot, Vec2::splat(2.0 * radius.max(4.0)));
+                let response =
+                    ui.interact(hit, ui.scope_id().with(("harness_section_wire", designator)), Sense::click()).on_hover_text(designator.to_owned());
+                let handle =
+                    if pinned { format!("harness.section.pinned.{name}.wire.{designator}") } else { format!("harness.section.wire.{designator}") };
+                pcbcraft_chrome::automation::publish(ui, &response, handle);
+                if response.clicked() {
+                    action = wire["id"].as_str().and_then(|id| Uuid::parse_str(id).ok()).map(|id| Action::Select(Some(id)));
+                }
+            }
+            ui.label(format!(
+                "Ø {:.1} mm · {}",
+                diameter / 1000.0,
+                if wires.len() == 1 { "1 wire".to_owned() } else { format!("{} wires", wires.len()) }
+            ));
+        }
+        let verdict = |ok: &Value| match ok.as_bool() {
+            Some(true) => GOOD,
+            Some(false) => AMBER,
+            None => tokens.text,
+        };
+        for covering in reply["coverings"].as_array().into_iter().flatten() {
+            let what = covering["description"].as_str().filter(|text| !text.is_empty()).or(covering["kind"].as_str()).unwrap_or("Covering");
+            let fill = covering["fill"].as_f64().map_or("no fill".to_owned(), |fill| format!("fill {:.0} %", fill * 100.0));
+            ui.colored_label(verdict(&covering["ok"]), format!("{what} · {fill}"));
+        }
+        for clip in reply["clips"].as_array().into_iter().flatten() {
+            let mm = |index: usize| clip["range_um"][index].as_f64().unwrap_or(0.0) / 1000.0;
+            ui.colored_label(verdict(&clip["ok"]), format!("{} · {:.1}-{:.1} mm", clip["designator"].as_str().unwrap_or("Clip"), mm(0), mm(1)));
+        }
+    });
+    action
+}
+
+/// The view toggle row, in order: its key action, label and what it does.
+const TOGGLES: [(&str, &str, &str); 7] = [
+    (HARNESS_VIEW_FIT, "Fit", "Fit the whole harness in view"),
+    (HARNESS_VIEW_NET, "Net", "Light every wire on the selected wire's net"),
+    (HARNESS_VIEW_DASH, "Dash", "Draw unrouted wires dashed"),
+    (HARNESS_VIEW_PARTS, "Parts", "Show part descriptions"),
+    (HARNESS_VIEW_IDS, "IDs", "Show designators and segment names"),
+    (HARNESS_VIEW_WARNINGS, "Warnings", "Mark items with check findings"),
+    (HARNESS_VIEW_INLINE, "Inline", "Show splices, clips and labels"),
+];
+
+/// Paint the view toggle row at the bottom right of `area`; returns the key action clicked.
+pub(super) fn show_toggles(ui: &mut Ui, area: Rect, view: &Toggles, keys: &crate::keymap::Keymap) -> Option<&'static str> {
+    let row = Rect::from_min_max(pos2(area.center().x, area.bottom() - ROW - 10.0), pos2(area.right() - 8.0, area.bottom() - 4.0));
+    let on = |action: &str| match action {
+        HARNESS_VIEW_NET => view.net,
+        HARNESS_VIEW_DASH => view.dash,
+        HARNESS_VIEW_PARTS => view.parts,
+        HARNESS_VIEW_IDS => view.ids,
+        HARNESS_VIEW_WARNINGS => view.warnings,
+        HARNESS_VIEW_INLINE => view.inline,
+        _ => false,
+    };
+    let mut clicked = None;
+    ui.scope_builder(
+        egui::UiBuilder::new().id_salt("harness_view_toggles").max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)),
+        |ui| {
+            // Right to left, so the row is built from its last button; the handles go out in row order.
+            let mut buttons: Vec<_> = TOGGLES
+                .iter()
+                .rev()
+                .map(|&(action, label, what)| {
+                    let hint = keys.display_for(action).map_or(what.to_owned(), |key| format!("{what} ({key})"));
+                    let button =
+                        if action == HARNESS_VIEW_FIT { ui.small_button(label) } else { ui.add(egui::Button::selectable(on(action), label).small()) };
+                    (action, button.on_hover_text(hint))
+                })
+                .collect();
+            buttons.reverse();
+            for (action, button) in buttons {
+                pcbcraft_chrome::automation::publish(ui, &button, format!("harness.view.{}", action.trim_start_matches("harness.view.")));
+                if button.clicked() {
+                    clicked = Some(action);
+                }
+            }
+        },
+    );
+    clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_toggle_but_fit_flips() {
+        let mut view = Toggles::default();
+        for (action, ..) in TOGGLES {
+            assert_eq!(view.flip(action), action != HARNESS_VIEW_FIT, "{action}");
+        }
+        assert_eq!(view.inspect(), json!({"net":true,"dash":false,"parts":false,"ids":false,"warnings":false,"inline":false}));
+    }
+}

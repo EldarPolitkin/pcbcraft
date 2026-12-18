@@ -1,9 +1,9 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
     commands::{
-        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CHECK, CREATE, DELETE, DELETE_ITEMS, DRESS, EXPORT,
-        GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, MOVE_CONNECTIONS, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE,
-        SET_CAVITY, SET_ITEM, SET_VARIANT, SET_WAYPOINTS, SPLIT_SEGMENT, SYNC_BOARDS, TRACE,
+        ADD_ACCESSORY, ADD_NODE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CHECK, CREATE, CROSS_SECTION, DELETE, DELETE_ITEMS,
+        DRESS, EXPORT, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, MOVE_CONNECTIONS, PLUG_FROM_BOARD, RELEASE, RENAME,
+        REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_VARIANT, SET_WAYPOINTS, SPLIT_SEGMENT, SYNC_BOARDS, TRACE,
     },
     model::{
         Accessory, Cavity, Clip, Covering, CoveringKind, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource,
@@ -1129,7 +1129,8 @@ impl Session {
     /// Answer `harness.list` (ID, name, revision and item counts per harness), `harness.inspect`
     /// (one harness in full), `harness.bom` (its BOM rows), `harness.export` (one output file) or
     /// `harness.check` (the check report), `harness.follow_signal` (the hops of a signal) or
-    /// `harness.review_boards` (the board changes), with the session revision.
+    /// `harness.review_boards` (the board changes) or `harness.cross_section` (one segment's packed
+    /// wires), with the session revision.
     pub(crate) fn harness_query(&self, command: &str, params: &Value) -> Result<Value, CommandError> {
         let project = self.open_project()?;
         if matches!(command, TRACE | REVIEW_BOARDS) {
@@ -1139,6 +1140,17 @@ impl Session {
             }
             let changes: Vec<Value> = super::sync::diff(project, harness).iter().map(super::sync::Change::reply).collect();
             return Ok(json!({"revision":self.revision(),"changes":changes}));
+        }
+        if command == CROSS_SECTION {
+            let id = resolve(project, params)?;
+            let harness = project.inspected_harness(id).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
+            let harness = super::variant::chosen(harness, params)?;
+            let reference = params["segment"].as_str().unwrap_or_default();
+            let segment =
+                harness.segment(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No segment {reference} in this harness.")))?;
+            let mut reply = super::geometry::cross_section(&harness, segment);
+            reply["revision"] = json!(self.revision());
+            return Ok(reply);
         }
         if command == CHECK {
             let harness = project.harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;

@@ -11,7 +11,11 @@
 //! segment splits it with a node, a double click adds a bend point, and a selected segment shows
 //! its bend points as handles to drag (move) or double-click (remove). Nodes publish
 //! `harness.layout.node.<name>` and the background `harness.layout.canvas`.
-use super::{Action, canvas::wire_color};
+use super::{
+    Action,
+    canvas::wire_color,
+    section::{Overlay, WARNING},
+};
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2};
 use pcbcraft_engine::harness::{
     Harness,
@@ -118,7 +122,7 @@ pub(super) fn mm(um: i64) -> String {
 }
 
 /// A length with its tolerance, such as `900 mm +5/-2 mm`; no tolerance part when both are zero.
-pub(super) fn with_tolerance(length: &Length) -> String {
+pub(crate) fn with_tolerance(length: &Length) -> String {
     if length.plus_um == 0 && length.minus_um == 0 {
         return mm(length.nominal_um);
     }
@@ -137,6 +141,16 @@ fn line_of(harness: &Harness, view: &View, segment: &Segment) -> Option<Vec<Pos2
     line.extend(segment.waypoints.iter().map(|point| view.screen(*point)));
     line.push(at(segment.to)?);
     Some(line)
+}
+
+/// The screen point halfway along segment `segment` when `harness` is laid out in `area`, and
+/// the unit vector across it toward the lower side, for a card pinned beside the bundle.
+pub(super) fn anchor(harness: &Harness, area: Rect, segment: Uuid) -> Option<(Pos2, Vec2)> {
+    let view = View::fit(harness, area);
+    let line = line_of(harness, &view, harness.segments.iter().find(|item| item.id == segment)?)?;
+    let (at, dir) = point_on(&line, 0.5);
+    let across = dir.rot90();
+    Some((at, if across.y < 0.0 { -across } else { across }))
 }
 
 /// The drawn length of a polyline, in points.
@@ -384,6 +398,36 @@ fn along_text(painter: &egui::Painter, text: String, center: Pos2, dir: Vec2, co
     painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
 }
 
+/// The screen box around text of `size` centred on `center` and turned to run along `dir`.
+fn turned_box(center: Pos2, dir: Vec2, size: Vec2) -> Rect {
+    let (cos, sin) = (dir.x.abs(), dir.y.abs());
+    Rect::from_center_size(center, vec2(cos * size.x + sin * size.y, sin * size.x + cos * size.y))
+}
+
+/// Where a segment's name (text of `name` size, along the segment) and its length tag (a box of
+/// `tag` size) go on `line`, whose bundle is `outer` points wide: the name on the lower side and
+/// the tag on the other, at the first spot (the middle, then out toward both ends, then further
+/// off the bundle) where neither box meets one in `avoid`, nor, at worst, one in `labels`.
+/// Returns the name centre, its direction, the name box and the tag box.
+fn label_spot(line: &[Pos2], outer: f32, name: Vec2, tag: Vec2, labels: &[Rect], avoid: &[Rect]) -> (Pos2, Vec2, Rect, Rect) {
+    let spot = |fraction: f32, push: f32| {
+        let (at, dir) = point_on(line, fraction);
+        let across = dir.rot90();
+        let below = if across.y < 0.0 { -across } else { across };
+        let center = at + below * (outer / 2.0 + 9.0 + push);
+        let tag_box = Rect::from_center_size(at - below * (outer / 2.0 + tag.y / 2.0 + 6.0 + push), tag);
+        (center, dir, turned_box(center, dir, name), tag_box)
+    };
+    let free = |boxes: &[Rect], spot: &(Pos2, Vec2, Rect, Rect)| {
+        !spot.2.intersects(spot.3) && boxes.iter().all(|taken| !taken.intersects(spot.2) && !taken.intersects(spot.3))
+    };
+    let spots: Vec<_> = (0..8)
+        .flat_map(|push| [0.5, 0.35, 0.65, 0.2, 0.8].map(move |fraction| (fraction, push as f32 * 10.0)))
+        .map(|(fraction, push)| spot(fraction, push))
+        .collect();
+    spots.iter().find(|spot| free(avoid, spot)).or_else(|| spots.iter().find(|spot| free(labels, spot))).copied().unwrap_or_else(|| spot(0.5, 0.0))
+}
+
 /// The kind of a covering on `segment` that reaches its end at node `node`, if one does.
 fn touching(segment: &Segment, node: Uuid) -> Option<CoveringKind> {
     let at_end = |covering: &&pcbcraft_engine::harness::model::Covering| {
@@ -431,7 +475,7 @@ fn polyline(painter: &egui::Painter, line: &[Pos2], stroke: Stroke) {
 /// if any. `chosen` is the selection (a selected plug lights its wires inside the bundles, a
 /// selected wire runs alone along the centres, a selected segment shows its bend points);
 /// `pending` is the first node of a segment.
-pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], pending: Option<&str>) -> Option<Action> {
+pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], pending: Option<&str>, overlay: &Overlay) -> Option<Action> {
     let t = pcbcraft_chrome::Tokens::get();
     let background = ui.interact(area, ui.scope_id().with("harness_layout"), Sense::click_and_drag());
     pcbcraft_chrome::automation::publish(ui, &background, "harness.layout.canvas");
@@ -455,7 +499,8 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     let lit: Vec<Uuid> =
         harness.wires.iter().filter(|wire| !wire.path.is_empty() && plugs.iter().any(|plug| on_plug(wire, *plug))).map(|wire| wire.id).collect();
     let is_lit = |wire: Uuid| lit.contains(&wire);
-    let alone: Vec<&pcbcraft_engine::harness::model::Wire> = harness.wires.iter().filter(|wire| chosen.contains(&wire.id)).collect();
+    let alone: Vec<&pcbcraft_engine::harness::model::Wire> =
+        harness.wires.iter().filter(|wire| chosen.contains(&wire.id) || overlay.lit.contains(&wire.id)).collect();
     let focus = !plugs.is_empty() || !alone.is_empty();
     let dim = |color: Color32| if focus { color.gamma_multiply(DIM) } else { color };
     let mut widths: BTreeMap<Uuid, f32> = BTreeMap::new();
@@ -494,21 +539,38 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         lines.insert(segment.id, line);
     }
     // A second pass for the names, length tags and dress marks, so no bundle paints over them.
+    // Names and tags keep clear of each other, and of the node marks where there is room.
+    let mut labels: Vec<Rect> = Vec::new();
+    let mut avoid: Vec<Rect> =
+        harness.nodes.iter().map(|node| Rect::from_center_size(view.screen(node.position), vec2(NODE * 4.0, NODE * 4.0))).collect();
     for segment in &harness.segments {
         let Some(line) = lines.get(&segment.id) else { continue };
         let fraction = |um: i64| (um as f32 / segment.length.nominal_um.max(1) as f32).clamp(0.0, 1.0);
-        let (middle, dir) = point_on(line, 0.5);
+        let (_, dir) = point_on(line, 0.5);
         let across = dir.rot90();
-        // The bundle name runs along the segment on the side away from the length tag.
         let below = if across.y < 0.0 { -across } else { across };
         let outer = widths.get(&segment.id).copied().unwrap_or(4.0);
-        along_text(&painter, harness.segment_name(segment), middle + below * (outer / 2.0 + 9.0), dir, dim(t.text_dim));
+        let name = harness.segment_name(segment);
+        let name_size = painter.layout_no_wrap(name.clone(), egui::FontId::proportional(10.5), t.text_dim).size();
         // The length tag goes under the dress marks, so a clip or label at mid-segment stays readable.
-        let label = with_tolerance(&segment.length);
-        let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), t.text);
-        let rect = Rect::from_center_size(middle - below * (outer / 2.0 + galley.size().y / 2.0 + 6.0), galley.size() + vec2(8.0, 4.0));
+        let galley = painter.layout_no_wrap(with_tolerance(&segment.length), egui::FontId::proportional(11.0), t.text);
+        let shown_name = if overlay.view.ids { name_size } else { Vec2::ZERO };
+        let (center, dir, name_box, rect) = label_spot(line, outer, shown_name, galley.size() + vec2(8.0, 4.0), &labels, &avoid);
+        if overlay.view.ids {
+            // The bundle name runs along the segment on the side away from the length tag.
+            along_text(&painter, name, center, dir, dim(t.text_dim));
+            labels.push(name_box);
+        }
+        labels.push(rect);
+        avoid.extend([name_box, rect]);
         painter.rect_filled(rect, 3.0, t.panel);
         painter.galley(rect.min + vec2(4.0, 2.0), galley, t.text);
+        if overlay.view.warnings && overlay.warned.contains(&segment.id) {
+            painter.circle_filled(rect.right_top(), 4.0, WARNING);
+        }
+        if !overlay.view.inline {
+            continue;
+        }
         for clip in harness.clips.iter().filter(|clip| clip.segment == segment.id) {
             let (at, dir) = point_on(line, fraction(clip.at_um));
             let across = dir.rot90();
@@ -595,6 +657,9 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         }
         if chosen_here {
             painter.circle_stroke(point, NODE + 6.0, Stroke::new(2.0, t.text.gamma_multiply(0.6)));
+        }
+        if overlay.view.warnings && plug.is_some_and(|plug| overlay.warned.contains(&plug.id)) {
+            painter.circle_filled(point + vec2(NODE + 4.0, -NODE - 4.0), 4.0, WARNING);
         }
         if marked || response.hovered() || joining.is_some_and(|from| from != node.id && response.contains_pointer()) {
             painter.circle_stroke(point, NODE + 2.0, Stroke::new(if marked { 2.5 } else { 1.5 }, t.accent));
