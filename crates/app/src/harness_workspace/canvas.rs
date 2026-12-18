@@ -48,6 +48,9 @@ const WIRE_PICK: f32 = 6.0;
 const OPEN_REACH: f32 = 70.0;
 /// The radius of a splice dot, in points.
 const SPLICE_DOT: f32 = 6.0;
+/// How far in from a wire's end its end handle sits, in points: clear of the cavity row and the
+/// splice dot there.
+const END_HANDLE_INSET: f32 = 16.0;
 /// The width of one cavity cell of a card turned 90 or 270 degrees, in points.
 const CELL: f32 = 52.0;
 /// The height of a frame's header bar, in points.
@@ -644,6 +647,18 @@ pub(super) fn show(
             End::Open => None,
         }
     };
+    // The cavity (`X1:6`) or splice (`S1`) at a canvas point, where a dragged wire or wire end lands.
+    let endpoint_at = |at: Pos2| -> Option<String> {
+        let cavity = harness.plugs.iter().filter(|other| !hidden.contains_key(&other.id)).find_map(|other| {
+            let other_card = boxes.get(&other.id)?;
+            let index = (0..other.cavities.len()).find(|index| other_card.row(*index).contains(at))?;
+            Some(format!("{}:{}", other.designator, other.cavities[index].name))
+        });
+        let near = |splice: &&pcbcraft_engine::harness::model::Splice| {
+            splices.get(&splice.id).is_some_and(|point| point.distance(at) <= 2.0 * SPLICE_DOT + 2.0)
+        };
+        cavity.or_else(|| harness.splices.iter().filter(|_| view.inline).find(near).map(|splice| splice.designator.clone()))
+    };
     // The cavity a click picked last, where Ctrl+V pastes a signal column.
     let paste_key = ui.scope_id().with("harness_paste_at");
     let mut action = None;
@@ -939,11 +954,31 @@ pub(super) fn show(
             Sense::click_and_drag(),
         );
         pcbcraft_chrome::automation::publish(ui, &dot, format!("harness.canvas.splice.{}", splice.designator));
-        if dot.clicked() {
-            action = Some(Action::Select(Some(splice.id)));
+        if pending == Some(splice.designator.as_str())
+            || (overlay.wiring && dot.hovered())
+            || dragging.as_ref().is_some_and(|_| dot.contains_pointer())
+        {
+            painter.circle_stroke(point, SPLICE_DOT + 3.0, Stroke::new(1.5, t.accent));
         }
-        // A drag moves the splice; the drop saves where it stands, as one undo step.
-        if drag_move(ui, &dot, move_key, splice.id) {
+        if dot.clicked() {
+            // With the Wire tool a splice is a wire end, as a cavity is.
+            action = Some(if overlay.wiring { Action::Cavity(splice.designator.clone()) } else { Action::Select(Some(splice.id)) });
+        }
+        if overlay.wiring {
+            // The Wire tool draws a wire from the splice to the cavity or splice under the drop.
+            if dot.dragged()
+                && let Some(pointer) = dot.interact_pointer_pos()
+            {
+                painter.add(egui::Shape::dashed_line(&[point, pointer], Stroke::new(1.5, t.accent), 6.0, 4.0));
+            }
+            if dot.drag_stopped()
+                && let Some(target) = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos())).and_then(&endpoint_at)
+                && target != splice.designator
+            {
+                action = Some(Action::Connect(splice.designator.clone(), target));
+            }
+        } else if drag_move(ui, &dot, move_key, splice.id) {
+            // A drag moves the splice; the drop saves where it stands, as one undo step.
             action = Some(Action::Moved(splice.id, to_um(area.min, point)));
         }
         if let Some(picked) = menus::on(&dot, overlay, "splice", &splice.designator, |ui| menus::splice(ui, harness, splice)) {
@@ -1046,14 +1081,8 @@ pub(super) fn show(
             if response.drag_stopped() {
                 ui.data_mut(|data| data.remove::<String>(drag_key));
                 let (end, ctrl) = ui.input(|input| (input.pointer.latest_pos(), input.modifiers.command || input.modifiers.ctrl));
-                let end = super::camera::local(ui, end);
-                let target = end.and_then(|end| {
-                    harness.plugs.iter().filter(|other| !hidden.contains_key(&other.id)).find_map(|other| {
-                        let other_card = boxes.get(&other.id)?;
-                        let index = (0..other.cavities.len()).find(|index| other_card.row(*index).contains(end))?;
-                        Some(format!("{}:{}", other.designator, other.cavities[index].name))
-                    })
-                });
+                // The drop lands on a cavity or on a splice.
+                let target = super::camera::local(ui, end).and_then(&endpoint_at);
                 if let Some(target) = target.filter(|target| *target != endpoint) {
                     ui.data_mut(|data| data.remove::<String>(paste_key));
                     action = Some(if ctrl { Action::MoveConnections(endpoint.clone(), target) } else { Action::Connect(endpoint.clone(), target) });
@@ -1130,6 +1159,46 @@ pub(super) fn show(
                 let mut points = wire.waypoints.clone();
                 points[index] = to_um(area.min, end);
                 action = Some(Action::Waypoints(wire.id, points));
+            }
+        }
+    }
+    // The two ends of a selected wire: drag one onto a cavity or a splice to connect it there.
+    for wire in harness.wires.iter().filter(|wire| chosen.contains(&wire.id)) {
+        let Some(line) = curves.get(&wire.id).filter(|line| line.len() >= 2) else { continue };
+        for (side, now) in [("from", &wire.from), ("to", &wire.to)] {
+            // A little way in from the end, clear of the cavity row and the splice dot there.
+            let mut inward: Vec<Pos2> = line.clone();
+            if side == "to" {
+                inward.reverse();
+            }
+            let mut left = END_HANDLE_INSET;
+            let mut point = inward[0];
+            for pair in inward.windows(2) {
+                let span = pair[0].distance(pair[1]);
+                if span >= left {
+                    point = pair[0] + (pair[1] - pair[0]) * (left / span.max(f32::EPSILON));
+                    break;
+                }
+                left -= span;
+                point = pair[1];
+            }
+            let handle =
+                ui.interact(Rect::from_center_size(point, vec2(10.0, 10.0)), ui.scope_id().with(("harness_wire_end", wire.id, side)), Sense::drag());
+            pcbcraft_chrome::automation::publish(ui, &handle, format!("harness.canvas.end.{}.{side}", wire.designator));
+            let shown = if handle.dragged() { handle.interact_pointer_pos().unwrap_or(point) } else { point };
+            if handle.dragged() {
+                painter.add(egui::Shape::dashed_line(&[point, shown], Stroke::new(1.5, t.accent), 6.0, 4.0));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+            painter.circle_filled(shown, 4.5, t.accent);
+            painter.circle_stroke(shown, 4.5, Stroke::new(1.0, t.canvas));
+            let handle = handle.on_hover_text("Drag this end onto a cavity or a splice to connect it there");
+            if handle.drag_stopped()
+                && let Some(target) = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos())).and_then(&endpoint_at)
+                && target != harness.end_text(now)
+            {
+                action =
+                    Some(Action::Command(pcbcraft_engine::harness::commands::SET_ITEM, serde_json::json!({"item":wire.id,"fields":{side:target}})));
             }
         }
     }

@@ -12,6 +12,7 @@ mod outputs;
 mod release;
 mod section;
 mod sheets;
+mod splice_ends;
 mod storage;
 mod sync;
 mod topology;

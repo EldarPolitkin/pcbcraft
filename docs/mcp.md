@@ -771,7 +771,7 @@ nodes and segments with typed lengths and tolerances (a loop is refused with
 the tree path between its end nodes), and its length then follows the path.
 `harness.inspect` lists each wire's nominal and cut length in `lengths`. Each
 edit is one undo step. `harness.split_segment` adds a branch node on a segment,
-`harness.move_connections` moves a cavity's wires to another cavity and
+`harness.move_connections` moves a cavity's wires to another cavity or a splice and
 `harness.set_waypoints` sets the bend points of a wire or a segment; deleting a
 two-way node or a two-wire splice with `harness.delete_items` merges the halves.
 

@@ -1,6 +1,6 @@
 //! The test netlist for a continuity tester: wires joined at splices form one net, which lists
-//! every plug cavity it reaches (`Net, Endpoint`), then the continuity pairs to test (`From, To`):
-//! the net's first endpoint to each other one. Nets and endpoints are in natural order.
+//! every plug cavity and splice it reaches (`Net, Endpoint`), then the continuity pairs to test
+//! (`From, To`): the net's first cavity to each other one. Nets and endpoints are in natural order.
 use super::super::model::{End, Harness, natural};
 use crate::board::assembly::Grid;
 use std::collections::BTreeMap;
@@ -46,8 +46,10 @@ pub(crate) fn nets(harness: &Harness) -> Vec<(String, Vec<String>)> {
         .iter()
         .flat_map(|plug| plug.cavities.iter().map(move |cavity| (format!("{}:{}", plug.designator, cavity.name), cavity.label.as_str())))
         .collect();
+    // A splice is an end of its net too; a wire end reads as its designator (`S1`).
+    let splices: Vec<&str> = harness.splices.iter().map(|splice| splice.designator.as_str()).collect();
     for (text, &point) in &points {
-        if cavity_text.contains_key(text) {
+        if cavity_text.contains_key(text) || splices.contains(&text.as_str()) {
             groups.entry(root(&mut parent, point)).or_default().1.push(text.clone());
         }
     }
@@ -77,7 +79,14 @@ pub(crate) fn csv(harness: &Harness) -> String {
     };
     let pairs = Grid {
         header: header(["From", "To"]),
-        rows: nets.iter().flat_map(|(_, endpoints)| endpoints[1..].iter().map(|to| vec![endpoints[0].clone(), to.clone()])).collect(),
+        rows: nets
+            .iter()
+            .flat_map(|(_, endpoints)| {
+                // A tester probes cavities: a splice is in the net and in no pair.
+                let probed: Vec<&String> = endpoints.iter().filter(|endpoint| harness.splice(endpoint).is_none()).collect();
+                probed.iter().skip(1).map(|to| vec![probed[0].clone(), (*to).clone()]).collect::<Vec<_>>()
+            })
+            .collect(),
     };
     format!("{}\r\n{}", endpoints.csv(), pairs.csv())
 }

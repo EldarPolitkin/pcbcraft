@@ -158,12 +158,12 @@ fn unroute(wire: &mut Wire) {
 }
 
 /// The harness after `harness.move_connections`: every wire end on the `from` cavity moves to
-/// the `to` cavity. A routed wire whose path no longer joins its ends is unrouted.
+/// the `to` cavity or splice. A routed wire whose path no longer joins its ends is unrouted.
 pub(super) fn move_connections(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
     let from = endpoint(harness, params["from"].as_str().unwrap_or_default())?;
     let to = endpoint(harness, params["to"].as_str().unwrap_or_default())?;
-    if !matches!(from, End::Cavity { .. }) || !matches!(to, End::Cavity { .. }) {
-        return Err(CommandError::InvalidParams("`from` and `to` must both be plug cavities, such as X1:6.".into()));
+    if !matches!(from, End::Cavity { .. }) || to == End::Open {
+        return Err(CommandError::InvalidParams("`from` must be a plug cavity, such as X1:6, and `to` a plug cavity or a splice.".into()));
     }
     if from == to {
         return Ok(harness.clone());
@@ -176,6 +176,10 @@ pub(super) fn move_connections(harness: &Harness, params: &Value) -> Result<Harn
                 *end = to.clone();
             }
         }
+    }
+    // A wire from the cavity to the splice itself would end twice on the splice.
+    if let Some(wire) = next.wires.iter().find(|wire| wire.from == wire.to && wire.from != End::Open) {
+        return Err(refuse("harness.same_cavity", format!("{} would have both ends on {}.", wire.designator, next.end_text(&wire.to))));
     }
     let unfit: Vec<Uuid> =
         next.wires.iter().filter(|wire| !wire.path.is_empty() && geometry::route(&next, wire, &wire.path).is_err()).map(|wire| wire.id).collect();

@@ -21,6 +21,8 @@ pub enum Position {
     #[default]
     Right,
     Floating,
+    /// Along the bottom edge of the canvas, for a card that takes it (a wide table).
+    Bottom,
 }
 
 /// Serializable placement excludes live dragging, focus and authored project state.
@@ -66,6 +68,8 @@ pub struct Panel {
     state: PanelState,
     drag: Option<Drag>,
     resize: Option<Resize>,
+    /// Whether the card takes the bottom edge: its owner says so each frame.
+    bottom: bool,
 }
 
 impl Clone for Panel {
@@ -83,7 +87,13 @@ impl Panel {
 
     /// Restore placement after the caller validates its local arrangement record.
     pub fn from_state(state: PanelState) -> Self {
-        Self { state, drag: None, resize: None }
+        Self { state, drag: None, resize: None, bottom: false }
+    }
+
+    /// Let this card dock along the bottom edge too: a drop there and a `Dock bottom` menu row.
+    /// The owner calls this before each show and gives the bottom strip as the dock.
+    pub fn allow_bottom(&mut self) {
+        self.bottom = true;
     }
 
     /// Save only presentation data, with no pending drag authority.
@@ -206,8 +216,9 @@ impl Panel {
         }
     }
 
-    /// Snap only inside the canvas' vertical span, using Parts' 44-point edge target.
-    fn snap(canvas: Rect, pointer: Pos2) -> Position {
+    /// Snap only inside the canvas' vertical span, using Parts' 44-point edge target. The bottom
+    /// edge takes a card only when `bottom`.
+    fn snap(canvas: Rect, pointer: Pos2, bottom: bool) -> Position {
         let bounds = canvas.shrink(FLOATING_GAP);
         if pointer.y < bounds.top() || pointer.y > bounds.bottom() {
             Position::Floating
@@ -215,6 +226,8 @@ impl Panel {
             Position::Left
         } else if pointer.x >= bounds.right() - 44.0 {
             Position::Right
+        } else if bottom && pointer.y >= bounds.bottom() - 44.0 {
+            Position::Bottom
         } else {
             Position::Floating
         }
@@ -239,7 +252,7 @@ impl Panel {
             && self.drag.take().is_some()
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            let position = Self::snap(canvas, pointer);
+            let position = Self::snap(canvas, pointer, self.bottom);
             if position != Position::Floating {
                 self.set_position(position, None);
             }
@@ -323,6 +336,10 @@ impl Panel {
             || ui.ctx().input(|i| i.key_pressed(egui::Key::Escape) || i.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(false))))
         {
             self.cancel_drag();
+        }
+        // A card that does not take the bottom edge (another workspace's) docks right instead.
+        if self.state.position == Position::Bottom && !self.bottom {
+            self.state.position = Position::Right;
         }
         let floating = self.state.position == Position::Floating;
         let area = if floating { canvas } else { dock };
@@ -412,12 +429,17 @@ impl Panel {
                             },
                         );
                         crate::automation::publish(ui, &more, format!("{scope}:position"));
+                        let bottom = self.bottom;
                         egui::Popup::menu(&more).frame(menu::frame()).show(|ui| {
                             for (position, label, key) in [
                                 (Position::Floating, "Float", "float"),
                                 (Position::Left, "Dock left", "left"),
                                 (Position::Right, "Dock right", "right"),
-                            ] {
+                                (Position::Bottom, "Dock bottom", "bottom"),
+                            ]
+                            .into_iter()
+                            .filter(move |(position, ..)| bottom || *position != Position::Bottom)
+                            {
                                 if MenuItem::new(label).named(&format!("{scope}:position:{key}")).choice(self.state.position == position).show(ui) {
                                     let offset = at - canvas.min;
                                     self.set_position(position, Some([offset.x, offset.y]));
@@ -479,15 +501,19 @@ impl Panel {
         if self.drag.is_some()
             && let Some(pointer) = ui.ctx().input(|i| i.pointer.interact_pos())
         {
-            let side = Self::snap(canvas, pointer);
+            let side = Self::snap(canvas, pointer, self.bottom);
             if side != Position::Floating {
                 // Preview the docked gap the release will produce, not the dragged card's own.
                 let docked_gap = if slot || super::PanelStyle::compact(ui.ctx()) { 0.0 } else { FLOATING_GAP };
                 let bounds = canvas.shrink(docked_gap);
-                let target = Rect::from_min_size(
-                    pos2(if side == Position::Left { bounds.left() } else { bounds.right() - width }, bounds.top()),
-                    vec2(width, bounds.height()),
-                );
+                let target = if side == Position::Bottom {
+                    Rect::from_min_max(pos2(bounds.left(), bounds.bottom() - height.min(bounds.height())), bounds.max)
+                } else {
+                    Rect::from_min_size(
+                        pos2(if side == Position::Left { bounds.left() } else { bounds.right() - width }, bounds.top()),
+                        vec2(width, bounds.height()),
+                    )
+                };
                 let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, id.with("dock_preview")));
                 p.rect_filled(target, FLOATING_RADIUS, t.accent_soft.gamma_multiply(0.7));
                 p.rect_stroke(target, FLOATING_RADIUS, Stroke::new(2.0, t.accent), StrokeKind::Inside);

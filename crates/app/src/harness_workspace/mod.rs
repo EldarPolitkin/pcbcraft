@@ -32,6 +32,8 @@ const NEW_WIRE: (u8, &str) = (20, "BK");
 /// The height of the Wires card around its rows (title, column heads, frame) and of one row.
 const WIRES_CARD: f32 = 88.0;
 const WIRES_ROW: f32 = 26.0;
+/// The height of the Wires card docked at the bottom with its rows folded away: its title row.
+const WIRES_FOLDED: f32 = 40.0;
 /// The cavity count of a connector placed with the Plug tool.
 const NEW_PLUG_CAVITIES: u64 = 4;
 /// The harness-basics parts the Covering, Clip and Label tools add.
@@ -656,9 +658,15 @@ impl PcbApp {
             state.board_pick = !state.board_pick;
             state.mate_pick = None;
         }
+        // The BOM opens in the BOM window the Schematic uses; the other outputs preview in the pane.
+        let mut bom = None;
         if let Some(index) = drawings_action.or(data_action) {
             let kind = outputs::OUTPUTS[index.min(outputs::OUTPUTS.len() - 1)].0;
-            state.output = if state.output == Some(kind) { None } else { Some(kind) };
+            if kind == "bom" {
+                bom = state.harness.map(|harness| (harness, state.variant.clone()));
+            } else {
+                state.output = if state.output == Some(kind) { None } else { Some(kind) };
+            }
         }
         if fit_action == Some(0) {
             state.fit = !state.fit;
@@ -677,6 +685,9 @@ impl PcbApp {
         ];
         for action in keyed.into_iter().flatten() {
             self.harness_tool(id, action);
+        }
+        if let Some((harness, variant)) = bom {
+            self.dialog = crate::Dialog::Bom(Box::new(crate::assembly_export::Table::for_harness(harness, variant)));
         }
         match capture_action {
             Some(0) => self.new_harness(id),
@@ -867,7 +878,14 @@ impl PcbApp {
         let Some(state) = self.views.view(id).and_then(|view| view.harness.as_ref()) else { return };
         let (Some(harness), Some(kind)) = (state.harness, state.output) else { return };
         let params = json!({"harness": harness, "kind": kind, "format": state.format(), "variant": state.variant});
-        let saved = self.session.execute(EXPORT, &params).map_err(|error| error.to_string()).and_then(|reply| {
+        if let Err(error) = self.save_harness_export(ctx, &params) {
+            self.message = Some(error);
+        }
+    }
+
+    /// Run `harness.export` with `params` and hand its file to the shared output save.
+    pub(crate) fn save_harness_export(&mut self, ctx: &egui::Context, params: &serde_json::Value) -> Result<(), String> {
+        self.session.execute(EXPORT, params).map_err(|error| error.to_string()).and_then(|reply| {
             let file = &reply["file"];
             let name = file["name"].as_str().unwrap_or("harness-bom").to_owned();
             let contents = file["contents"].as_str().unwrap_or_default();
@@ -880,10 +898,47 @@ impl PcbApp {
             let directory = self.files.project_directory(&self.session).map(std::path::Path::to_owned);
             self.file_notice = None;
             self.fabrication_exports.start_file(ctx, crate::board_outputs::Kind::Bom, name, bytes, directory)
-        });
-        if let Err(error) = saved {
-            self.message = Some(error);
+        })
+    }
+
+    /// The designators of the items selected on the active Harness pane, for the BOM window's rows.
+    pub(crate) fn harness_selection(&self, harness: Uuid) -> Vec<String> {
+        let chosen = self.views.active.harness.as_ref().filter(|state| state.harness == Some(harness)).map(State::chosen).unwrap_or_default();
+        let Some(found) = self.session.project().and_then(|project| project.harness(harness)) else { return Vec::new() };
+        let segments = found.segments.iter().map(|segment| (segment.id, found.segment_name(segment)));
+        found
+            .designated()
+            .map(|(id, designator)| (id, designator.to_owned()))
+            .chain(segments)
+            .filter(|(id, _)| chosen.contains(id))
+            .map(|(_, name)| name)
+            .collect()
+    }
+
+    /// Select on the active Harness pane the items a BOM row lists (`T1, T2, X1`, or a segment
+    /// such as `N1-N2` for a covering): the first is the selection, the rest are marked.
+    pub(crate) fn select_harness_items(&mut self, harness: Uuid, designators: &str) {
+        let Some(found) = self.session.project().and_then(|project| project.harness(harness)) else { return };
+        let mut items: Vec<Uuid> = designators
+            .split(',')
+            .map(str::trim)
+            .filter_map(|name| {
+                found
+                    .designated()
+                    .find(|(_, designator)| designator.eq_ignore_ascii_case(name))
+                    .map(|(id, _)| id)
+                    .or_else(|| found.segment(name).map(|segment| segment.id))
+            })
+            .collect();
+        let id = self.views.active.id();
+        let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()).filter(|state| state.harness == Some(harness)) else {
+            return;
+        };
+        if items.is_empty() {
+            return;
         }
+        state.selection = Some(items.remove(0));
+        state.marked = items;
     }
 
     /// Delete the plug or wires selected in pane `id` with `harness.delete_items`.
@@ -1154,7 +1209,12 @@ impl PcbApp {
         let grid_style = if self.preferences.harness_grid_visible { self.preferences.harness_grid_style } else { pcbcraft_chrome::grid::Style::Off };
         let grid_color = pcbcraft_chrome::grid::color(t.canvas_grid, self.preferences.grid_opacity_percent).unwrap_or(t.canvas_grid);
         let grid_mm = self.preferences.harness_grid_nm as f32 / 1_000_000.0;
-        let Some(mut panels) = self.views.view(id).map(|view| view.panels.clone()) else { return };
+        // The cards themselves, not a copy: a copy starts with no drag, so a card dragged by its
+        // header would stop after one frame. They go back to the view after the paint.
+        let Some(mut panels) = self.views.view_mut(id).filter(|view| view.harness.is_some()).map(|view| std::mem::take(&mut view.panels)) else {
+            return;
+        };
+        panels[crate::workspace_panels::ROUTER].allow_bottom();
         let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) else { return };
         // Show the first harness when none is chosen or the chosen one was deleted.
         if !rows.iter().any(|(harness, _)| Some(*harness) == state.harness) {
@@ -1255,6 +1315,7 @@ impl PcbApp {
                 .and_then(|reply| serde_json::from_value(reply["plugs"].clone()).ok())
                 .unwrap_or_default(),
             menu: format!("canvas_menu:{}:harness", id.0),
+            wiring: tool == Tool::Wire,
         };
         let build_layout = first_layout
             && variant.is_none()
@@ -1358,10 +1419,25 @@ impl PcbApp {
                     }
                     wires_auto = Some(placed);
                 }
-                // Docked, the card takes its share of that edge at the table's width.
+                // Docked, the card takes its share of that edge at the table's width; at the bottom
+                // it lies under the drawing, from the Browser card to a Properties card docked right.
                 let slot = slots[ROUTER];
                 let dock = match panels[ROUTER].position() {
                     workspace::panels::Position::Left => egui::Rect::from_min_max(slot.min, egui::pos2(slot.left() + width, slot.bottom())),
+                    workspace::panels::Position::Bottom => {
+                        let most = (canvas_rect.height() * 0.3).max(WIRES_CARD + WIRES_ROW);
+                        let height = if table_collapsed { WIRES_FOLDED } else { (WIRES_CARD + WIRES_ROW * harness.wires.len() as f32).min(most) };
+                        let top = (canvas_rect.bottom() - height).max(canvas_rect.top());
+                        let beside = |card: egui::Rect| card.is_positive() && card.bottom() > top;
+                        let left = if beside(browser_rect) { browser_rect.right() } else { canvas_rect.left() };
+                        let docked_right = panels[crate::workspace_panels::PROPERTIES].position() == workspace::panels::Position::Right;
+                        let right = if docked_right && beside(properties_rect) && properties_rect.left() > left + 360.0 {
+                            properties_rect.left()
+                        } else {
+                            canvas_rect.right()
+                        };
+                        egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, canvas_rect.bottom()))
+                    }
                     _ => egui::Rect::from_min_max(egui::pos2(slot.right() - width, slot.top()), slot.max),
                 };
                 let key = egui::Id::unique(("harness_wires", id.0));
@@ -1375,11 +1451,14 @@ impl PcbApp {
                 egui::Rect::NOTHING
             };
             // The drawing fits the largest part of the canvas the docked cards leave clear, and
-            // stays above a Wires card that floats in the lower half, as above a table strip.
+            // stays above a Wires card that floats where the pane put it, as above a table strip.
             let wires_floating = panels[crate::workspace_panels::ROUTER].position() == workspace::panels::Position::Floating;
             let docked = if wires_floating { egui::Rect::NOTHING } else { wires_rect };
             let mut content = workspace::catalog::uncovered(canvas_rect, &[browser_rect, properties_rect, docked]);
-            if wires_floating && wires_rect.is_positive() && wires_rect.center().y > content.center().y && wires_rect.top() - content.top() > 120.0 {
+            // Only where the pane put it: a card the user moved floats over the drawing, as the
+            // other cards do, so the drawing does not reflow under a card that is being dragged.
+            let auto_placed = wires_auto == Some(panels[crate::workspace_panels::ROUTER].saved_state());
+            if auto_placed && wires_floating && wires_rect.is_positive() && wires_rect.center().y > content.center().y && wires_rect.top() - content.top() > 120.0 {
                 content.max.y = content.max.y.min(wires_rect.top());
             }
             if let Some((kind, preview)) = &preview {
@@ -1468,7 +1547,10 @@ impl PcbApp {
             let ctx = ui.ctx().clone();
             let drawn = |item: Uuid| camera::drawn(&ctx, canvas_layer, item);
             match navigate {
-                Some(camera::Navigate::Fit) => *camera = camera::Camera::default(),
+                Some(camera::Navigate::Fit) => {
+                    *camera = camera::Camera::default();
+                    layout::refit(ui.ctx());
+                }
                 Some(camera::Navigate::Zoom(zoom)) => camera.set_zoom(zoom),
                 Some(camera::Navigate::Selection) => {
                     if let Some(item) = selection.and_then(&drawn) {
@@ -1485,7 +1567,7 @@ impl PcbApp {
             }
             let to_global = camera.to_global(drawing);
             // The grid, under the canvas: one drawing millimetre is one point on the wiring canvas.
-            let (origin, per_mm) = if laying_out { layout::grid(harness, area) } else { (area.min, 1.0) };
+            let (origin, per_mm) = if laying_out { layout::grid(ui.ctx(), harness, area) } else { (area.min, 1.0) };
             grid_step = per_mm * grid_mm * camera.zoom;
             pcbcraft_chrome::grid::paint_style(&ui.painter().with_clip_rect(canvas_rect), canvas_rect, to_global * origin, grid_step, grid_color, grid_style);
             let shown_area = ui.interact(drawing, ui.scope_id().with("harness_canvas_view"), egui::Sense::hover());
@@ -1500,14 +1582,14 @@ impl PcbApp {
             };
             if let Some(pointer) = pointer {
                 let at = to_global.inverse() * pointer;
-                pointer_um = Some(if laying_out { layout::drawing_at(harness, area, at) } else { canvas::to_um(area.min, at) });
+                pointer_um = Some(if laying_out { layout::drawing_at(ui.ctx(), harness, area, at) } else { canvas::to_um(area.min, at) });
             }
             // The docked card keeps clear of the drawn nodes, plugs and captions of the layout.
             let items: Vec<egui::Rect> = if laying_out { layout::items(ui).into_iter().map(|item| to_global * item).collect() } else { Vec::new() };
             // A pinned card stays beside its bundle, so it is drawn on the canvas layer.
             if laying_out {
                 for (segment, reply) in &pinned_cards {
-                    if let Some((at, across)) = layout::anchor(harness, area, *segment) {
+                    if let Some((at, across)) = layout::anchor(ui.ctx(), harness, area, *segment) {
                         // Within the part of the canvas the cards leave clear, so no card hides it.
                         let rect = section::beside(to_global.inverse() * content, reply, at, across);
                         canvas_action = section::show_card(&mut canvas_ui, rect, reply, true).or(canvas_action);

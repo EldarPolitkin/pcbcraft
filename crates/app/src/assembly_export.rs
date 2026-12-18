@@ -7,6 +7,10 @@
 //! as a CSV, TSV, XLSX or HTML file, and, when a board exists, the BOM and placement ZIP, whose
 //! placement file can apply one of the board's adopted assembly profiles. Every file is captured
 //! from one engine snapshot and saved through the board output export slot.
+//!
+//! The Harness workspace opens the same window on a harness (`Table::for_harness`): the rows are
+//! the engine's `harness.bom`, grouped or per part, for the full harness or one variant; a row
+//! click selects the row's items on the Harness pane, and the file is `harness.export`.
 use crate::{
     Dialog, PcbApp, Selection, board_outputs,
     editor_view::{DocumentTarget, Workspace},
@@ -49,6 +53,8 @@ const COMPARE_FILE: &str = "file";
 const PROBLEMS: &str = "problems";
 /// The heading of the problem list's message column.
 const PROBLEM_HEADER: &str = "Problem";
+/// The column of a harness BOM row that lists its designators (`T1, T2`).
+const HARNESS_DESIGNATORS: usize = 4;
 
 /// The open project: its ID, and the revision it was opened at, which differs when the same file
 /// is opened again. A new project changes only the ID.
@@ -129,6 +135,10 @@ pub(super) struct Table {
     sort: ColumnSort,
     /// The headers `sort` was chosen for. Its column means another one when they change.
     sorted: Vec<String>,
+    /// The harness whose BOM the table shows instead of the schematic's: `build` is then one of
+    /// its variants by name, a row click selects the row's items on the Harness pane, and there
+    /// is no comparison, problem list or assembly ZIP.
+    harness: Option<uuid::Uuid>,
 }
 
 impl Default for Table {
@@ -146,11 +156,23 @@ impl Default for Table {
             format: "csv".into(),
             sort: ColumnSort::default(),
             sorted: Vec::new(),
+            harness: None,
         }
     }
 }
 
 impl Table {
+    /// The table of harness `harness`, or of its `variant`: grouped rows and a TSV file, as
+    /// WireViz writes its BOM.
+    pub(super) fn for_harness(harness: uuid::Uuid, variant: Option<String>) -> Self {
+        Self { harness: Some(harness), build: variant.unwrap_or_default(), rows: "grouped".into(), format: "tsv".into(), ..Self::default() }
+    }
+
+    /// The `harness.bom` and `harness.export` parameters of the shown harness table.
+    fn harness_params(&self, harness: uuid::Uuid) -> Value {
+        json!({"harness": harness, "variant": (!self.build.is_empty()).then_some(&self.build), "grouped": self.rows == "grouped"})
+    }
+
     fn comparing(&self) -> bool {
         self.compare != COMPARE_NONE
     }
@@ -209,6 +231,12 @@ impl Table {
     /// The table's rows: the BOM, or its changes since the chosen build or file. A comparison is
     /// kept until the project or a choice changes, because a saved file is read again for each.
     fn shown(&mut self, session: &mut pcbcraft_engine::Session) -> Shown {
+        if let Some(harness) = self.harness {
+            let reply = session.execute(pcbcraft_engine::harness::commands::BOM, &self.harness_params(harness)).map_err(|error| error.to_string())?;
+            let rows: Vec<Vec<String>> = reply["rows"].as_array().map_or_else(Vec::new, |rows| rows.iter().map(strings).collect());
+            let summary = if rows.len() == 1 { "1 row".to_owned() } else { format!("{} rows", rows.len()) };
+            return Ok((strings(&reply["columns"]), rows, summary));
+        }
         if self.checking() {
             return self.problems(session);
         }
@@ -303,8 +331,19 @@ impl PcbApp {
     /// deleted parts) shows the refusal instead of rows.
     pub(super) fn bom_dialog(&mut self, ctx: &egui::Context, mut table: Box<Table>) {
         let Some(project) = self.session.snapshot() else { return };
-        let mut builds = vec![(String::new(), "Base".to_owned())];
-        builds.extend(project.assembly_variants().iter().map(|variant| (variant.id.to_string(), variant.name.clone())));
+        // A harness table lists the harness and its variants; a deleted harness closes it.
+        let harness = table.harness.map(|id| project.harness(id));
+        let mut builds = vec![(String::new(), if harness.is_some() { "Full harness" } else { "Base" }.to_owned())];
+        match harness {
+            Some(None) => return,
+            Some(Some(harness)) => {
+                builds.extend(harness.variants.iter().map(|variant| (variant.name.clone(), variant.name.clone())));
+                (table.compare, table.rows) = (COMPARE_NONE.into(), if table.rows == "parts" { "parts" } else { "grouped" }.into());
+            }
+            None => builds.extend(project.assembly_variants().iter().map(|variant| (variant.id.to_string(), variant.name.clone()))),
+        }
+        let harness = table.harness;
+        let lit = harness.map(|id| self.harness_selection(id)).unwrap_or_default();
         if !builds.iter().any(|(id, _)| *id == table.build) {
             table.build.clear();
         }
@@ -330,7 +369,7 @@ impl PcbApp {
             Err(error) => (Vec::new(), Vec::new(), Err(error.clone())),
         };
         // The BOM itself says when it has problems, so they are seen before it is exported.
-        let listing = summary.is_ok() && !table.comparing() && !table.checking();
+        let listing = summary.is_ok() && !table.comparing() && !table.checking() && harness.is_none();
         let problems = if listing { self.session.check_bom(&table.check_params()).map(|report| report.findings.len()) } else { Ok(0) };
         if table.sorted != headers {
             table.sort = ColumnSort::default();
@@ -343,7 +382,9 @@ impl PcbApp {
             .map(|(index, cells)| TableEntry {
                 key: index.to_string(),
                 cells: cells.iter().take(headers.len()).cloned().collect(),
-                selected: false,
+                // A harness row is lit when one of its items is selected on the Harness pane.
+                selected: harness.is_some()
+                    && cells.get(HARNESS_DESIGNATORS).is_some_and(|names| names.split(", ").any(|name| lit.iter().any(|item| item == name))),
                 branch: None,
                 nested: false,
             })
@@ -352,6 +393,8 @@ impl PcbApp {
         let build_options: Vec<(&str, String)> = builds.iter().map(|(id, name)| (id.as_str(), name.clone())).collect();
         let profile_options: Vec<(&str, String)> = profiles.iter().map(|(id, name)| (id.as_str(), name.clone())).collect();
         let row_options = [("parts", "Per part".to_owned()), ("grouped", "Grouped".to_owned()), (PROBLEMS, "Problems".to_owned())];
+        // A harness has no problem list here: its check is on the Analyze tab.
+        let row_options = &row_options[..if harness.is_some() { 2 } else { 3 }];
         let level_options = Level::ALL.map(|level| {
             let name = match level {
                 Level::Error => "Error",
@@ -362,14 +405,23 @@ impl PcbApp {
         });
         let compare_refs: Vec<(&str, String)> = compare_options.iter().map(|(id, name)| (id.as_str(), name.clone())).collect();
         let format_options: Vec<(&str, String)> = FORMATS.iter().map(|(key, label)| (*key, (*label).to_owned())).collect();
-        let (idle, board) = (self.bom_save_idle(), self.bom_board().is_some());
+        let (idle, board) = (self.bom_save_idle(), harness.is_none() && self.bom_board().is_some());
         let (mut export, mut assembly, mut close, mut choose) = (false, false, false, false);
         let choosing = self.bom_file.is_some();
         let mut chosen = None;
         let closing = shell::dialog_width(ctx, "bom", "Bill of materials", 1040., |ui| {
             properties::label_column(ui, ui.available_width() / 3., |ui| {
                 properties::named_choice(ui, "Build", "bom_build", &mut table.build, &build_options, crate::dialog_target!("bom", "build"));
-                properties::named_choice(ui, "Compare", "bom_compare", &mut table.compare, &compare_refs, crate::dialog_target!("bom", "compare"));
+                if harness.is_none() {
+                    properties::named_choice(
+                        ui,
+                        "Compare",
+                        "bom_compare",
+                        &mut table.compare,
+                        &compare_refs,
+                        crate::dialog_target!("bom", "compare"),
+                    );
+                }
                 if table.compare == COMPARE_FILE {
                     ui.horizontal(|ui| {
                         choose = controls::named_button(ui, !choosing, "Choose file", crate::dialog_target!("bom", "compare_file")).clicked();
@@ -380,7 +432,7 @@ impl PcbApp {
                     }
                 }
                 if !table.comparing() {
-                    properties::named_choice(ui, "Rows", "bom_rows", &mut table.rows, &row_options, crate::dialog_target!("bom", "rows"));
+                    properties::named_choice(ui, "Rows", "bom_rows", &mut table.rows, row_options, crate::dialog_target!("bom", "rows"));
                 }
                 if table.checking() {
                     for (rule, level) in Rule::ALL.into_iter().zip(&mut table.levels) {
@@ -425,8 +477,8 @@ impl PcbApp {
                 // A problem is a sentence; the other cells of the list are short.
                 let columns: Vec<_> =
                     header_refs.iter().map(|header| (*header, if checking && *header == PROBLEM_HEADER { 6. } else { 1. })).collect();
-                chosen =
-                    tables::weighted_sortable_table(ui, "bom_table", &columns, &mut table.sort, &entries, empty, height).filter(|_| table.checking());
+                chosen = tables::weighted_sortable_table(ui, "bom_table", &columns, &mut table.sort, &entries, empty, height)
+                    .filter(|_| table.checking() || harness.is_some());
                 properties::named_choice(ui, "Format", "bom_format", &mut table.format, &format_options, crate::dialog_target!("bom", "format"));
                 if board {
                     properties::named_choice(
@@ -442,7 +494,10 @@ impl PcbApp {
                     export =
                         controls::named_button(ui, idle && shown.is_ok() && !table.checking(), "Export file", crate::dialog_target!("bom", "export"))
                             .clicked();
-                    assembly = controls::named_button(ui, idle && board, "Export assembly ZIP", crate::dialog_target!("bom", "assembly")).clicked();
+                    if harness.is_none() {
+                        assembly =
+                            controls::named_button(ui, idle && board, "Export assembly ZIP", crate::dialog_target!("bom", "assembly")).clicked();
+                    }
                 });
                 close = controls::named_button(ui, true, "Close", crate::dialog_target!("bom", "close")).clicked();
             });
@@ -455,6 +510,17 @@ impl PcbApp {
         }
         if assembly {
             self.message = self.start_bom_export(ctx, &table.build, &table.profile).err();
+        }
+        if let Some(harness) = harness {
+            // A row click selects its items on the Harness pane; the window stays open, and the
+            // Schematic's remembered choices stay as they were.
+            if let Some(names) = chosen.and_then(|row| rows.get(row)?.get(HARNESS_DESIGNATORS)) {
+                self.select_harness_items(harness, names);
+            }
+            if !(close || closing) {
+                self.dialog = Dialog::Bom(table);
+            }
+            return;
         }
         let parts = chosen.and_then(|row| rows.get(row)?.get(headers.len()));
         if let Some(parts) = parts
@@ -543,6 +609,11 @@ impl PcbApp {
 
     /// Capture the shown table in the chosen format and start its save.
     fn start_bom_file(&mut self, ctx: &egui::Context, table: &Table) -> Result<(), String> {
+        if let Some(harness) = table.harness {
+            let mut params = table.harness_params(harness);
+            (params["kind"], params["format"]) = (json!("bom"), json!(table.format));
+            return self.save_harness_export(ctx, &params);
+        }
         let mut params = table.params().ok_or("Choose the BOM file to compare with.")?;
         params["format"] = json!(table.format);
         let file = if table.comparing() { self.session.export_bom_changes(&params) } else { self.session.export_bom(&params) };

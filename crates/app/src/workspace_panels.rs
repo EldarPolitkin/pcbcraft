@@ -144,13 +144,16 @@ impl PcbApp {
             Some("properties") => PROPERTIES,
             Some("preview") if view.library.is_some() => PROPERTIES,
             Some("selection_filters") if view.library.is_none() && view.definition.is_none() => FILTERS,
+            // The Harness pane's Wires card (the from-to table) uses the router card's slot.
+            Some("wires") if view.harness.is_some() => ROUTER,
             _ => return Err("That panel is unavailable in this workspace".into()),
         };
         let position = match params["position"].as_str() {
             Some("left") => Position::Left,
             Some("right") => Position::Right,
             Some("floating") => Position::Floating,
-            _ => return Err("Use left, right or floating for panel position".into()),
+            Some("bottom") if params["panel"] == "wires" => Position::Bottom,
+            _ => return Err("Use left, right or floating for panel position; the Wires card also takes bottom".into()),
         };
         let at = match (params.get("x"), params.get("y")) {
             (None, None) => None,
@@ -195,7 +198,8 @@ impl PcbApp {
 /// Inspection uses stable panel identities, with placement expressed in logical host coordinates.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn inspect(panels: &[Panel; PANEL_COUNT]) -> Value {
-    json!({"layers":panels[LAYERS].saved_state(),"properties":panels[PROPERTIES].saved_state(),"selection_filters":panels[FILTERS].saved_state()})
+    // `wires` is the slot of the Harness pane's Wires card, which another view uses for its own card.
+    json!({"layers":panels[LAYERS].saved_state(),"properties":panels[PROPERTIES].saved_state(),"selection_filters":panels[FILTERS].saved_state(),"wires":panels[ROUTER].saved_state()})
 }
 
 #[cfg(test)]

@@ -25,7 +25,11 @@ pub const COLUMNS: [&str; 7] = ["Id", "Description", "Qty", "Unit", "Designators
 
 /// A BOM row's grouping key (description, unit, manufacturer, MPN) and its total quantity in
 /// thousandths with the designators that add to it.
-type Groups = BTreeMap<(String, String, String, String), (i64, Vec<String>)>;
+type Groups = BTreeMap<Key, Row>;
+/// A row's grouping key: description, unit, manufacturer and MPN.
+type Key = (String, String, String, String);
+/// A row's total quantity in thousandths and the designators that add to it.
+type Row = (i64, Vec<String>);
 
 /// The text of `parts` joined by `", "`, skipping blanks.
 fn joined(parts: &[&str]) -> String {
@@ -107,12 +111,24 @@ fn quantity(milli: i64) -> String {
     if fraction == 0 { whole.to_string() } else { format!("{whole}.{fraction:03}").trim_end_matches('0').to_owned() }
 }
 
-/// The BOM table of `harness`, reading housing parts from `libraries`. `variant` has no effect
-/// until harness variants exist.
-pub(crate) fn grid(harness: &Harness, libraries: &Catalog) -> Grid {
+/// The BOM table of `harness`, reading housing parts from `libraries`: one row per group of equal
+/// items when `grouped`, else one row per designator.
+pub(crate) fn grid(harness: &Harness, libraries: &Catalog, grouped: bool) -> Grid {
     let mut groups = Groups::new();
+    // Per part: one entry per group key and designator, in first-seen order until sorted.
+    let mut parts: Vec<(Key, Row)> = Vec::new();
     let mut add = |description: String, unit: &str, item: &ItemPart, milli: i64, designator: &str| {
-        let (total, designators) = groups.entry((description, unit.to_owned(), item.manufacturer.clone(), item.mpn.clone())).or_default();
+        let key = (description, unit.to_owned(), item.manufacturer.clone(), item.mpn.clone());
+        let (total, designators) = if grouped {
+            groups.entry(key).or_default()
+        } else {
+            let found = parts.iter().position(|(known, (_, of))| *known == key && of[0] == designator);
+            let index = found.unwrap_or_else(|| {
+                parts.push((key, (0, vec![designator.to_owned()])));
+                parts.len() - 1
+            });
+            &mut parts[index].1
+        };
         *total = total.saturating_add(milli);
         if !designators.iter().any(|known| known == designator) {
             designators.push(designator.to_owned());
@@ -178,8 +194,10 @@ pub(crate) fn grid(harness: &Harness, libraries: &Catalog) -> Grid {
         }
         add(joined(&["Device", &frame.item.description]), "pcs", &frame.item, 1000, &frame.designator);
     }
+    parts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| natural(&a.1.1[0], &b.1.1[0])));
     let rows = groups
         .into_iter()
+        .chain(parts)
         .enumerate()
         .map(|(index, ((description, unit, manufacturer, mpn), (total, mut designators)))| {
             designators.sort_by(|a, b| natural(a, b));

@@ -70,7 +70,55 @@ struct View {
     origin: Pos2,
 }
 
+/// The view a drop was made in, kept so the drawing does not refit under the pointer after a move.
+#[derive(Clone, Copy)]
+struct Held {
+    harness: Uuid,
+    area: Rect,
+    /// The canvas that showed at the drop: the held view lasts while every point is inside it.
+    visible: Rect,
+    center: [f32; 2],
+    scale: f32,
+}
+
+/// The memory key of the held view.
+const HELD: &str = "harness_layout_held";
+
+/// Forget the held view, so the next paint fits the drawing again (the Fit button and the F key).
+pub(super) fn refit(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<Held>(egui::Id::unique(HELD)));
+}
+
 impl View {
+    /// The view of `harness` in `area`: the one held since the last drop while the area is the
+    /// same and every point is still on the canvas that showed then, else the fit.
+    fn of(ctx: &egui::Context, harness: &Harness, area: Rect) -> Self {
+        if let Some(held) = ctx.data(|data| data.get_temp::<Held>(egui::Id::unique(HELD)))
+            && held.harness == harness.id
+            && held.area == area
+        {
+            let view = Self { center: held.center, scale: held.scale, origin: area.center() };
+            let mut points =
+                harness.nodes.iter().map(|node| node.position).chain(harness.segments.iter().flat_map(|segment| segment.waypoints.iter().copied()));
+            if points.all(|point| held.visible.contains(view.screen(point))) {
+                return view;
+            }
+        }
+        Self::fit(harness, area)
+    }
+
+    /// Keep this view of `harness` in `area` for the next paints, while its points stay in `visible`.
+    fn hold(&self, ctx: &egui::Context, harness: &Harness, area: Rect, visible: Rect) {
+        let held = Held { harness: harness.id, area, visible, center: self.center, scale: self.scale };
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(HELD), held));
+    }
+
+    /// The drawing position of a screen point to the micrometre, for an item that follows the pointer.
+    fn exact(&self, point: Pos2) -> [i64; 2] {
+        let to_um = |offset: f32, center: f32| (offset / self.scale + center).round() as i64;
+        [to_um(point.x - self.origin.x, self.center[0]), to_um(point.y - self.origin.y, self.center[1])]
+    }
+
     /// Fit the node positions and segment bend points of `harness` into `area`.
     fn fit(harness: &Harness, area: Rect) -> Self {
         let points: Vec<[i64; 2]> = harness
@@ -134,8 +182,8 @@ fn line_of(harness: &Harness, view: &View, segment: &Segment) -> Option<Vec<Pos2
 
 /// The screen point halfway along segment `segment` when `harness` is laid out in `area`, and
 /// the unit vector across it toward the lower side, for a card pinned beside the bundle.
-pub(super) fn anchor(harness: &Harness, area: Rect, segment: Uuid) -> Option<(Pos2, Vec2)> {
-    let view = View::fit(harness, area);
+pub(super) fn anchor(ctx: &egui::Context, harness: &Harness, area: Rect, segment: Uuid) -> Option<(Pos2, Vec2)> {
+    let view = View::of(ctx, harness, area);
     let line = line_of(harness, &view, harness.segments.iter().find(|item| item.id == segment)?)?;
     let (at, dir) = point_on(&line, 0.5);
     let across = dir.rot90();
@@ -473,14 +521,14 @@ fn polyline(painter: &egui::Painter, line: &[Pos2], stroke: Stroke) {
 
 /// The canvas point of the drawing origin when `harness` is laid out in `area`, and the points
 /// one drawing millimetre takes there: where the grid is drawn.
-pub(super) fn grid(harness: &Harness, area: Rect) -> (Pos2, f32) {
-    let view = View::fit(harness, area);
+pub(super) fn grid(ctx: &egui::Context, harness: &Harness, area: Rect) -> (Pos2, f32) {
+    let view = View::of(ctx, harness, area);
     (view.screen([0, 0]), view.scale * 1000.0)
 }
 
 /// The drawing position in micrometres of the canvas point `at` when `harness` is laid out in `area`.
-pub(super) fn drawing_at(harness: &Harness, area: Rect, at: Pos2) -> [i64; 2] {
-    View::fit(harness, area).drawing(at)
+pub(super) fn drawing_at(ctx: &egui::Context, harness: &Harness, area: Rect, at: Pos2) -> [i64; 2] {
+    View::of(ctx, harness, area).drawing(at)
 }
 
 /// The memory key of the item boxes the last layout frame drew.
@@ -511,7 +559,51 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             t.text_dim,
         );
     }
-    let view = View::fit(harness, area);
+    let view = View::of(ui.ctx(), harness, area);
+    // The node or clip being dragged follows the pointer: this paint draws a copy of the harness
+    // with it there. The harness itself changes once, at the drop. The view stays as it is.
+    let saved = harness;
+    let (held, dropped) = (ui.ctx().dragged_id(), ui.ctx().drag_stopped_id());
+    let grabbed = |id: egui::Id| held == Some(id) || dropped == Some(id);
+    let pointer = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos()));
+    let grab_key = ui.scope_id().with("harness_grab");
+    let mut following = None;
+    if let Some(pointer) = pointer {
+        if let Some(node) = saved.nodes.iter().find(|node| grabbed(ui.scope_id().with(("harness_node", node.id)))) {
+            let home = view.screen(node.position);
+            // Where on the node it was taken, so it does not jump to the pointer.
+            let grab =
+                ui.data(|data| data.get_temp::<(Uuid, Vec2)>(grab_key)).filter(|(of, _)| *of == node.id).map(|(_, grab)| grab).unwrap_or_else(|| {
+                    let pressed = super::camera::local(ui, ui.input(|input| input.pointer.press_origin())).unwrap_or(pointer);
+                    home - pressed
+                });
+            ui.data_mut(|data| data.insert_temp(grab_key, (node.id, grab)));
+            let at = pointer + grab;
+            // Over another node the drop joins the two, so the node waits at its place.
+            let joins = saved.nodes.iter().any(|other| other.id != node.id && view.screen(other.position).distance(pointer) <= NODE * 2.0);
+            if !joins {
+                let mut copy = saved.clone();
+                if let Some(slot) = copy.nodes.iter_mut().find(|slot| slot.id == node.id) {
+                    slot.position = view.exact(at);
+                }
+                following = Some((copy, node.id, at));
+            }
+        } else if let Some(clip) = saved.clips.iter().find(|clip| grabbed(ui.scope_id().with(("harness_clip", clip.id))))
+            && let Some(segment) = saved.segments.iter().find(|segment| segment.id == clip.segment)
+            && let Some(line) = line_of(saved, &view, segment)
+        {
+            let mut copy = saved.clone();
+            if let Some(slot) = copy.clips.iter_mut().find(|slot| slot.id == clip.id) {
+                slot.at_um = (segment.length.nominal_um as f64 * f64::from(project(&line, pointer).0)).round() as i64;
+            }
+            following = Some((copy, clip.id, pointer));
+        }
+    }
+    if held.is_none() && dropped.is_none() {
+        ui.data_mut(|data| data.remove::<(Uuid, Vec2)>(grab_key));
+    }
+    let harness = following.as_ref().map_or(saved, |(copy, ..)| copy);
+    let follows = |item: Uuid| following.as_ref().is_some_and(|(_, moved, _)| *moved == item);
     // A selected plug lights the wires that end on it; a selected wire lights itself. Either dims the rest.
     let on_plug = |wire: &pcbcraft_engine::harness::model::Wire, plug: Uuid| {
         [&wire.from, &wire.to].into_iter().any(|end| matches!(end, pcbcraft_engine::harness::model::End::Cavity { plug: p, .. } if *p == plug))
@@ -696,18 +788,16 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         let run = harness.segments.iter().find(|segment| segment.id == clip.segment).and_then(|segment| Some((segment, lines.get(&segment.id)?)));
         if let Some((segment, line)) = run {
             let dropped = |end: Pos2| ((segment.length.nominal_um as f64 * f64::from(project(line, end).0)) / 1000.0).round() as i64 * 1000;
-            if response.dragged()
-                && let Some(pointer) = response.interact_pointer_pos()
-            {
-                // Preview where the clip lands on its segment.
-                let (at, dir) = point_on(line, project(line, pointer).0);
-                painter.line_segment([at - dir.rot90() * 9.0, at + dir.rot90() * 9.0], Stroke::new(3.0, t.accent));
+            if response.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             }
             if response.drag_stopped()
                 && let Some(end) = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos()))
             {
                 let at_um = dropped(end).clamp(0, segment.length.nominal_um);
-                if at_um != clip.at_um {
+                let before = saved.clips.iter().find(|item| item.id == clip.id).map_or(clip.at_um, |item| item.at_um);
+                if at_um != before {
+                    view.hold(ui.ctx(), saved, area, ui.clip_rect());
                     action = Some(Action::Command(
                         pcbcraft_engine::harness::commands::SET_ITEM,
                         serde_json::json!({"item":clip.id,"fields":{"at_um":at_um}}),
@@ -818,18 +908,23 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         if response.drag_started() {
             ui.data_mut(|data| data.insert_temp(join_key, node.id));
         }
-        if response.dragged()
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            painter.add(Shape::dashed_line(&[point, pointer], Stroke::new(2.0, t.accent), 6.0, 4.0));
-            // Where the node lands when the drag ends on no other node.
-            painter.circle_stroke(pointer, NODE, Stroke::new(2.0, t.accent));
+        if response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            // Over another node the node waits at its place and a dashed line shows the join.
+            if !follows(node.id)
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                painter.add(Shape::dashed_line(&[point, pointer], Stroke::new(2.0, t.accent), 6.0, 4.0));
+            }
         }
         if response.drag_stopped() {
             ui.data_mut(|data| data.remove::<Uuid>(join_key));
             let end = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos()));
+            // Where the node stood before the drag, and where it was taken.
+            let home = saved.nodes.iter().find(|item| item.id == node.id).map_or(point, |item| view.screen(item.position));
+            let grab = ui.data(|data| data.get_temp::<(Uuid, Vec2)>(grab_key)).filter(|(of, _)| *of == node.id).map_or(Vec2::ZERO, |(_, grab)| grab);
             let target = end.and_then(|end| {
-                harness
+                saved
                     .nodes
                     .iter()
                     .filter(|other| other.id != node.id)
@@ -838,10 +933,12 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
                     .min_by(|a, b| a.1.total_cmp(&b.1))
             });
             if let Some((other, _)) = target {
-                let drawn = ((other.position[0] - node.position[0]) as f64).hypot((other.position[1] - node.position[1]) as f64).round() as i64;
+                let from = saved.nodes.iter().find(|item| item.id == node.id).map_or(node.position, |item| item.position);
+                let drawn = ((other.position[0] - from[0]) as f64).hypot((other.position[1] - from[1]) as f64).round() as i64;
                 action = Some(Action::Join(node.name.clone(), other.name.clone(), drawn));
-            } else if let Some(end) = end.filter(|end| end.distance(point) > NODE) {
-                // Dropped on no node: the node moves there.
+            } else if let Some(end) = end.map(|end| end + grab).filter(|end| end.distance(home) > 1.0) {
+                // Dropped on no node: the node moves there, and the view stays as it is.
+                view.hold(ui.ctx(), saved, area, ui.clip_rect());
                 action = Some(Action::Moved(node.id, view.drawing(end)));
             }
         }

@@ -1557,16 +1557,21 @@ mod live {
         WindowCommand {
             id: "view.set_panel_position",
             title: "Panel Position",
-            summary: "Float or dock Layers, Properties or Selection filters in this view.",
+            summary: "Float or dock Layers, Properties or Selection filters in this view, or the Wires card of a Harness view, which also docks at the bottom.",
             params: &[
                 VIEW,
                 Param {
                     name: "panel",
                     summary: "Which contextual card",
                     required: true,
-                    kind: Kind::Choice(&["layers", "properties", "selection_filters", "preview"]),
+                    kind: Kind::Choice(&["layers", "properties", "selection_filters", "preview", "wires"]),
                 },
-                Param { name: "position", summary: "Edge anchor or floating", required: true, kind: Kind::Choice(&["left", "right", "floating"]) },
+                Param {
+                    name: "position",
+                    summary: "Edge anchor or floating",
+                    required: true,
+                    kind: Kind::Choice(&["left", "right", "floating", "bottom"]),
+                },
                 setting("x", "Floating offset from the canvas left, in logical points", Kind::Integer { min: -100000, max: 100000, step: 1 }),
                 setting("y", "Floating offset from the canvas top, in logical points", Kind::Integer { min: -100000, max: 100000, step: 1 }),
                 setting("width", "Floating Library Preview width; requires height", Kind::Integer { min: 1, max: 100000, step: 1 }),

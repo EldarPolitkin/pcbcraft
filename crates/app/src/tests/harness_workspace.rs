@@ -244,40 +244,6 @@ fn handles(h: &mut Harness<'_, PcbApp>, prefix: &str) -> Vec<String> {
 }
 
 #[test]
-fn bom_preview_lists_seven_rows_for_lookalike() {
-    let mut h = project();
-    enter(&mut h);
-    let yaml = std::fs::read_to_string(fixture("ant-lookalike.yml")).unwrap();
-    let revision = command(&mut h, LIST, json!({})).unwrap()["revision"].clone();
-    command(&mut h, "harness.import_wireviz", json!({"name":"Lead","yaml":yaml,"expected_revision":revision})).unwrap();
-    h.run();
-    live_click(&mut h, "tab:Outputs");
-    live_click(&mut h, "toolbar:Data:BOM");
-    h.run();
-    // The header and six item rows: seven table rows.
-    let rows = handles(&mut h, "harness.bom.row.");
-    assert_eq!(
-        rows,
-        [
-            "harness.bom.row.0",
-            "harness.bom.row.1",
-            "harness.bom.row.2",
-            "harness.bom.row.3",
-            "harness.bom.row.4",
-            "harness.bom.row.5",
-            "harness.bom.row.6"
-        ]
-    );
-    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
-    assert!(shown.contains(r#""bom":true"#), "{shown}");
-    // Export writes the harness.export bytes of the chosen format.
-    live_click(&mut h, "harness.bom.export");
-    let (name, bytes) = h.state().fabrication_exports.captured_file.clone().expect("the BOM was handed to the save worker");
-    assert_eq!(name, "Lead-bom.tsv");
-    assert_eq!(bytes, include_bytes!("../../../engine/tests/fixtures/harness/ant-lookalike.bom.tsv"));
-}
-
-#[test]
 fn plug_from_board_list_shows_j1() {
     let mut h = harness();
     h.state_mut().run("project.new", &json!({"create_board":true}));
@@ -874,16 +840,16 @@ fn application_shortcuts_work_in_harness_workspace() {
 fn output_preview_shows_only_on_outputs_tab() {
     let mut h = x1_t1();
     live_click(&mut h, "tab:Outputs");
-    live_click(&mut h, "toolbar:Data:BOM");
+    live_click(&mut h, "toolbar:Data:Cut list");
     h.run();
-    assert!(!handles(&mut h, "harness.bom.row.").is_empty(), "the BOM preview shows on Outputs");
+    assert!(!handles(&mut h, "harness.cut_list.row.").is_empty(), "the cut list preview shows on Outputs");
     live_click(&mut h, "tab:Capture");
     h.run();
-    assert!(handles(&mut h, "harness.bom.row.").is_empty(), "Capture hides the preview");
+    assert!(handles(&mut h, "harness.cut_list.row.").is_empty(), "Capture hides the preview");
     assert!(!handles(&mut h, "harness.canvas.cavity.X1.").is_empty(), "Capture shows the canvas");
     live_click(&mut h, "tab:Outputs");
     h.run();
-    assert!(!handles(&mut h, "harness.bom.row.").is_empty(), "Outputs shows the preview again");
+    assert!(!handles(&mut h, "harness.cut_list.row.").is_empty(), "Outputs shows the preview again");
 }
 
 /// The line segments painted on the layout canvas, with their stroke.
@@ -2712,4 +2678,221 @@ fn browser_lists_inline_parts_with_their_value_and_the_canvas_menu() {
     live_click(&mut h, &format!("browser:{view}:inline:R1"));
     h.run();
     assert!(handles(&mut h, "harness.properties.").contains(&"harness.properties.value".to_owned()));
+}
+
+/// Send one pointer event and paint one frame.
+fn pointer(h: &mut Harness<'_, PcbApp>, at: egui::Pos2, pressed: Option<bool>) {
+    h.input_mut().events.push(match pressed {
+        Some(pressed) => egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+        None => egui::Event::PointerMoved(at),
+    });
+    h.step();
+}
+
+/// Press the left button at `from` and move it to `to` over `frames` frames, the button held
+/// down. `each` runs after every frame with the frame number and where the pointer is.
+fn held_drag(
+    h: &mut Harness<'_, PcbApp>,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    frames: usize,
+    mut each: impl FnMut(&mut Harness<'_, PcbApp>, usize, egui::Pos2),
+) {
+    pointer(h, from, None);
+    pointer(h, from, Some(true));
+    for frame in 1..=frames {
+        let at = from + (to - from) * (frame as f32 / frames as f32);
+        pointer(h, at, None);
+        each(h, frame, at);
+    }
+}
+
+/// The centre of the handle `name` as a screen point.
+fn point_of(h: &mut Harness<'_, PcbApp>, name: &str) -> egui::Pos2 {
+    rect_of(h, name).center()
+}
+
+#[test]
+fn wires_card_follows_a_long_drag_and_docks_at_the_bottom() {
+    use crate::workspace_panels::ROUTER;
+    use pcbcraft_chrome::workspace::panels::Position;
+    let mut h = lookalike_layout();
+    h.set_size(egui::vec2(1280.0, 800.0));
+    h.run();
+    let position = |h: &Harness<'_, PcbApp>| h.state().views.active.panels[ROUTER].position();
+    // 24 frames with the button down: the card is under the pointer in every one of them.
+    let from = point_of(&mut h, "panel:Wires:drag");
+    let to = from + egui::vec2(-150.0, -260.0);
+    let step = (to - from).length() / 24.0;
+    held_drag(&mut h, from, to, 24, |h, frame, at| {
+        let card = point_of(h, "panel:Wires:drag");
+        assert!((card - at).length() <= step + 2.0, "frame {frame}: the card is at {card:?}, the pointer at {at:?}");
+    });
+    pointer(&mut h, to, Some(false));
+    h.run();
+    let dropped = point_of(&mut h, "panel:Wires:drag");
+    assert!((dropped - to).length() < 3.0, "the card stays where it was dropped: {dropped:?}, not {to:?}");
+    assert_eq!(position(&h), Position::Floating);
+    // Docked at the bottom the card spans the canvas under the drawing, and the rows still show.
+    live_click(&mut h, "panel:Wires:position");
+    live_click(&mut h, "panel:Wires:position:bottom");
+    h.run();
+    assert_eq!(position(&h), Position::Bottom);
+    let (pane, docked) = (h.ctx.content_rect(), rect_of(&mut h, "panel:Wires:drag"));
+    assert!(docked.top() > pane.center().y && docked.width() > 600.0, "the card lies along the bottom edge: {docked:?}");
+    let fit = format!("canvas_navigation:{}:fit", h.state().views.active.id().0);
+    let bar = rect_of(&mut h, &fit);
+    assert!(bar.bottom() <= docked.top(), "the navigation bar sits above the docked card: {bar:?} over {docked:?}");
+    assert!(!handles(&mut h, "harness.table.row.").is_empty());
+    live_click(&mut h, "panel:Wires:position");
+    live_click(&mut h, "panel:Wires:position:float");
+    h.run();
+    assert_eq!(position(&h), Position::Floating);
+    // A drag to the bottom edge docks it there; a drag off the edge floats it again.
+    let from = point_of(&mut h, "panel:Wires:drag");
+    let edge = egui::pos2(from.x, rect_of(&mut h, "harness.layout.canvas").bottom() - 20.0);
+    held_drag(&mut h, from, edge, 12, |_, _, _| {});
+    pointer(&mut h, edge, Some(false));
+    h.run();
+    assert_eq!(position(&h), Position::Bottom, "a drop on the bottom edge docks the card");
+    let from = point_of(&mut h, "panel:Wires:drag");
+    let up = from + egui::vec2(0.0, -220.0);
+    held_drag(&mut h, from, up, 12, |_, _, _| {});
+    pointer(&mut h, up, Some(false));
+    h.run();
+    assert_eq!(position(&h), Position::Floating, "a drag off the edge floats the card");
+}
+
+#[test]
+fn layout_node_and_clip_follow_the_pointer_and_the_view_keeps_still() {
+    let mut h = empty_segment();
+    let revision = h.state().session.revision();
+    let n1 = point_of(&mut h, "harness.layout.node.N1");
+    let from = point_of(&mut h, "harness.layout.node.N2");
+    let to = from + egui::vec2(-60.0, 140.0);
+    // The node is under the pointer in every frame of the drag, and no edit runs before the drop.
+    held_drag(&mut h, from, to, 20, |h, frame, at| {
+        let node = point_of(h, "harness.layout.node.N2");
+        assert!((node - at).length() < 3.0, "frame {frame}: N2 is at {node:?}, the pointer at {at:?}");
+        assert_eq!(h.state().session.revision(), revision, "frame {frame}: the drag itself edits nothing");
+        let still = point_of(h, "harness.layout.node.N1");
+        assert!((still - n1).length() < 0.5, "frame {frame}: N1 keeps its place: {still:?}");
+    });
+    pointer(&mut h, to, Some(false));
+    h.run();
+    assert_eq!(h.state().session.revision(), revision + 1, "the drop is one edit");
+    let (still, moved) = (point_of(&mut h, "harness.layout.node.N1"), point_of(&mut h, "harness.layout.node.N2"));
+    assert!((still - n1).length() < 0.5, "the view does not refit after the move: N1 went from {n1:?} to {still:?}");
+    assert!((moved - to).length() < 4.0, "N2 stays where it was dropped: {moved:?}, not {to:?}");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(inspected(&mut h)["nodes"][1]["position"], json!([1_000_000, 0]), "one move is one undo step");
+    h.run();
+    // A clip slides along its segment under the pointer.
+    harness_edit(
+        &mut h,
+        "harness.dress",
+        json!({"segment":"N1-N2","clip":{"part":{"library":"harness-basics","id":"clip-fir-tree-8-12","revision":1},"at_um":200_000}}),
+    );
+    h.run();
+    let revision = h.state().session.revision();
+    let from = point_of(&mut h, "harness.layout.clip.K1");
+    let to = from + egui::vec2(180.0, 0.0);
+    held_drag(&mut h, from, to, 12, |h, frame, at| {
+        let clip = point_of(h, "harness.layout.clip.K1");
+        assert!((clip.x - at.x).abs() < 3.0, "frame {frame}: K1 is at {clip:?}, the pointer at {at:?}");
+        assert_eq!(h.state().session.revision(), revision);
+    });
+    pointer(&mut h, to, Some(false));
+    h.run();
+    assert_eq!(h.state().session.revision(), revision + 1);
+    assert!(inspected(&mut h)["clips"][0]["at_um"].as_i64().unwrap() > 200_000);
+}
+
+#[test]
+fn harness_bom_opens_in_the_schematic_bom_window() {
+    let mut h = project();
+    enter(&mut h);
+    let yaml = std::fs::read_to_string(fixture("ant-lookalike.yml")).unwrap();
+    let revision = command(&mut h, LIST, json!({})).unwrap()["revision"].clone();
+    command(&mut h, "harness.import_wireviz", json!({"name":"Lead","yaml":yaml,"expected_revision":revision})).unwrap();
+    h.run();
+    let shown = command(&mut h, "harness.inspect", json!({"harness":"Lead"})).unwrap()["harness"].clone();
+    let plug = |name: &str| shown["plugs"].as_array().unwrap().iter().find(|plug| plug["designator"] == name).unwrap()["id"].clone();
+    live_click(&mut h, "tab:Outputs");
+    live_click(&mut h, "toolbar:Data:BOM");
+    h.run();
+    assert!(matches!(h.state().dialog, Dialog::Bom(_)), "the BOM opens in the BOM window: {:?}", h.state().dialog);
+    assert!(handles(&mut h, "harness.bom.").is_empty(), "the pane shows no second BOM table");
+    // Grouped first, as WireViz lists it; per part each designator has its row.
+    assert!(h.query_by_label("6 rows").is_some() && h.query_by_label("T1, T2").is_some());
+    live_click(&mut h, "dialog:bom:rows");
+    live_click(&mut h, "dialog:bom:rows:parts");
+    assert!(h.query_by_label("9 rows").is_some() && h.query_by_label("T1, T2").is_none());
+    live_click(&mut h, "dialog:bom:rows");
+    live_click(&mut h, "dialog:bom:rows:grouped");
+    // A row click selects the row's items on the harness canvas.
+    h.get_by_label("Connector, Ring terminal M4").click();
+    h.run();
+    assert_eq!((pane(&h)["selection"].clone(), pane(&h)["marked"].clone()), (plug("T1"), json!([plug("T2")])));
+    assert!(matches!(h.state().dialog, Dialog::Bom(_)), "the window stays open");
+    // Export file writes the harness.export bytes of the chosen format.
+    live_click(&mut h, "dialog:bom:export");
+    let (name, bytes) = h.state().fabrication_exports.captured_file.clone().expect("the BOM was handed to the save worker");
+    assert_eq!(name, "Lead-bom.tsv");
+    assert_eq!(bytes, include_bytes!("../../../engine/tests/fixtures/harness/ant-lookalike.bom.tsv"));
+    live_click(&mut h, "dialog:bom:close");
+    assert!(matches!(h.state().dialog, Dialog::None));
+}
+
+#[test]
+fn wires_connect_to_a_splice_by_tool_drag_and_end_handle() {
+    let mut h = two_open_wires();
+    harness_edit(&mut h, "harness.add_splice", json!({"wires":["W1","W2"]}));
+    h.run();
+    let splice = inspected(&mut h)["splices"][0]["id"].clone();
+    let on_splice = json!({"splice":{"splice":splice}});
+    let wire =
+        |h: &mut Harness<'_, PcbApp>, name: &str| wires(h).into_iter().find(|wire| wire["designator"] == name).unwrap_or_else(|| panic!("no {name}"));
+    // The Wire tool ends a wire on the splice, and starts one there.
+    live_click(&mut h, "toolbar:Connect:Wire");
+    live_click(&mut h, "harness.canvas.cavity.X1.3");
+    click_fresh(&mut h, "harness.canvas.splice.S1");
+    assert_eq!((wire(&mut h, "W3")["from"]["cavity"]["cavity"].clone(), wire(&mut h, "W3")["to"].clone()), (json!("3"), on_splice.clone()));
+    click_fresh(&mut h, "harness.canvas.splice.S1");
+    let pending = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(pending.contains(r#""pending":"S1""#), "{pending}");
+    click_fresh(&mut h, "harness.canvas.cavity.X1.4");
+    assert_eq!((wire(&mut h, "W4")["from"].clone(), wire(&mut h, "W4")["to"]["cavity"]["cavity"].clone()), (on_splice.clone(), json!("4")));
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(wires(&mut h).len(), 3, "one wire is one undo step");
+    h.run();
+    // With the Wire tool a drag from the splice draws a wire; the splice stays where it is.
+    let (from, to) = (center(&mut h, "harness.canvas.splice.S1"), center(&mut h, "harness.canvas.cavity.X1.4"));
+    drag(&mut h, from, to, json!({}));
+    assert_eq!(wire(&mut h, "W4")["from"], on_splice);
+    assert!(inspected(&mut h)["splices"][0].get("position").is_none(), "the splice did not move");
+    // A drag from a cavity onto the splice adds a wire to it.
+    live_click(&mut h, "toolbar:Connect:Select");
+    let (from, to) = (center(&mut h, "harness.canvas.cavity.X1.5"), center(&mut h, "harness.canvas.splice.S1"));
+    drag(&mut h, from, to, json!({}));
+    assert_eq!(wire(&mut h, "W5")["to"], on_splice);
+    // A Ctrl-drag moves the wire end on a cavity to the splice.
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:6","to":"T1","gauge":20}));
+    h.run();
+    let (from, to) = (center(&mut h, "harness.canvas.cavity.T1.1"), center(&mut h, "harness.canvas.splice.S1"));
+    drag(&mut h, from, to, json!({"ctrl":true}));
+    assert_eq!(wire(&mut h, "W6")["to"], on_splice, "W6 left T1 for S1");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(wire(&mut h, "W6")["to"].get("cavity").is_some(), "one move is one undo step");
+    h.run();
+    // The end handle of a selected wire drags onto the splice.
+    click_fresh(&mut h, "harness.canvas.wire.W6");
+    let (from, to) = (center(&mut h, "harness.canvas.end.W6.to"), center(&mut h, "harness.canvas.splice.S1"));
+    drag(&mut h, from, to, json!({}));
+    assert_eq!(wire(&mut h, "W6")["to"], on_splice, "the dragged end is on S1");
+    assert_eq!(wire(&mut h, "W6")["from"]["cavity"]["cavity"], "6", "the other end stays");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(wire(&mut h, "W6")["to"].get("cavity").is_some(), "one move is one undo step");
+    // The Wires table reads the splice as the end.
+    assert!(h.query_all_by_label("S1").count() >= 3, "W1, W2 and W3 end on S1 in the table");
 }

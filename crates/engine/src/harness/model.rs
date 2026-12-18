@@ -607,7 +607,7 @@ pub(crate) fn split_endpoint(text: &str) -> (&str, Option<&str>) {
 impl Harness {
     /// The ID and designator of every plug, wire, group, splice, clip, label, inline part, note and
     /// frame, which share one designator space.
-    pub(crate) fn designated(&self) -> impl Iterator<Item = (Uuid, &str)> + '_ {
+    pub fn designated(&self) -> impl Iterator<Item = (Uuid, &str)> + '_ {
         let plugs = self.plugs.iter().map(|plug| (plug.id, plug.designator.as_str()));
         let wires = self.wires.iter().map(|wire| (wire.id, wire.designator.as_str()));
         let groups = self.groups.iter().map(|group| (group.id, group.designator.as_str()));

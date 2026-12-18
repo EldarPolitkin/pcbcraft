@@ -342,6 +342,26 @@ fn set_wire(harness: &Harness, libraries: &Catalog, mut wire: Wire, fields: &Map
             }
             "color" => wire.color = field_text(name, value)?,
             "stripe" => wire.stripe = field_text(name, value)?,
+            // One end moves to a cavity, a splice or open; the route goes when it no longer fits.
+            "from" | "to" => {
+                let end =
+                    endpoint(harness, value.as_str().ok_or_else(|| CommandError::InvalidParams(format!("Field {name} must be an endpoint.")))?)?;
+                check_free(harness, &end, Some(wire.id))?;
+                if name == "from" {
+                    wire.from = end
+                } else {
+                    wire.to = end
+                }
+                if wire.from == wire.to {
+                    return Err(refuse("harness.same_cavity", "A wire needs two different ends; at most one may be open.".into()));
+                }
+                if !wire.path.is_empty() && super::geometry::route(harness, &wire, &wire.path).is_err() {
+                    wire.path.clear();
+                    if let Some(length) = wire.length.as_mut() {
+                        length.source = LengthSource::Typed;
+                    }
+                }
+            }
             "net" if value.is_null() => wire.net = None,
             "net" => wire.net = Some(field_text(name, value)?).filter(|net| !net.is_empty()),
             "gauge" => {
@@ -1459,7 +1479,8 @@ impl Session {
                 }
                 return Ok(reply);
             }
-            let grid = super::bom::grid(&super::variant::chosen(harness.clone(), params)?, &self.libraries);
+            let grid =
+                super::bom::grid(&super::variant::chosen(harness.clone(), params)?, &self.libraries, params["grouped"].as_bool().unwrap_or(true));
             return Ok(json!({"revision":self.revision(),"columns":grid.header,"rows":grid.rows}));
         }
         if command == INSPECT {

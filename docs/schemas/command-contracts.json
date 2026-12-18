@@ -1091,6 +1091,9 @@
       "params": {
         "additionalProperties": false,
         "properties": {
+          "grouped": {
+            "type": "boolean"
+          },
           "harness": {
             "maxLength": 200,
             "minLength": 1,
@@ -1489,6 +1492,9 @@
               "pdf"
             ],
             "type": "string"
+          },
+          "grouped": {
+            "type": "boolean"
           },
           "harness": {
             "maxLength": 200,
@@ -40333,7 +40339,8 @@
               "layers",
               "properties",
               "selection_filters",
-              "preview"
+              "preview",
+              "wires"
             ],
             "type": "string"
           },
@@ -40341,7 +40348,8 @@
             "enum": [
               "left",
               "right",
-              "floating"
+              "floating",
+              "bottom"
             ],
             "type": "string"
           },

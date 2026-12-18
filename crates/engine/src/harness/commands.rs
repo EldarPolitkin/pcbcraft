@@ -536,7 +536,7 @@ pub(crate) const COMMANDS: [Command; 42] = [
     Command {
         id: SET_ITEM,
         title: "Set Harness Item",
-        summary: "Change fields of one plug, wire, cable (or pair or shield), splice, clip, label, inline part, segment or node in one undo step. Cable, splice, clip and label fields: designator, description, manufacturer, mpn. A splice also takes position (where it stands on the wiring canvas, [x, y] in canvas micrometres; null hands it back to the canvas), a clip at_um (its point on its segment), a label text and, on a segment, at_um; a point past the segment is refused with harness.range_outside_segment. A shield also takes drain (its drain wire; null for none) and termination (a cavity such as X1:8, a splice, or open). A cable, pair or shield also takes members (the full list of its wires, and for a shield its groups too, with the rules of harness.group: harness.unknown_item, harness.pair_needs_two, harness.already_grouped). An inline part (diode or resistor) takes designator, value, description, manufacturer, mpn. Plug fields: designator, description, manufacturer, mpn, part, labels, mates (only null: it unmates the plug; harness.mate makes a mate), position (as for a splice), terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind), config (a configuration of the plug's housing part, null clears; one the part does not offer is refused with harness.unknown_config). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
+        summary: "Change fields of one plug, wire, cable (or pair or shield), splice, clip, label, inline part, segment or node in one undo step. A wire also takes from and to (one end moved to a cavity such as X1:6, a splice such as S1, or open; a cavity that holds another wire is refused with harness.cavity_in_use, and a route that no longer joins the ends is dropped). Cable, splice, clip and label fields: designator, description, manufacturer, mpn. A splice also takes position (where it stands on the wiring canvas, [x, y] in canvas micrometres; null hands it back to the canvas), a clip at_um (its point on its segment), a label text and, on a segment, at_um; a point past the segment is refused with harness.range_outside_segment. A shield also takes drain (its drain wire; null for none) and termination (a cavity such as X1:8, a splice, or open). A cable, pair or shield also takes members (the full list of its wires, and for a shield its groups too, with the rules of harness.group: harness.unknown_item, harness.pair_needs_two, harness.already_grouped). An inline part (diode or resistor) takes designator, value, description, manufacturer, mpn. Plug fields: designator, description, manufacturer, mpn, part, labels, mates (only null: it unmates the plug; harness.mate makes a mate), position (as for a splice), terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind), config (a configuration of the plug's housing part, null clears; one the part does not offer is refused with harness.unknown_config). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -594,7 +594,16 @@ pub(crate) const COMMANDS: [Command; 42] = [
         id: BOM,
         title: "List Harness BOM",
         summary: "List the harness BOM, WireViz compatible, without editing. Columns: Id, Description, Qty, Unit, Designators, Manufacturer, MPN. Equal items group into one row, ordered by description, unit, manufacturer and MPN: plugs (Connector, <type>, <n> pins; a terminal has no pin count) count one each, accessories count their quantity or one per populated, any or empty cavity, and wires (Wire, <gauge>, <color>) sum their lengths in m: the set or routed length, else the layout path between the wire's ends, else 0. A shield over wires or pairs lists as Shield, <type> in m, as long as its longest wire; a shield over a cable is part of the cable row. Quantities have up to three decimals and no trailing zeros; designators join in natural order.",
-        params: &[HARNESS, VARIANT],
+        params: &[
+            HARNESS,
+            VARIANT,
+            Param {
+                name: "grouped",
+                required: false,
+                summary: "One row per group of equal items (default true); false lists one row per designator",
+                kind: ParamKind::Flag,
+            },
+        ],
     },
     Command {
         id: PLUG_FROM_BOARD,
@@ -633,6 +642,12 @@ pub(crate) const COMMANDS: [Command; 42] = [
             ),
             param("format", true, "csv, tsv, xlsx, html or pdf, as the kind takes", Parameter::OutputFormat),
             VARIANT,
+            Param {
+                name: "grouped",
+                required: false,
+                summary: "For bom: one row per group of equal items (default true); false lists one row per designator",
+                kind: ParamKind::Flag,
+            },
         ],
     },
     Command {
@@ -852,12 +867,12 @@ pub(crate) const COMMANDS: [Command; 42] = [
     Command {
         id: MOVE_CONNECTIONS,
         title: "Move Harness Connections",
-        summary: "Move every wire end on one cavity to another cavity, in one undo step. A routed wire whose path no longer joins its ends is unrouted and keeps its length as typed. A target cavity with a wire on it is refused with harness.cavity_in_use; an unknown cavity with harness.unknown_cavity. A source with no wire changes nothing.",
+        summary: "Move every wire end on one cavity to another cavity or to a splice (such as S1), in one undo step. A routed wire whose path no longer joins its ends is unrouted and keeps its length as typed. A target cavity with a wire on it is refused with harness.cavity_in_use; an unknown cavity with harness.unknown_cavity. A source with no wire changes nothing.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
             param("from", true, "Cavity the wires leave, such as X1:6", Parameter::Endpoint),
-            param("to", true, "Cavity the wires move to, such as X1:3", Parameter::Endpoint),
+            param("to", true, "Cavity the wires move to, such as X1:3, or a splice such as S1", Parameter::Endpoint),
         ],
     },
     Command {

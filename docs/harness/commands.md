@@ -30,15 +30,15 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.add_node` | yes | `harness`, `position` (`[x, y]` µm), `at?` (plug or splice), `name?` | `node` (`id`, `designator`) |
 | `harness.add_segment` | yes | `harness`, `from`, `to` (nodes), `length_um`, `plus_um?`, `minus_um?`, `route?` | `segment` (`id`, `designator` such as `N1-N2`) |
 | `harness.split_segment` | yes | `harness`, `segment`, `at_um`, `position?`, `name?` | `node` (`id`, `designator`) |
-| `harness.move_connections` | yes | `harness`, `from`, `to` (cavities such as `X1:6`) | `revision` |
+| `harness.move_connections` | yes | `harness`, `from` (a cavity such as `X1:6`), `to` (a cavity or a splice such as `S1`) | `revision` |
 | `harness.set_waypoints` | yes | `harness`, `item` (wire or segment), `points` (`[[x, y], ...]` µm) | `revision` |
 | `harness.fit_segment` | yes | `harness`, `segment` | `revision` |
 | `harness.auto_layout` | yes | `harness` | `revision` |
 | `harness.split_wire` | yes | `harness`, `wire`, `designator?` | `wire` (`id`, `designator` of the new half) |
 | `harness.route_wire` | yes | `harness`, `wire`, `segments?` (absent: tree path; `[]`: unroute) | `revision` |
 | `harness.dress` | yes | `harness`, `segment?`, one of `covering`, `clip`, `label` | `covering` (`id`, segment name), `clip` or `label` (`id`, `designator`) |
-| `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
-| `harness.export` | no | `harness`, `kind` (`bom`, `loading_tables`, `formboard`, `test_netlist`, `cut_list`, `labels`, `wiring_pdf`, `layout_pdf`, `formboard_data`), `format` (`csv`, `tsv`, `xlsx`, `html`, `pdf`), `variant?` | `file` (`name`, `encoding`, `contents`), `pages` for a PDF |
+| `harness.bom` | no | `harness`, `variant?`, `grouped?` (default true; false lists one row per designator) | `columns`, `rows` |
+| `harness.export` | no | `harness`, `kind` (`bom`, `loading_tables`, `formboard`, `test_netlist`, `cut_list`, `labels`, `wiring_pdf`, `layout_pdf`, `formboard_data`), `format` (`csv`, `tsv`, `xlsx`, `html`, `pdf`), `variant?`, `grouped?` (for `bom`) | `file` (`name`, `encoding`, `contents`), `pages` for a PDF |
 | `harness.check` | no | `harness`, `variant?` | `rules`, `counts` (`error`, `warning`, `info`), `findings` |
 | `harness.follow_signal` | no | `harness`, one of `net`, `endpoint` (`X1:6`, `S1`), `wire` | `hops` (`kind`, `designator`, `id`, `parent`) |
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
@@ -85,7 +85,7 @@ alone build a harness whose BOM equals its WireViz import.
 | Item | Fields |
 |---|---|
 | Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity), `position` (`[x, y]` µm on the wiring canvas, null puts the card back in its column), `mates` (only null: it unmates the plug), `terminal_kind`, `config` (a configuration the part offers, null clears; else `harness.unknown_config`) |
-| Wire | `designator`, `color`, `stripe`, `idents` (up to 8 band texts), `net` (null clears), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn`, `od_um` (outer diameter, null clears), `length_um`, `plus_um`, `minus_um`, `strip_um`, `slack_um` |
+| Wire | `designator`, `color`, `stripe`, `idents` (up to 8 band texts), `net` (null clears), `from`, `to` (an endpoint: `X1:6`, `S1` or `open`), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn`, `od_um` (outer diameter, null clears), `length_um`, `plus_um`, `minus_um`, `strip_um`, `slack_um` |
 | Note | `designator`, `text`, `position`, `picture` |
 | Cable, pair, shield | `designator`, `description`, `manufacturer`, `mpn`, `members`; a shield also `drain` (a wire, null clears) and `termination` (a cavity such as `X1:8`, a splice, `open` or null) |
 | Splice | `designator`, `description`, `manufacturer`, `mpn`, `position` (`[x, y]` µm on the wiring canvas, null puts the dot back in its column) |
@@ -182,7 +182,8 @@ where the drawing shows it; the segment lengths are the true lengths.
 - `harness.delete_items` takes nodes and segments too. A node with exactly two segments merges
   them into one (summed length and tolerances, the node becomes a bend point); a splice with two
   wires merges them into one wire (summed typed length).
-- `harness.move_connections` moves every wire end on one cavity to another free cavity.
+- `harness.move_connections` moves every wire end on one cavity to another free cavity or to a splice.
+- `harness.set_item` on a wire takes `from` and `to`: one end moves to a cavity (`X1:6`), a splice (`S1`) or `open`. The Wire tool, a drag from a cavity and the end handle of a selected wire all end on a splice dot too.
 - `harness.set_waypoints` sets the bend points of a segment (drawing µm) or of a wire on the
   wiring canvas (canvas µm). Bend points change only the drawing, never a length.
 - `harness.fit_segment` makes a segment drawn at its set length: the nodes on its far side move
@@ -386,6 +387,10 @@ workspace, **Analyze > Check > Board changes** lists the changes; **Apply** runs
 `harness.sync_boards`.
 
 ## BOM
+
+In the app, Outputs > Data > BOM opens the BOM window the Schematic uses (same table, sort,
+Rows: Per part or Grouped, Format and Export file); a row click selects the row's items on the
+Harness pane.
 
 `harness.bom` lists the harness BOM and `harness.export` with `kind: "bom"` returns it as a `csv`,
 `tsv`, `xlsx` or `html` file named `<harness>-bom.<format>`. Both only read. The table follows

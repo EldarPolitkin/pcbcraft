@@ -88,6 +88,8 @@ pub(crate) struct Overlay {
     pub(crate) loads: Vec<pcbcraft_engine::harness::config::PlugLoads>,
     /// The scope of the pane's right-click menu rows: `canvas_menu:<view>:harness`.
     pub(crate) menu: String,
+    /// The Wire tool is on: a splice is a wire end to click or drag from, not an item to move.
+    pub(crate) wiring: bool,
 }
 
 /// The wires that share a non-empty net or a splice with a chosen wire, the chosen ones included.
