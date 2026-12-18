@@ -1163,6 +1163,26 @@ fn layout_segment_labels_do_not_overlap() {
     }
 }
 
+#[test]
+fn layout_length_tags_keep_clear_of_dress_labels() {
+    let mut h = lookalike_layout();
+    harness_edit(&mut h, "harness.dress", json!({"segment":"N1-N2","label":{"text":"LEAD-01","at_um":100_000}}));
+    h.run();
+    let boxes = segment_label_boxes(&mut h);
+    let flag = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "L1 LEAD-01" => Some(egui::Rect::from_min_size(text.pos, text.galley.size())),
+            _ => None,
+        })
+        .expect("the label flag is painted");
+    for (text, rect) in &boxes {
+        assert!(!rect.intersects(flag), "`{text}` {rect:?} overlaps the label `L1 LEAD-01` {flag:?}");
+    }
+}
+
 /// Click segment N1-N2 of `two_wire_segment` 30 % along from N1, which selects it.
 fn select_n1_n2(h: &mut Harness<'_, PcbApp>) {
     let ((x1, y1), (x2, y2)) = (center(h, "harness.layout.node.N1"), center(h, "harness.layout.node.N2"));

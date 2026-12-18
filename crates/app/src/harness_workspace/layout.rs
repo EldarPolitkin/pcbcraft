@@ -430,6 +430,17 @@ fn label_spot(line: &[Pos2], outer: f32, name: Vec2, tag: Vec2, labels: &[Rect],
     spots.iter().find(|spot| free(avoid, spot)).or_else(|| spots.iter().find(|spot| free(labels, spot))).copied().unwrap_or_else(|| spot(0.5, 0.0))
 }
 
+/// The leader (bundle point, tip) and flag box of a label `um` along `segment`, drawn on `line`
+/// with a bundle `outer` points wide, for label text of `size`: the flag stands above the bundle.
+fn label_flag(line: &[Pos2], outer: f32, segment: &Segment, um: i64, size: Vec2) -> ((Pos2, Pos2), Rect) {
+    let (_, dir) = point_on(line, 0.5);
+    let across = dir.rot90();
+    let below = if across.y < 0.0 { -across } else { across };
+    let (at, _) = point_on(line, (um as f32 / segment.length.nominal_um.max(1) as f32).clamp(0.0, 1.0));
+    let tip = at - below * (outer / 2.0 + 14.0);
+    ((at, tip), Rect::from_min_size(tip - vec2(0.0, size.y + 4.0), size + vec2(8.0, 4.0)))
+}
+
 /// The kind of a covering on `segment` that reaches its end at node `node`, if one does.
 fn touching(segment: &Segment, node: Uuid) -> Option<CoveringKind> {
     let at_end = |covering: &&pcbcraft_engine::harness::model::Covering| {
@@ -574,6 +585,14 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         })
         .collect();
     avoid.extend(clip_boxes);
+    // The label flags too: a label sits where it is fixed on the bundle, so the tags move instead.
+    for label in harness.labels.iter().filter(|_| overlay.view.inline) {
+        let pcbcraft_engine::harness::model::LabelOn::Segment(on, um) = label.on else { continue };
+        let Some((segment, line)) = harness.segments.iter().find(|segment| segment.id == on).zip(lines.get(&on)) else { continue };
+        let text = format!("{} {}", label.designator, label.text);
+        let size = painter.layout_no_wrap(text, egui::FontId::proportional(11.0), t.text).size();
+        avoid.push(label_flag(line, widths.get(&on).copied().unwrap_or(4.0), segment, um, size).1);
+    }
     for segment in &harness.segments {
         let Some(line) = lines.get(&segment.id) else { continue };
         let fraction = |um: i64| (um as f32 / segment.length.nominal_um.max(1) as f32).clamp(0.0, 1.0);
@@ -629,11 +648,9 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             if on != segment.id {
                 continue;
             }
-            let (at, _) = point_on(line, fraction(um));
-            let tip = at - below * (outer / 2.0 + 14.0);
-            painter.line_segment([at, tip], Stroke::new(1.0, t.text));
             let galley = painter.layout_no_wrap(format!("{} {}", label.designator, label.text), egui::FontId::proportional(11.0), t.text);
-            let flag = Rect::from_min_size(tip - vec2(0.0, galley.size().y + 4.0), galley.size() + vec2(8.0, 4.0));
+            let ((at, tip), flag) = label_flag(line, outer, segment, um, galley.size());
+            painter.line_segment([at, tip], Stroke::new(1.0, t.text));
             painter.rect_filled(flag, 2.0, t.accent_soft);
             painter.galley(flag.min + vec2(4.0, 2.0), galley, t.text);
         }
