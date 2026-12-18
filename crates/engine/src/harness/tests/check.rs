@@ -299,3 +299,10 @@ fn check_report_order_is_stable() {
     assert_eq!(severities, ["error", "warning", "info"], "{first:?}");
     assert_eq!(first, findings(&mut s));
 }
+
+#[test]
+fn mcp_doc_names_the_rule_count() {
+    let doc = include_str!("../../../../../docs/mcp.md");
+    let rules = crate::harness::check::RULES;
+    assert!(doc.contains(&format!("`harness.check` runs the {rules} harness rules")), "docs/mcp.md must name the {rules} rules harness.check runs");
+}

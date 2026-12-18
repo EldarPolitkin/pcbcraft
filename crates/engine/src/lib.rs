@@ -4249,6 +4249,7 @@ const CATALOG: &[Command] = &[
     harness::commands::COMMANDS[36],
     harness::commands::COMMANDS[37],
     harness::commands::COMMANDS[38],
+    harness::commands::COMMANDS[39],
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
@@ -7860,6 +7861,7 @@ impl Session {
             | harness::commands::SPLIT_SEGMENT
             | harness::commands::MOVE_CONNECTIONS
             | harness::commands::SET_WAYPOINTS
+            | harness::commands::FIT_SEGMENT
             | harness::commands::DRESS
             | harness::commands::BOM
             | harness::commands::EXPORT
@@ -9487,6 +9489,7 @@ impl Session {
                 | harness::commands::SPLIT_SEGMENT
                 | harness::commands::MOVE_CONNECTIONS
                 | harness::commands::SET_WAYPOINTS
+                | harness::commands::FIT_SEGMENT
                 | harness::commands::DRESS
                 | harness::commands::BOM
                 | harness::commands::EXPORT
@@ -9708,6 +9711,7 @@ impl Session {
             | harness::commands::SPLIT_SEGMENT
             | harness::commands::MOVE_CONNECTIONS
             | harness::commands::SET_WAYPOINTS
+            | harness::commands::FIT_SEGMENT
             | harness::commands::DRESS
             | harness::commands::SYNC_BOARDS
             | harness::commands::ADD_VARIANT

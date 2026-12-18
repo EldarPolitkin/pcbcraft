@@ -96,6 +96,7 @@ pub const HARNESS_VIEW_PARTS: &str = "harness.view.parts";
 pub const HARNESS_VIEW_IDS: &str = "harness.view.ids";
 pub const HARNESS_VIEW_WARNINGS: &str = "harness.view.warnings";
 pub const HARNESS_VIEW_INLINE: &str = "harness.view.inline";
+pub const HARNESS_VIEW_SCALE: &str = "harness.view.scale";
 
 // Board
 pub const BOARD_ROUTE: &str = "board.route";
@@ -454,6 +455,7 @@ pub const SHORTCUTS: &[ShortcutSpec] = &[
     spec(HARNESS_VIEW_IDS, "Harness", "Show IDs", &["I"], Scope::Harness),
     spec(HARNESS_VIEW_WARNINGS, "Harness", "Show warnings", &["E"], Scope::Harness),
     spec(HARNESS_VIEW_INLINE, "Harness", "Show inline items", &["U"], Scope::Harness),
+    spec(HARNESS_VIEW_SCALE, "Harness", "Scale view (1:1 lengths)", &["Shift+S"], Scope::Harness),
     spec(LIBRARY_PLACE_PIN_PAD, "Library Editors", "Place pin / pad", &["P"], Scope::LibraryEditor),
     spec(LIBRARY_PLACE_LINE, "Library Editors", "Draw line", &["L"], Scope::LibraryEditor),
     spec(LIBRARY_PLACE_TEXT, "Library Editors", "Place text", &["T"], Scope::LibraryEditor),
@@ -2176,6 +2178,7 @@ mod tests {
         (HARNESS_VIEW_IDS, "I"),
         (HARNESS_VIEW_WARNINGS, "E"),
         (HARNESS_VIEW_INLINE, "U"),
+        (HARNESS_VIEW_SCALE, "Shift+S"),
     ];
 
     #[test]

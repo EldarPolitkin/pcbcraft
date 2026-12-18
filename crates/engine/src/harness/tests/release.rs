@@ -112,7 +112,9 @@ fn released_outputs_carry_revision() {
             "Lead-rev-A-formboard.pdf",
             "Lead-rev-A-test-netlist.csv",
             "Lead-rev-A-cut-list.csv",
-            "Lead-rev-A-labels.pdf"
+            "Lead-rev-A-labels.pdf",
+            "Lead-rev-A-wiring.pdf",
+            "Lead-rev-A-layout.pdf"
         ]
     );
     let released = crate::harness::release::as_released(&stored(&s)).unwrap();
@@ -141,6 +143,6 @@ fn release_archive_holds_the_output_set() {
     assert_eq!(name, "Lead-rev-A.zip");
     assert_eq!(bytes, s.release_archive(&json!({"harness":"Lead"})).unwrap().unwrap().1, "deterministic");
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    assert_eq!(zip.len(), 6);
+    assert_eq!(zip.len(), 8);
     assert!(zip.by_name("Lead-rev-A-formboard.pdf").is_ok());
 }

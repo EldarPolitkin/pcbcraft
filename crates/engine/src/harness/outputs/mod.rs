@@ -1,8 +1,10 @@
 //! Harness production outputs, the files `harness.export` returns: the BOM, the loading tables,
-//! the 1:1 formboard, the test netlist, the cut-and-strip list and the label sheet. Every output
+//! the 1:1 formboard and its geometry, the test netlist, the cut-and-strip list, the label sheet
+//! and the Wiring and Layout drawing sheets. Every output
 //! is built from one harness snapshot with fixed paper, ink and metadata, so the same harness
 //! always gives the same bytes.
 pub(crate) mod cutlist;
+pub(crate) mod drawing;
 pub(crate) mod formboard;
 pub(crate) mod labels;
 pub(crate) mod netlist;
@@ -61,12 +63,12 @@ pub(crate) fn export(harness: &Harness, libraries: &Catalog, kind: &str, params:
 pub(crate) fn export_tagged(harness: &Harness, libraries: &Catalog, kind: &str, params: &Value, tag: Option<&str>) -> Result<Output, CommandError> {
     let format = params["format"].as_str().unwrap_or_default();
     let stem = crate::board::assembly::stem(&harness.name, tag);
-    let title = format!("{stem}-{}", kind.replace('_', "-"));
+    let title = format!("{stem}-{}", kind.trim_end_matches("_pdf").replace('_', "-"));
     let formats: &[&str] = match kind {
         "bom" | "cut_list" => &TABLE_FORMATS,
         "loading_tables" => &["csv", "tsv", "xlsx", "html", "pdf"],
-        "formboard" | "labels" => &["pdf"],
-        "test_netlist" => &["csv"],
+        "formboard" | "labels" | "wiring_pdf" | "layout_pdf" => &["pdf"],
+        "test_netlist" | "formboard_data" => &["csv"],
         _ => return Err(refuse("harness.unknown_output", format!("No harness output {kind}."))),
     };
     if !formats.contains(&format) {
@@ -78,8 +80,14 @@ pub(crate) fn export_tagged(harness: &Harness, libraries: &Catalog, kind: &str, 
         ("cut_list", _) => table(cutlist::grid(harness)),
         ("loading_tables", "pdf") => pdf(title, tables::pages(harness, libraries)),
         ("loading_tables", _) => table(tables::grid(harness, libraries)),
-        ("formboard", _) => pdf(title, formboard::pages(harness)),
+        ("formboard", _) => pdf(title, formboard::pages(harness, libraries)),
         ("labels", _) => pdf(title, labels::pages(harness)),
+        ("wiring_pdf", _) => pdf(title, drawing::wiring_pages(harness, libraries)),
+        ("layout_pdf", _) => pdf(title, drawing::layout_pages(harness)),
+        ("formboard_data", _) => {
+            let text = formboard::data(harness, libraries).map_err(pdf_error)?;
+            Ok(Output { file: BomFile { name: format!("{title}.csv"), bytes: text.into_bytes() }, pages: None })
+        }
         _ => Ok(Output { file: BomFile { name: format!("{title}.csv"), bytes: netlist::csv(harness).into_bytes() }, pages: None }),
     }
 }

@@ -17,6 +17,47 @@ pub const MAX_PICTURE: usize = 512 * 1024;
 /// The longest note text.
 pub const MAX_NOTE: usize = 2000;
 
+/// The print colour of a wire colour code (DIN IEC 60757 two-letter codes, or a few names), as
+/// RGB. The first colour of a striped code counts; unknown codes are grey.
+pub fn wire_rgb(code: &str) -> [u8; 3] {
+    let first = code.split(['/', '-', '+']).next().unwrap_or_default().trim().to_ascii_uppercase();
+    match first.as_str() {
+        "BK" | "BLACK" => [40, 40, 40],
+        "BN" | "BROWN" => [130, 80, 40],
+        "RD" | "RED" => [220, 50, 47],
+        "OG" | "ORANGE" => [245, 140, 30],
+        "YE" | "YELLOW" => [240, 210, 40],
+        "GN" | "GREEN" => [40, 170, 70],
+        "BU" | "BLUE" => [40, 110, 220],
+        "VT" | "VIOLET" => [140, 70, 200],
+        "GY" | "GREY" | "GRAY" => [150, 150, 150],
+        "WH" | "WHITE" => [240, 240, 240],
+        "PK" | "PINK" => [240, 130, 180],
+        "TQ" | "TURQUOISE" => [40, 200, 200],
+        _ => [120, 120, 120],
+    }
+}
+
+/// The connectors that stand in the right column of the Wiring view: each one wired straight to
+/// a connector that already stands in the left column, taken in designator order.
+pub fn right_connectors(harness: &Harness) -> BTreeSet<Uuid> {
+    let mut left: BTreeSet<Uuid> = BTreeSet::new();
+    let mut right = BTreeSet::new();
+    let plug_of = |end: &End| if let End::Cavity { plug, .. } = end { Some(*plug) } else { None };
+    for plug in harness.plugs.iter().filter(|plug| plug.kind == super::model::PlugKind::Connector) {
+        let to_left = harness.wires.iter().any(|wire| match (plug_of(&wire.from), plug_of(&wire.to)) {
+            (Some(a), Some(b)) => (a == plug.id && left.contains(&b)) || (b == plug.id && left.contains(&a)),
+            _ => false,
+        });
+        if to_left {
+            right.insert(plug.id)
+        } else {
+            left.insert(plug.id)
+        };
+    }
+    right
+}
+
 /// One cavity's signal: the name and whether it came over the net from another cavity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signal {

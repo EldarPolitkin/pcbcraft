@@ -14,8 +14,8 @@ use crate::{Dialog, PcbApp, ViewId, editor_windows, keymap};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
 use pcbcraft_engine::harness::commands::{
     ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, CAVITY_LOADS, CHECK, CREATE, CROSS_SECTION,
-    DELETE_ITEMS, DRESS, EXPORT, FRAME, GROUP, MOVE_CONNECTIONS, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_WAYPOINTS,
-    SPLIT_SEGMENT, TRACE,
+    DELETE_ITEMS, DRESS, EXPORT, FIT_SEGMENT, FRAME, GROUP, MOVE_CONNECTIONS, PLUG_FROM_BOARD, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS,
+    SET_WAYPOINTS, SPLIT_SEGMENT, TRACE,
 };
 use pcbcraft_engine::harness::{Harness, model::End};
 use serde_json::json;
@@ -80,6 +80,8 @@ pub(super) enum Action {
     FrameFields(String, serde_json::Value),
     /// A note was dragged to this canvas position in micrometres, by its UUID.
     NoteMoved(Uuid, [i64; 2]),
+    /// The Fit button of a segment drawn off its length, by its UUID: move its far end to match.
+    FitSegment(Uuid),
 }
 
 /// The pointer tool of the canvas.
@@ -159,6 +161,33 @@ pub(super) struct State {
     section: Option<Uuid>,
     /// The segments whose cross-section cards are pinned beside their bundles on the layout.
     pinned: Vec<Uuid>,
+    /// The read-only replies the pane paints from, kept per revision.
+    cache: Cache,
+}
+
+/// The replies of the read-only commands the pane paints from (cavity loads, cross sections, the
+/// output preview), kept while the project revision, the harness and the variant stay the same.
+// shortcut: a library reload that keeps the revision keeps the old loads until the next edit; key on the library state too if that shows.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Cache {
+    key: Option<(u64, Uuid, Option<String>)>,
+    replies: std::collections::BTreeMap<String, Result<serde_json::Value, String>>,
+}
+
+impl Cache {
+    /// The reply named `name` for `key`, running `run` only when it is not kept yet.
+    pub(super) fn get(
+        &mut self,
+        key: (u64, Uuid, Option<String>),
+        name: String,
+        run: impl FnOnce() -> Result<serde_json::Value, String>,
+    ) -> Result<serde_json::Value, String> {
+        if self.key.as_ref() != Some(&key) {
+            self.key = Some(key);
+            self.replies.clear();
+        }
+        self.replies.entry(name).or_insert_with(run).clone()
+    }
 }
 
 impl State {
@@ -760,6 +789,7 @@ impl PcbApp {
                 self.harness_command(id, SPLIT_SEGMENT, json!({"segment":segment,"at_um":at_um,"position":position}));
             }
             Action::Waypoints(item, points) => self.harness_command(id, SET_WAYPOINTS, json!({"item":item,"points":points})),
+            Action::FitSegment(segment) => self.harness_command(id, FIT_SEGMENT, json!({"segment":segment})),
             Action::SetColor(wire, color) => self.harness_command(id, SET_ITEM, json!({"item":wire,"fields":{"color":color}})),
             Action::Layout(position) if state.tool == Tool::Node => self.harness_command(id, ADD_NODE, json!({"position":position})),
             Action::Layout(_) => (state.selection, state.marked) = (None, Vec::new()),
@@ -864,6 +894,7 @@ impl PcbApp {
         let variant = state.variant.clone();
         let (selected, pending, mut draft) = (state.harness, state.pending.clone(), state.draft.take());
         let tidy = std::mem::take(&mut state.tidy);
+        let mut cache = std::mem::take(&mut state.cache);
         let chosen = state.chosen();
         // The preview belongs to the Outputs tab; the other tabs keep the canvas.
         let output = state.output.filter(|_| state.tab == OUTPUTS_TAB);
@@ -907,17 +938,24 @@ impl PcbApp {
             warned,
             lit: shown.as_ref().filter(|_| view.net).map(|harness| section::net_lit(harness, &chosen)).unwrap_or_default(),
             traced,
-            // shortcut: the read-only cavity loads run on every painted frame, like the cross sections; cache them by revision if large harnesses make it slow.
             loads: selected
                 .filter(|_| shown.is_some())
-                .and_then(|harness| self.session.execute(CAVITY_LOADS, &json!({"harness": harness, "variant": variant})).ok())
+                .and_then(|harness| {
+                    let key = (self.session.revision(), harness, variant.clone());
+                    cache
+                        .get(key, "loads".to_owned(), || {
+                            self.session.execute(CAVITY_LOADS, &json!({"harness": harness, "variant": variant})).map_err(|error| error.to_string())
+                        })
+                        .ok()
+                })
                 .and_then(|reply| serde_json::from_value(reply["plugs"].clone()).ok())
                 .unwrap_or_default(),
         };
-        // shortcut: the read-only cross sections run on every painted frame, like the preview; cache them by revision if large harnesses make it slow.
         let mut cross_section = |segment: Uuid| {
-            let params = json!({"harness": selected, "segment": segment.to_string(), "variant": variant});
-            self.session.execute(CROSS_SECTION, &params).ok()
+            let harness = selected?;
+            let key = (self.session.revision(), harness, variant.clone());
+            let params = json!({"harness": harness, "segment": segment.to_string(), "variant": variant});
+            cache.get(key, format!("section {segment}"), || self.session.execute(CROSS_SECTION, &params).map_err(|error| error.to_string())).ok()
         };
         let card = section.and_then(&mut cross_section);
         let pinned_cards: Vec<(Uuid, serde_json::Value)> =
@@ -926,11 +964,10 @@ impl PcbApp {
         let mut picked_variant = None;
         let connectors = if board_pick { self.session.project().map(board_pick::connectors).unwrap_or_default() } else { Vec::new() };
         let mut picked = None;
-        // shortcut: the read-only preview export runs on every painted frame; cache it by revision if large harnesses make it slow.
-        let preview = output
-            .zip(selected)
-            .filter(|_| shown.is_some())
-            .map(|(kind, harness)| (kind, outputs::preview(&mut self.session, harness, kind, variant.as_deref())));
+        let preview = output.zip(selected).filter(|_| shown.is_some()).map(|(kind, harness)| {
+            let key = (self.session.revision(), harness, variant.clone());
+            (kind, cache.get(key, format!("preview {kind}"), || outputs::preview(&mut self.session, harness, kind, variant.as_deref())))
+        });
         let mut output_request = None;
         let mut clicked = None;
         let mut action = pcbcraft_chrome::empty_state::Action::None;
@@ -1043,6 +1080,7 @@ impl PcbApp {
             item_action = table.or(canvas_action);
         });
         if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+            state.cache = cache;
             state.draft = draft;
             state.segment_mm = segment_mm;
             state.label_text = label_text;
@@ -1221,4 +1259,29 @@ fn layout_bar(
 
 fn tool<'a>(icon: ToolIcon, label: &'a str, description: &'static str, enabled: bool) -> RibbonTool<'a> {
     RibbonTool { icon, label, description, shortcut: "", enabled, active: false, menu_check: None }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::Cache;
+    use serde_json::json;
+
+    #[test]
+    fn cache_runs_a_command_once_per_revision_harness_and_variant() {
+        let harness = uuid::Uuid::from_u128(7);
+        let mut cache = Cache::default();
+        let mut runs = 0;
+        let mut get = |cache: &mut Cache, revision: u64, variant: Option<&str>, name: &str| {
+            cache.get((revision, harness, variant.map(str::to_owned)), name.to_owned(), || {
+                runs += 1;
+                Ok(json!(runs))
+            })
+        };
+        assert_eq!(get(&mut cache, 1, None, "loads"), Ok(json!(1)));
+        assert_eq!(get(&mut cache, 1, None, "loads"), Ok(json!(1)), "kept for the same revision");
+        assert_eq!(get(&mut cache, 1, None, "section N1-N2"), Ok(json!(2)), "each command has its own reply");
+        assert_eq!(get(&mut cache, 2, None, "loads"), Ok(json!(3)), "a new revision runs it again");
+        assert_eq!(get(&mut cache, 2, Some("Short"), "loads"), Ok(json!(4)), "so does another variant");
+        assert_eq!(get(&mut cache, 2, Some("Short"), "section N1-N2"), Ok(json!(5)), "older replies are dropped");
+    }
 }

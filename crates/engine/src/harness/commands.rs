@@ -76,6 +76,8 @@ pub const SPLIT_SEGMENT: &str = "harness.split_segment";
 pub const MOVE_CONNECTIONS: &str = "harness.move_connections";
 /// Set the bend points of a drawn wire or segment, Batch 16.
 pub const SET_WAYPOINTS: &str = "harness.set_waypoints";
+/// Move the far side of an off-scale segment so it is drawn at its set length.
+pub const FIT_SEGMENT: &str = "harness.fit_segment";
 /// Read the cross section of one segment: its wires packed as circles, Batch 17.
 pub const CROSS_SECTION: &str = "harness.cross_section";
 /// Fill cavity signal names from a pasted column, in one undo step, Batch 18.
@@ -90,7 +92,8 @@ pub const FRAME: &str = "harness.frame";
 pub const CAVITY_LOADS: &str = "harness.cavity_loads";
 
 /// The outputs `harness.export` writes.
-pub const EXPORT_KINDS: [&str; 6] = ["bom", "loading_tables", "formboard", "test_netlist", "cut_list", "labels"];
+pub const EXPORT_KINDS: [&str; 9] =
+    ["bom", "loading_tables", "formboard", "test_netlist", "cut_list", "labels", "wiring_pdf", "layout_pdf", "formboard_data"];
 /// The file formats `harness.export` writes; each kind takes some of them.
 pub const EXPORT_FORMATS: [&str; 5] = ["csv", "tsv", "xlsx", "html", "pdf"];
 
@@ -388,7 +391,9 @@ impl Parameter {
             Self::Document => "must be the file text, 1 byte to 1 MiB",
             Self::Separator => "must be , or a tab",
             Self::Qty => "must be a count 1-1000000, or populated, cavities or empty",
-            Self::ExportKind => "harness.unknown_output: must be bom, loading_tables, formboard, test_netlist, cut_list or labels",
+            Self::ExportKind => {
+                "harness.unknown_output: must be bom, loading_tables, formboard, test_netlist, cut_list, labels, wiring_pdf, layout_pdf or formboard_data"
+            }
             Self::OutputFormat => "must be csv, tsv, xlsx, html or pdf",
             Self::Variant => "must be a variant name of up to 200 characters, or null",
             Self::Footprint => "must be a board footprint reference such as J1, or its placement ID footprint-N",
@@ -454,7 +459,7 @@ const REPLACE: Param =
     param("replace", false, "Parts the variant swaps: item UUID or designator to {part?, description?, manufacturer?, mpn?}", Parameter::Replace);
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 39] = [
+pub(crate) const COMMANDS: [Command; 40] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -613,10 +618,15 @@ pub(crate) const COMMANDS: [Command; 39] = [
     Command {
         id: EXPORT,
         title: "Export Harness Output",
-        summary: "Return one harness output as a file, without editing. bom: the harness.bom table (csv RFC 4180 with CRLF, tsv in the WireViz BOM layout, xlsx or html). loading_tables: one row per plug cavity (Plug, Cavity, Label, Wire, Gauge, Color, Contact, Seal, To) as csv, tsv, xlsx or html, or a pdf with one page per plug. formboard: a pdf at 1:1 scale tiled on A3 landscape, with crop and join marks, a 100 mm scale bar and a title block on every page; segments lie straight at their nominal length (unrouted wires at their own length). test_netlist: csv of Net, Endpoint rows, then From, To continuity pairs per net. cut_list: Wire, Spec, Gauge, Color, Cut_mm, Strip_A_mm, Strip_B_mm, Contact_A, Contact_B, Qty in machine order (spec, colour, length), lengths rounded up to the mm, as csv, tsv, xlsx or html. labels: a pdf sheet with one label per label item. Files are named <harness>-<kind>.<format> and are deterministic. A format the kind does not take is refused with harness.unsupported_format. Returns the file name, its encoding (utf-8 text, or base64 for xlsx and pdf), its contents and, for a pdf, its page count; the caller writes the file.",
+        summary: "Return one harness output as a file, without editing. bom: the harness.bom table (csv RFC 4180 with CRLF, tsv in the WireViz BOM layout, xlsx or html). loading_tables: one row per plug cavity (Plug, Cavity, Label, Wire, Gauge, Color, Contact, Seal, To) as csv, tsv, xlsx or html, or a pdf with one page per plug. formboard: a pdf at 1:1 scale on A3 landscape panels, with crop and join marks, a 100 mm scale bar and a title block on every page; segments lie straight at their nominal length (unrouted wires at their own length), turned and shifted so the fewest panels hold the drawing, and only panels with harness content print; each panel is named by row letter and column number (B3) with a key map, a cutline marks each plug end (CUT X1) and each segment label gives its minimum bend radius (R min: the largest of its coverings' part bend radius and 10 bundle diameters). test_netlist: csv of Net, Endpoint rows, then From, To continuity pairs per net. cut_list: Wire, Spec, Gauge, Color, Cut_mm, Strip_A_mm, Strip_B_mm, Contact_A, Contact_B, Qty in machine order (spec, colour, length), lengths rounded up to the mm, as csv, tsv, xlsx or html. labels: a pdf sheet with one label per label item. wiring_pdf: the Wiring view on A3 landscape with a zone border, notes and a title block from the release record (Status released or draft, Rev, Date, SHA-256 digest when released), then per-plug connection tables (Cavity, Label, Wire, Gauge, Color, Contact, Seal, To). layout_pdf: the Layout view on the same sheet, segments as bundles named with their set length and, when drawn at another length, (drawn N mm, not to scale). formboard_data: csv of the formboard geometry (kind, name, x1_mm, y1_mm, x2_mm, y2_mm, length_mm, bend_radius_mm, note) for board, panel, segment, node, plug, cutline, clip and label rows, in millimetres from the lower left of the panel grid. Files are named <harness>-<kind>.<format> (wiring_pdf and layout_pdf as <harness>-wiring.pdf and <harness>-layout.pdf) and are deterministic. A format the kind does not take is refused with harness.unsupported_format. Returns the file name, its encoding (utf-8 text, or base64 for xlsx and pdf), its contents and, for a pdf, its page count; the caller writes the file.",
         params: &[
             HARNESS,
-            param("kind", true, "Output kind: bom, loading_tables, formboard, test_netlist, cut_list or labels", Parameter::ExportKind),
+            param(
+                "kind",
+                true,
+                "Output kind: bom, loading_tables, formboard, test_netlist, cut_list, labels, wiring_pdf, layout_pdf or formboard_data",
+                Parameter::ExportKind,
+            ),
             param("format", true, "csv, tsv, xlsx, html or pdf, as the kind takes", Parameter::OutputFormat),
             VARIANT,
         ],
@@ -814,7 +824,7 @@ pub(crate) const COMMANDS: [Command; 39] = [
     Command {
         id: RELEASE,
         title: "Release Harness Revision",
-        summary: "Release the harness's current revision in one undo step: append {revision, digest, date, note} to its releases and move it to the next revision letter (A..Z, then AA). The digest is the SHA-256 of the stored harness document without its releases. Refused with harness.release_blocked, naming the error codes, while harness.check reports an error on the full harness or on any variant. Returns `release` and `files`: the full output set of the released revision (bom tsv, loading_tables pdf, formboard pdf, test_netlist csv, cut_list csv, labels pdf), named <harness>-rev-<revision>-<kind>.<format>, the formboard title block reading Rev <revision> - released <date>; the caller writes them.",
+        summary: "Release the harness's current revision in one undo step: append {revision, digest, date, note} to its releases and move it to the next revision letter (A..Z, then AA). The digest is the SHA-256 of the stored harness document without its releases. Refused with harness.release_blocked, naming the error codes, while harness.check reports an error on the full harness or on any variant. Returns `release` and `files`: the full output set of the released revision (bom tsv, loading_tables pdf, formboard pdf, test_netlist csv, cut_list csv, labels pdf, wiring_pdf pdf, layout_pdf pdf), named <harness>-rev-<revision>-<kind>.<format>, the formboard title block reading Rev <revision> - released <date> and every drawing sheet carrying the release digest; the caller writes them.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -856,6 +866,12 @@ pub(crate) const COMMANDS: [Command; 39] = [
             param("item", true, "Wire UUID or designator, or a segment as N1-N2 or its UUID", Parameter::Item),
             param("points", true, "Bend points [[x, y], ...] in micrometres, up to 64", Parameter::Points),
         ],
+    },
+    Command {
+        id: FIT_SEGMENT,
+        title: "Fit Harness Segment",
+        summary: "Make one segment drawn at its set length on the layout, in one undo step: the nodes on its far (to) side move along its last drawn piece, with the bend points of the segments among them, so the drawn length equals the nominal length. Bend points of the segment that leave no room are dropped. A segment already at its length changes nothing. An unknown segment is refused with harness.unknown_item.",
+        params: &[EXPECTED_REVISION, HARNESS, param("segment", true, "Segment as N1-N2 or its UUID", Parameter::Item)],
     },
     Command {
         id: CROSS_SECTION,

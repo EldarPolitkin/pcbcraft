@@ -788,11 +788,15 @@ wire and colour, and the part's to-scale `drawing` (outline and mating-face
 cavities, null when the part has none). It only reads.
 
 `harness.bom` lists a harness BOM in WireViz columns and `harness.export`
-returns one output as a file: `bom`, `loading_tables`, `formboard` (1:1 tiled
-A3 PDF), `test_netlist`, `cut_list` or `labels`, in the formats each takes
-(csv, tsv, xlsx, html, pdf). Both only read.
+returns one output as a file: `bom`, `loading_tables`, `formboard` (1:1 A3
+panels, only the panels with harness content), `formboard_data` (its geometry
+as csv), `test_netlist`, `cut_list`, `labels`, `wiring_pdf` or `layout_pdf`
+(the Wiring and Layout views on an A3 sheet with a zone border and a title block
+from the release record), in the formats each takes (csv, tsv, xlsx, html,
+pdf). Both only read. `harness.fit_segment` moves the far side of one segment
+so it is drawn at its set length on the layout, one undo step.
 
-`harness.check` runs the 12 harness rules (errors, warnings, info) and returns
+`harness.check` runs the 13 harness rules (errors, warnings, info) and returns
 `findings` with `code`, `severity`, `message`, `items`, `designators` and
 `location`, sorted the same way each run. It only reads.
 

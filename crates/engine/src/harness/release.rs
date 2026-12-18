@@ -12,8 +12,16 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 /// The outputs a release writes, as `harness.export` kind and format, in order.
-pub const RELEASE_OUTPUTS: [(&str, &str); 6] =
-    [("bom", "tsv"), ("loading_tables", "pdf"), ("formboard", "pdf"), ("test_netlist", "csv"), ("cut_list", "csv"), ("labels", "pdf")];
+pub const RELEASE_OUTPUTS: [(&str, &str); 8] = [
+    ("bom", "tsv"),
+    ("loading_tables", "pdf"),
+    ("formboard", "pdf"),
+    ("test_netlist", "csv"),
+    ("cut_list", "csv"),
+    ("labels", "pdf"),
+    ("wiring_pdf", "pdf"),
+    ("layout_pdf", "pdf"),
+];
 
 /// The revision after `revision`: A..Z, then AA, AB, ..., ZZ, AAA. Anything but capital letters restarts at A.
 pub fn next_revision(revision: &str) -> String {

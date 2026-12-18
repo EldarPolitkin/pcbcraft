@@ -45,7 +45,7 @@ pub(crate) fn contact(harness: &Harness, end: &End) -> String {
 
 /// The rows of one plug, without the Plug column: cavity, label, wire, gauge, colour, contact,
 /// seal (the housing's cavity plug on a plugged cavity) and the wire's far end.
-fn plug_rows(harness: &Harness, libraries: &Catalog, plug: &Plug) -> Vec<Vec<String>> {
+pub(super) fn plug_rows(harness: &Harness, libraries: &Catalog, plug: &Plug) -> Vec<Vec<String>> {
     plug.cavities
         .iter()
         .map(|cavity| {

@@ -1,5 +1,5 @@
-//! The output previews of the Outputs tab: Drawings (formboard, labels) and Data (BOM, loading
-//! tables, test netlist, cut list). Each shows a preview, a format choice and Export, which saves
+//! The output previews of the Outputs tab: Drawings (wiring, layout, formboard, labels) and Data
+//! (BOM, loading tables, test netlist, cut list, formboard data). Each shows a preview, a format choice and Export, which saves
 //! the `harness.export` file through the shared output save, like the BOM of the Manufacturing
 //! workspace. The previews and the export are read-only commands, the same ones MCP runs.
 use egui::{RichText, Ui};
@@ -7,16 +7,19 @@ use pcbcraft_engine::harness::commands::{BOM, EXPORT};
 use serde_json::{Value, json};
 
 /// Each output: its `harness.export` kind, ribbon button, tooltip and formats, default first.
-pub(super) const OUTPUTS: [(&str, &str, &str, &[&str]); 6] = [
+pub(super) const OUTPUTS: [(&str, &str, &str, &[&str]); 9] = [
+    ("wiring_pdf", "Wiring", "Preview the wiring drawing and export it as an A3 PDF with its title block and connection tables", &["pdf"]),
+    ("layout_pdf", "Layout", "Preview the layout drawing and export it as an A3 PDF with its title block", &["pdf"]),
     ("formboard", "Formboard", "Preview the 1:1 formboard and export it as a tiled A3 PDF", &["pdf"]),
     ("labels", "Labels", "Preview the label sheet and export it as a PDF", &["pdf"]),
     ("bom", "BOM", "Show the harness BOM and export it as CSV, TSV, XLSX or HTML", &["tsv", "csv", "xlsx", "html"]),
     ("loading_tables", "Loading tables", "Show the cavity loading table of each plug and export it", &["pdf", "tsv", "csv", "xlsx", "html"]),
     ("test_netlist", "Test netlist", "Show the nets and continuity pairs for the tester and export them as CSV", &["csv"]),
     ("cut_list", "Cut list", "Show the cut-and-strip list in machine order and export it", &["csv", "tsv", "xlsx", "html"]),
+    ("formboard_data", "Formboard data", "Show the formboard geometry in board millimetres and export it as CSV for a plotter", &["csv"]),
 ];
 /// How many of [`OUTPUTS`] are drawings; the rest are data.
-pub(super) const DRAWINGS: usize = 2;
+pub(super) const DRAWINGS: usize = 4;
 
 /// The formats `kind` takes, default first.
 pub(super) fn formats(kind: &str) -> &'static [&'static str] {
@@ -41,7 +44,7 @@ pub(super) fn preview(session: &mut pcbcraft_engine::Session, harness: uuid::Uui
     }
     let format = match kind {
         "loading_tables" | "cut_list" => "tsv",
-        "test_netlist" => "csv",
+        "test_netlist" | "formboard_data" => "csv",
         _ => "pdf",
     };
     let reply = session.execute(EXPORT, &json!({"harness": harness, "kind": kind, "format": format, "variant": variant})).map_err(error)?;
@@ -53,7 +56,9 @@ pub(super) fn preview(session: &mut pcbcraft_engine::Session, harness: uuid::Uui
         }
         "csv" => json!({"text": contents}),
         _ => json!({"text": format!("{}: {} page(s), {}", reply["file"]["name"].as_str().unwrap_or_default(), reply["pages"], match kind {
-            "formboard" => "A3 landscape at 1:1, tiled, with crop and join marks and a 100 mm scale bar on every page. Print at 100 % (actual size).",
+            "formboard" => "A3 landscape at 1:1, only the panels with content, with panel references, cutlines, join marks and a 100 mm scale bar on every page. Print at 100 % (actual size).",
+            "wiring_pdf" => "A3 landscape wiring drawing with a zone border, the title block and a connection table per plug.",
+            "layout_pdf" => "A3 landscape layout drawing with a zone border, the title block and the segment lengths.",
             _ => "A4, one 60 x 20 mm label per label item.",
         })}),
     })

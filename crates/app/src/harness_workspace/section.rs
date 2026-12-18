@@ -6,7 +6,8 @@
 //! toggles `harness.view.<name>`.
 use super::{Action, canvas::wire_color};
 use crate::keymap::{
-    HARNESS_VIEW_DASH, HARNESS_VIEW_FIT, HARNESS_VIEW_IDS, HARNESS_VIEW_INLINE, HARNESS_VIEW_NET, HARNESS_VIEW_PARTS, HARNESS_VIEW_WARNINGS,
+    HARNESS_VIEW_DASH, HARNESS_VIEW_FIT, HARNESS_VIEW_IDS, HARNESS_VIEW_INLINE, HARNESS_VIEW_NET, HARNESS_VIEW_PARTS, HARNESS_VIEW_SCALE,
+    HARNESS_VIEW_WARNINGS,
 };
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use pcbcraft_engine::harness::{Harness, check::cross_section_milli, model::End};
@@ -41,18 +42,20 @@ pub(crate) struct Toggles {
     pub(crate) warnings: bool,
     /// Show inline items: splices, clips and labels.
     pub(crate) inline: bool,
+    /// Hatch the layout segments drawn off their length, each with a Fit button.
+    pub(crate) scale: bool,
 }
 
 impl Default for Toggles {
     fn default() -> Self {
-        Self { net: false, dash: true, parts: true, ids: true, warnings: true, inline: true }
+        Self { net: false, dash: true, parts: true, ids: true, warnings: true, inline: true, scale: false }
     }
 }
 
 impl Toggles {
     /// The toggles for `app.inspect_editor`.
     pub(crate) fn inspect(&self) -> Value {
-        json!({"net":self.net,"dash":self.dash,"parts":self.parts,"ids":self.ids,"warnings":self.warnings,"inline":self.inline})
+        json!({"net":self.net,"dash":self.dash,"parts":self.parts,"ids":self.ids,"warnings":self.warnings,"inline":self.inline,"scale":self.scale})
     }
 
     /// Flip the toggle of key action `action`; false for an action that is not a toggle.
@@ -64,6 +67,7 @@ impl Toggles {
             HARNESS_VIEW_IDS => &mut self.ids,
             HARNESS_VIEW_WARNINGS => &mut self.warnings,
             HARNESS_VIEW_INLINE => &mut self.inline,
+            HARNESS_VIEW_SCALE => &mut self.scale,
             _ => return false,
         };
         *field = !*field;
@@ -274,7 +278,7 @@ pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool) ->
 }
 
 /// The view toggle row, in order: its key action, label and what it does.
-const TOGGLES: [(&str, &str, &str); 7] = [
+const TOGGLES: [(&str, &str, &str); 8] = [
     (HARNESS_VIEW_FIT, "Fit", "Fit the whole harness in view"),
     (HARNESS_VIEW_NET, "Net", "Light every wire on the selected wire's net"),
     (HARNESS_VIEW_DASH, "Dash", "Draw unrouted wires dashed"),
@@ -282,6 +286,7 @@ const TOGGLES: [(&str, &str, &str); 7] = [
     (HARNESS_VIEW_IDS, "IDs", "Show designators and segment names"),
     (HARNESS_VIEW_WARNINGS, "Warnings", "Mark items with check findings"),
     (HARNESS_VIEW_INLINE, "Inline", "Show splices, clips and labels"),
+    (HARNESS_VIEW_SCALE, "Scale", "Hatch segments drawn off their length, with a Fit button on each"),
 ];
 
 /// Paint the view toggle row at the bottom right of `area`; returns the key action clicked.
@@ -294,6 +299,7 @@ pub(super) fn show_toggles(ui: &mut Ui, area: Rect, view: &Toggles, keys: &crate
         HARNESS_VIEW_IDS => view.ids,
         HARNESS_VIEW_WARNINGS => view.warnings,
         HARNESS_VIEW_INLINE => view.inline,
+        HARNESS_VIEW_SCALE => view.scale,
         _ => false,
     };
     let mut clicked = None;
@@ -333,6 +339,6 @@ mod tests {
         for (action, ..) in TOGGLES {
             assert_eq!(view.flip(action), action != HARNESS_VIEW_FIT, "{action}");
         }
-        assert_eq!(view.inspect(), json!({"net":true,"dash":false,"parts":false,"ids":false,"warnings":false,"inline":false}));
+        assert_eq!(view.inspect(), json!({"net":true,"dash":false,"parts":false,"ids":false,"warnings":false,"inline":false,"scale":true}));
     }
 }

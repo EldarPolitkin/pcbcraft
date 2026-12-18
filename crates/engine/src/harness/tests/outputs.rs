@@ -100,7 +100,7 @@ fn loading_table_x1_lookalike_golden() {
 #[test]
 fn formboard_pdf_is_one_to_one() {
     let session = six_metres();
-    let pages = formboard::pages(&stored(&session)).unwrap();
+    let pages = formboard::pages(&stored(&session), &crate::library::sources::Catalog::bundled()).unwrap();
     assert!(!pages.is_empty());
     for (index, page) in pages.iter().enumerate() {
         let found = bars(page.ink(), formboard::BAR_WIDTH);
@@ -112,7 +112,7 @@ fn formboard_pdf_is_one_to_one() {
 #[test]
 fn formboard_tiles_long_segment_over_pages() {
     let session = six_metres();
-    let pages = formboard::pages(&stored(&session)).unwrap();
+    let pages = formboard::pages(&stored(&session), &crate::library::sources::Catalog::bundled()).unwrap();
     assert_eq!(pages.len(), (6000.0 / formboard::USABLE_MM[0]).ceil() as usize);
     let join = format!("{:.5} w\n", formboard::JOIN_WIDTH);
     for (index, page) in pages.iter().enumerate() {
@@ -135,7 +135,7 @@ fn formboard_uses_draft_when_unreleased() {
 #[test]
 fn formboard_draws_unrouted_wires_at_their_length() {
     // The look-alike has no topology: its wires lie straight at their typed length, the 6 m one tiled.
-    let pages = formboard::pages(&stored(&lookalike())).unwrap();
+    let pages = formboard::pages(&stored(&lookalike()), &crate::library::sources::Catalog::bundled()).unwrap();
     assert!(pages.len() >= (6000.0 / formboard::USABLE_MM[0]).ceil() as usize, "{} pages", pages.len());
 }
 

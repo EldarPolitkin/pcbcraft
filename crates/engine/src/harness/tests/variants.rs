@@ -61,10 +61,15 @@ fn add_variant_omits_wire_from_bom_and_outputs() {
     assert!(!file["contents"].as_str().unwrap().contains("W2"));
     let cut = export(&mut s, "cut_list", "csv", Some("Short"))["file"]["contents"].as_str().unwrap().to_owned();
     assert!(cut.contains("W1,") && !cut.contains("W2,"), "{cut}");
-    let full = crate::harness::outputs::formboard::pages(s.snapshot().unwrap().harnesses().next().unwrap()).unwrap();
+    let full =
+        crate::harness::outputs::formboard::pages(s.snapshot().unwrap().harnesses().next().unwrap(), &crate::library::sources::Catalog::bundled())
+            .unwrap();
     let short = s.snapshot().unwrap().harnesses().next().unwrap().for_variant("Short").unwrap();
     assert!(short.wires.iter().all(|wire| wire.designator != "W2"));
-    assert!(crate::harness::outputs::formboard::pages(&short).unwrap().len() < full.len(), "the 6 m W2 leaves the formboard");
+    assert!(
+        crate::harness::outputs::formboard::pages(&short, &crate::library::sources::Catalog::bundled()).unwrap().len() < full.len(),
+        "the 6 m W2 leaves the formboard"
+    );
     let inspected = apply(&mut s, INSPECT, json!({"variant":"Short"})).unwrap();
     assert_eq!(inspected["harness"]["wires"].as_array().unwrap().len(), 1);
     // One undo step removes the variant.

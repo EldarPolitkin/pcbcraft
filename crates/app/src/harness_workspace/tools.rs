@@ -4,7 +4,7 @@ use super::{ADD_PLUG, ADD_SPLICE, ANALYZE_TAB, GROUP, LAYOUT_TAB, NEW_PLUG_CAVIT
 use crate::keymap::{
     self, HARNESS_CABLE, HARNESS_CHECK, HARNESS_CLIP, HARNESS_COVERING, HARNESS_LABEL, HARNESS_MEASURE, HARNESS_NODE, HARNESS_PAIR, HARNESS_PLUG,
     HARNESS_ROUTE, HARNESS_SEGMENT, HARNESS_SELECT, HARNESS_SPLICE, HARNESS_TERMINAL, HARNESS_TRACE, HARNESS_VIEW_DASH, HARNESS_VIEW_FIT,
-    HARNESS_VIEW_IDS, HARNESS_VIEW_INLINE, HARNESS_VIEW_NET, HARNESS_VIEW_PARTS, HARNESS_VIEW_WARNINGS, HARNESS_WIRE,
+    HARNESS_VIEW_IDS, HARNESS_VIEW_INLINE, HARNESS_VIEW_NET, HARNESS_VIEW_PARTS, HARNESS_VIEW_SCALE, HARNESS_VIEW_WARNINGS, HARNESS_WIRE,
 };
 use crate::{PcbApp, ViewId};
 use serde_json::json;
@@ -12,9 +12,10 @@ use uuid::Uuid;
 
 /// The editable Harness key actions in dispatch order: the shifted chords first, because an
 /// unshifted binding also matches a shifted key.
-const KEYS: [&str; 22] = [
+const KEYS: [&str; 23] = [
     HARNESS_PAIR,
     HARNESS_TRACE,
+    HARNESS_VIEW_SCALE,
     HARNESS_PLUG,
     HARNESS_TERMINAL,
     HARNESS_WIRE,
@@ -182,12 +183,15 @@ pub(crate) mod ribbon {
         ("toolbar:Check:Trace", HARNESS_TRACE),
         ("toolbar:Check:Board changes", REVIEW_BOARDS),
         ("toolbar:Fit:Fit", INSPECT),
+        ("toolbar:Drawings:Wiring", EXPORT),
+        ("toolbar:Drawings:Layout", EXPORT),
         ("toolbar:Drawings:Formboard", EXPORT),
         ("toolbar:Drawings:Labels", EXPORT),
         ("toolbar:Data:BOM", EXPORT),
         ("toolbar:Data:Loading tables", EXPORT),
         ("toolbar:Data:Test netlist", EXPORT),
         ("toolbar:Data:Cut list", EXPORT),
+        ("toolbar:Data:Formboard data", EXPORT),
         ("toolbar:Release:Release revision", RELEASE),
         ("toolbar:Variant:New variant", ADD_VARIANT),
         ("toolbar:Layout:Split", "view.split"),

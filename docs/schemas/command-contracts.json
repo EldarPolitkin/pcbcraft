@@ -1481,7 +1481,10 @@
               "formboard",
               "test_netlist",
               "cut_list",
-              "labels"
+              "labels",
+              "wiring_pdf",
+              "layout_pdf",
+              "formboard_data"
             ],
             "type": "string"
           },
@@ -1497,6 +1500,33 @@
           "harness",
           "kind",
           "format"
+        ],
+        "type": "object"
+      }
+    },
+    "harness.fit_segment": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "segment": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "harness",
+          "segment"
         ],
         "type": "object"
       }

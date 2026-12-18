@@ -57,22 +57,8 @@ const PINOUT_WIDTH: f32 = 200.0;
 /// The painted colour of a wire colour code (DIN IEC 60757 two-letter codes, or a few names).
 /// Unknown codes paint grey.
 pub(crate) fn wire_color(code: &str) -> Color32 {
-    let first = code.split(['/', '-', '+']).next().unwrap_or_default().trim().to_ascii_uppercase();
-    match first.as_str() {
-        "BK" | "BLACK" => Color32::from_rgb(40, 40, 40),
-        "BN" | "BROWN" => Color32::from_rgb(130, 80, 40),
-        "RD" | "RED" => Color32::from_rgb(220, 50, 47),
-        "OG" | "ORANGE" => Color32::from_rgb(245, 140, 30),
-        "YE" | "YELLOW" => Color32::from_rgb(240, 210, 40),
-        "GN" | "GREEN" => Color32::from_rgb(40, 170, 70),
-        "BU" | "BLUE" => Color32::from_rgb(40, 110, 220),
-        "VT" | "VIOLET" => Color32::from_rgb(140, 70, 200),
-        "GY" | "GREY" | "GRAY" => Color32::from_rgb(150, 150, 150),
-        "WH" | "WHITE" => Color32::from_rgb(240, 240, 240),
-        "PK" | "PINK" => Color32::from_rgb(240, 130, 180),
-        "TQ" | "TURQUOISE" => Color32::from_rgb(40, 200, 200),
-        _ => Color32::from_rgb(120, 120, 120),
-    }
+    let [r, g, b] = pcbcraft_engine::harness::wiring::wire_rgb(code);
+    Color32::from_rgb(r, g, b)
 }
 
 /// A plug card as drawn: its rect, the way its wires leave (a unit step right, left, down or up)
@@ -212,45 +198,28 @@ fn card_size(plug: &Plug, across: bool, pills: usize) -> Vec2 {
     }
 }
 
+/// A part pill: the item description, its MPN, whether a rule picked it, and the count it takes.
+type Pill = (String, String, bool, u32);
+
 /// The part pills of a plug's loads: one per item description and pick (automatic or by hand),
 /// in load order, with the count it takes.
-fn pill_groups(loads: &pcbcraft_engine::harness::config::PlugLoads) -> Vec<(String, bool, u32)> {
-    let mut groups: Vec<(String, bool, u32)> = Vec::new();
+fn pill_groups(loads: &pcbcraft_engine::harness::config::PlugLoads) -> Vec<Pill> {
+    let mut groups: Vec<Pill> = Vec::new();
     for load in loads.accessories.iter().chain(loads.cavities.iter().flat_map(|cavity| cavity.loads.iter())) {
-        match groups.iter_mut().find(|(text, auto, _)| *text == load.item.description && *auto == load.auto) {
-            Some(group) => group.2 += load.qty,
-            None => groups.push((load.item.description.clone(), load.auto, load.qty)),
+        match groups.iter_mut().find(|(text, _, auto, _)| *text == load.item.description && *auto == load.auto) {
+            Some(group) => group.3 += load.qty,
+            None => groups.push((load.item.description.clone(), load.item.mpn.clone(), load.auto, load.qty)),
         }
     }
     groups
-}
-
-/// The connectors that stand in the right column: each one wired straight to a connector that
-/// already stands in the left column, taken in designator order.
-fn right_connectors(harness: &Harness) -> BTreeSet<Uuid> {
-    let mut left: BTreeSet<Uuid> = BTreeSet::new();
-    let mut right = BTreeSet::new();
-    let plug_of = |end: &End| if let End::Cavity { plug, .. } = end { Some(*plug) } else { None };
-    for plug in harness.plugs.iter().filter(|plug| plug.kind == PlugKind::Connector) {
-        let to_left = harness.wires.iter().any(|wire| match (plug_of(&wire.from), plug_of(&wire.to)) {
-            (Some(a), Some(b)) => (a == plug.id && left.contains(&b)) || (b == plug.id && left.contains(&a)),
-            _ => false,
-        });
-        if to_left {
-            right.insert(plug.id)
-        } else {
-            left.insert(plug.id)
-        };
-    }
-    right
 }
 
 /// Where each plug card sits: connectors in the left column with their wires leaving right,
 /// terminals and connectors wired to the left column in the right column with their wires leaving
 /// left, each turned by its own rotation, in designator order, wrapping to a new column pair when
 /// a column is full.
-fn layout(harness: &Harness, area: Rect, pills: &BTreeMap<Uuid, Vec<(String, bool, u32)>>) -> BTreeMap<Uuid, Card> {
-    let right = right_connectors(harness);
+fn layout(harness: &Harness, area: Rect, pills: &BTreeMap<Uuid, Vec<Pill>>) -> BTreeMap<Uuid, Card> {
+    let right = pcbcraft_engine::harness::wiring::right_connectors(harness);
     let mut cards = BTreeMap::new();
     // Room above the first card for a frame's header bar.
     let top = area.top() + MARGIN + if harness.frames.is_empty() { 0.0 } else { FRAME_BAR + 6.0 };
@@ -581,7 +550,7 @@ pub(super) fn show(
     if harness.plugs.is_empty() {
         painter.text(area.center(), egui::Align2::CENTER_CENTER, "Add a plug from Capture > Place", egui::FontId::proportional(14.0), t.text_dim);
     }
-    let pills: BTreeMap<Uuid, Vec<(String, bool, u32)>> =
+    let pills: BTreeMap<Uuid, Vec<Pill>> =
         overlay.loads.iter().filter(|_| view.parts).map(|loads| (loads.plug, pill_groups(loads))).filter(|(_, groups)| !groups.is_empty()).collect();
     let boxes = layout(harness, area, &pills);
     let frames = frame_rects(harness, &boxes);
@@ -954,7 +923,7 @@ pub(super) fn show(
             continue;
         }
         let top = card.rect.top() + HEADER + ROW * plug.cavities.len() as f32 + 2.0;
-        for (index, (text, auto, count)) in groups.iter().enumerate() {
+        for (index, (text, mpn, auto, count)) in groups.iter().enumerate() {
             let pill = Rect::from_min_size(Pos2::new(card.rect.left() + 6.0, top + PILL * index as f32), vec2(card.rect.width() - 12.0, PILL - 3.0));
             let edge = Stroke::new(1.0, t.text_dim);
             if *auto {
@@ -963,17 +932,18 @@ pub(super) fn show(
             } else {
                 painter.rect_stroke(pill, 7.0, edge, egui::StrokeKind::Inside);
             }
-            painter.with_clip_rect(pill.shrink(2.0)).text(
-                pill.left_center() + vec2(6.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                format!("{count} x {text}"),
-                egui::FontId::proportional(10.0),
-                t.text_dim,
-            );
+            // The short form (the MPN, or the description) on one row, cut with an ellipsis where the pill ends.
+            let short = format!("{count} x {}", if mpn.is_empty() { text } else { mpn });
+            let mut job = egui::text::LayoutJob::simple_singleline(short, egui::FontId::proportional(10.0), t.text_dim);
+            job.wrap =
+                egui::text::TextWrapping { max_width: pill.width() - 12.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            let galley = painter.layout_job(job);
+            painter.galley(pill.left_center() + vec2(6.0, -galley.size().y / 2.0), galley, t.text_dim);
             let response = ui.interact(pill, ui.scope_id().with(("harness_pill", plug.id, index)), Sense::hover());
             let pick = if *auto { "auto" } else { "hand" };
             pcbcraft_chrome::automation::publish(ui, &response, format!("harness.canvas.pill.{}.{pick}.{text}", plug.designator));
-            response.on_hover_text(if *auto { "Picked by the part configuration" } else { "Set by hand" });
+            let full = if mpn.is_empty() { format!("{count} x {text}") } else { format!("{count} x {text} ({mpn})") };
+            response.on_hover_text(format!("{full}\n{}", if *auto { "Picked by the part configuration" } else { "Set by hand" }));
         }
     }
     for note in &harness.notes {

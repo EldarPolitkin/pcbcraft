@@ -2,9 +2,9 @@
 use super::{
     commands::{
         ADD_ACCESSORY, ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CAVITY_LOADS, CHECK, CREATE,
-        CROSS_SECTION, DELETE, DELETE_ITEMS, DRESS, EXPORT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM, MOVE_CONNECTIONS,
-        PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_VARIANT, SET_WAYPOINTS, SPLIT_SEGMENT,
-        SYNC_BOARDS, TRACE,
+        CROSS_SECTION, DELETE, DELETE_ITEMS, DRESS, EXPORT, FIT_SEGMENT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE, MAX_UM,
+        MOVE_CONNECTIONS, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_VARIANT, SET_WAYPOINTS,
+        SPLIT_SEGMENT, SYNC_BOARDS, TRACE,
     },
     model::{
         Accessory, Cavity, Clip, Covering, CoveringKind, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource,
@@ -1130,7 +1130,7 @@ fn new_name(project: &Project, params: &Value, renamed: Option<Uuid>) -> Result<
 impl Session {
     /// Run a harness edit (`create`, `rename`, `delete`, `add_plug`, `add_wire`, `set_item`,
     /// `delete_items`, `add_accessory`, `import_wireviz`, `import_fromto`, `plug_from_board`, `mate`,
-    /// `group`, `add_splice`, `set_cavity`, `set_signals`, `add_inline`, `add_note`, `frame`, `add_node`, `add_segment`, `route_wire`, `split_segment`, `move_connections`, `set_waypoints`, `dress`, `sync_boards`, `add_variant`,
+    /// `group`, `add_splice`, `set_cavity`, `set_signals`, `add_inline`, `add_note`, `frame`, `add_node`, `add_segment`, `route_wire`, `split_segment`, `move_connections`, `set_waypoints`, `fit_segment`, `dress`, `sync_boards`, `add_variant`,
     /// `set_variant`, `release`) as one undo step. An edit that changes nothing publishes nothing. The
     /// project adopts the folder layout on its first harness.
     pub(crate) fn edit_harness(&mut self, command: &str, params: &Value) -> Result<(), CommandError> {
@@ -1163,8 +1163,8 @@ impl Session {
                 original.group_candidate()?.with_harness(harness)
             }
             ADD_PLUG | ADD_WIRE | SET_ITEM | DELETE_ITEMS | ADD_ACCESSORY | IMPORT_FROMTO | PLUG_FROM_BOARD | MATE | GROUP | ADD_SPLICE
-            | SET_CAVITY | ADD_NODE | ADD_SEGMENT | ROUTE_WIRE | SPLIT_SEGMENT | MOVE_CONNECTIONS | SET_WAYPOINTS | DRESS | SYNC_BOARDS
-            | ADD_VARIANT | SET_VARIANT | RELEASE | SET_SIGNALS | ADD_INLINE | ADD_NOTE | FRAME => {
+            | SET_CAVITY | ADD_NODE | ADD_SEGMENT | ROUTE_WIRE | SPLIT_SEGMENT | MOVE_CONNECTIONS | SET_WAYPOINTS | FIT_SEGMENT | DRESS
+            | SYNC_BOARDS | ADD_VARIANT | SET_VARIANT | RELEASE | SET_SIGNALS | ADD_INLINE | ADD_NOTE | FRAME => {
                 let id = resolve(original, params)?;
                 let Some(harness) = original.harness(id) else { return Err(CommandError::InvalidParams("Unknown harness.".into())) };
                 let mut next = match command {
@@ -1195,6 +1195,7 @@ impl Session {
                     SPLIT_SEGMENT => super::drawing::split_segment(harness, params)?,
                     MOVE_CONNECTIONS => super::drawing::move_connections(harness, params)?,
                     SET_WAYPOINTS => super::drawing::set_waypoints(harness, params)?,
+                    FIT_SEGMENT => super::drawing::fit_segment(harness, params)?,
                     DRESS => dress(harness, &self.libraries, params)?,
                     SYNC_BOARDS => super::sync::apply(original, harness),
                     ADD_VARIANT => super::variant::add(harness, params)?,

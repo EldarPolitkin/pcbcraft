@@ -30,6 +30,20 @@ fn polyline(harness: &Harness, segment: &Segment) -> Vec<[Um; 2]> {
     points
 }
 
+/// The drawn length of `segment` on the layout, through its bend points, in micrometres.
+pub fn drawn_um(harness: &Harness, segment: &Segment) -> Um {
+    let points = polyline(harness, segment);
+    points.windows(2).map(|pair| ((pair[1][0] - pair[0][0]) as f64).hypot((pair[1][1] - pair[0][1]) as f64)).sum::<f64>().round() as Um
+}
+
+/// Whether a segment is drawn off scale on the layout: its drawn length strays from its nominal
+/// length by more than 10 %, or by more than its tolerance when that is wider.
+pub fn off_scale(harness: &Harness, segment: &Segment) -> bool {
+    let nominal = segment.length.nominal_um;
+    let slack = (nominal / 10).max(segment.length.plus_um.max(segment.length.minus_um));
+    nominal > 0 && (drawn_um(harness, segment) - nominal).abs() > slack
+}
+
 /// The point at `fraction` (0 to 1) of a polyline's drawn length, and the index of the piece it
 /// falls on (the bend points before it are `points[1..=index]`).
 fn along(points: &[[Um; 2]], fraction: f64) -> ([Um; 2], usize) {
@@ -190,6 +204,58 @@ pub(super) fn set_waypoints(harness: &Harness, params: &Value) -> Result<Harness
         }
     } else {
         return Err(refuse("harness.unknown_item", format!("No wire or segment {reference} in this harness.")));
+    }
+    Ok(next)
+}
+
+/// The harness after `harness.fit_segment`: the nodes on the segment's far (`to`) side, found
+/// without crossing back through its near node, move along its last drawn piece with the bend
+/// points of the segments among them, so the segment is drawn at its nominal length. Bend points
+/// that leave the last piece no room are dropped. Already at its length: unchanged.
+pub(super) fn fit_segment(harness: &Harness, params: &Value) -> Result<Harness, CommandError> {
+    let reference = params["segment"].as_str().unwrap_or_default();
+    let segment =
+        harness.segment(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No segment {reference} in this harness.")))?.clone();
+    let target = segment.length.nominal_um as f64;
+    if (drawn_um(harness, &segment) as f64 - target).abs() <= 1.0 || target <= 0.0 {
+        return Ok(harness.clone());
+    }
+    let piece = |a: [Um; 2], b: [Um; 2]| ((b[0] - a[0]) as f64).hypot((b[1] - a[1]) as f64);
+    let mut fitted = segment.clone();
+    let mut points = polyline(harness, &fitted);
+    let mut before: f64 = points.windows(2).rev().skip(1).map(|pair| piece(pair[0], pair[1])).sum();
+    if before >= target {
+        fitted.waypoints.clear();
+        points = polyline(harness, &fitted);
+        before = 0.0;
+    }
+    let [start, end] = [points[points.len() - 2], points[points.len() - 1]];
+    let length = piece(start, end);
+    let unit = if length > 0.0 { [(end[0] - start[0]) as f64 / length, (end[1] - start[1]) as f64 / length] } else { [1.0, 0.0] };
+    let reach = target - before;
+    let goal = [start[0] as f64 + unit[0] * reach, start[1] as f64 + unit[1] * reach];
+    let delta = [goal[0].round() as Um - end[0], goal[1].round() as Um - end[1]];
+    let mut far = BTreeSet::from([segment.to]);
+    let mut queue = vec![segment.to];
+    while let Some(id) = queue.pop() {
+        for other in harness.segments.iter().filter(|item| item.id != segment.id) {
+            for (here, next) in [(other.from, other.to), (other.to, other.from)] {
+                if here == id && next != segment.from && far.insert(next) {
+                    queue.push(next);
+                }
+            }
+        }
+    }
+    let mut next = harness.clone();
+    for node in next.nodes.iter_mut().filter(|node| far.contains(&node.id)) {
+        node.position = [node.position[0] + delta[0], node.position[1] + delta[1]];
+    }
+    for item in next.segments.iter_mut() {
+        if item.id == segment.id {
+            item.waypoints = fitted.waypoints.clone();
+        } else if far.contains(&item.from) && far.contains(&item.to) {
+            item.waypoints.iter_mut().for_each(|point| *point = [point[0] + delta[0], point[1] + delta[1]]);
+        }
     }
     Ok(next)
 }

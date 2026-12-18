@@ -276,7 +276,7 @@ impl PcbApp {
             let next = pcbcraft_engine::harness::release::next_revision(&found.revision);
             ui.label(format!("Release {} revision {}; the harness then moves to revision {next}.", found.name, found.revision));
             let summary = if errors.is_empty() {
-                ui.label("Check: no errors. The release saves the BOM, loading tables, formboard, test netlist, cut list and labels.")
+                ui.label("Check: no errors. The release saves the BOM, loading tables, formboard, test netlist, cut list, labels and the Wiring and Layout sheets.")
             } else {
                 ui.label(shell::error(format!("Check: {} error(s). Fix them, then release.", errors.len())))
             };

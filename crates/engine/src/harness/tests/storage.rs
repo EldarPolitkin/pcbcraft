@@ -170,5 +170,5 @@ fn contracts_json_lists_every_harness_command() {
     let catalog: std::collections::BTreeSet<&str> =
         crate::catalog().iter().map(|command| command.id).filter(|id| id.starts_with("harness.")).collect();
     assert_eq!(listed, catalog);
-    assert_eq!(catalog.len(), 39, "{catalog:?}");
+    assert_eq!(catalog.len(), 40, "{catalog:?}");
 }

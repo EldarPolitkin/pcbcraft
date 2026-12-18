@@ -1231,11 +1231,12 @@ fn view_toggles_run_from_their_buttons_and_keys() {
             "harness.view.parts",
             "harness.view.ids",
             "harness.view.warnings",
-            "harness.view.inline"
+            "harness.view.inline",
+            "harness.view.scale"
         ]
     );
     let view = |h: &mut Harness<'_, PcbApp>| pane_state(&crate::window_commands::inspect_editor(h.state()))["view"].clone();
-    assert_eq!(view(&mut h), json!({"net":false,"dash":true,"parts":true,"ids":true,"warnings":true,"inline":true}));
+    assert_eq!(view(&mut h), json!({"net":false,"dash":true,"parts":true,"ids":true,"warnings":true,"inline":true,"scale":false}));
     live_click(&mut h, "harness.view.ids");
     assert_eq!(view(&mut h)["ids"], false);
     // The I key turns IDs back on; each toggle has its own key.
@@ -1482,4 +1483,64 @@ fn pinout_pin_lights_in_wire_color_on_selection() {
     assert!(circles_in(&h, lit).contains(&orange), "the selected wire's pin fills in its colour");
     let other = rect_of(&mut h, "harness.pinout.X3.2");
     assert!(!circles_in(&h, other).contains(&crate::harness_workspace::canvas::wire_color("GY")), "an unselected pin stays unlit");
+}
+
+#[test]
+fn part_pill_text_fits_its_pill() {
+    let mut h = lookalike_wiring();
+    let pills = handles(&mut h, "harness.canvas.pill.");
+    assert!(pills.len() >= 3, "{pills:?}");
+    let texts: Vec<(egui::Pos2, f32)> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text().contains(" x ") => Some((text.pos, text.galley.size().x)),
+            _ => None,
+        })
+        .collect();
+    for name in pills {
+        let pill = rect_of(&mut h, &name);
+        let inside: Vec<_> = texts.iter().filter(|(pos, _)| pill.contains(*pos)).collect();
+        assert_eq!(inside.len(), 1, "{name}: one text in the pill");
+        let (pos, width) = inside[0];
+        assert!(pos.x + width <= pill.right() - 2.0, "{name}: the text runs {:.1} px past the pill", pos.x + width - pill.right());
+    }
+}
+
+#[test]
+fn outputs_wiring_button_writes_file_through_export() {
+    output_button_writes_export("Drawings", "Wiring", "wiring_pdf", "pdf");
+}
+
+#[test]
+fn outputs_layout_button_writes_file_through_export() {
+    output_button_writes_export("Drawings", "Layout", "layout_pdf", "pdf");
+}
+
+#[test]
+fn outputs_formboard_data_button_writes_file_through_export() {
+    output_button_writes_export("Data", "Formboard data", "formboard_data", "csv");
+}
+
+#[test]
+fn scale_view_hatches_off_scale_segments_and_fits_one() {
+    let mut h = lookalike_layout();
+    let amber = crate::harness_workspace::layout::OFF_SCALE;
+    let hatched = |h: &Harness<'_, PcbApp>| layout_lines(h).iter().filter(|(_, stroke)| stroke.color == amber).count();
+    assert!(handles(&mut h, "harness.layout.fit.").is_empty(), "no Fit buttons with the scale view off");
+    assert_eq!(hatched(&h), 0);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::S);
+    pump(&mut h);
+    assert_eq!(pane_state(&crate::window_commands::inspect_editor(h.state()))["view"]["scale"], true);
+    assert_eq!(handles(&mut h, "harness.layout.fit."), ["harness.layout.fit.N1-N2", "harness.layout.fit.N2-N3", "harness.layout.fit.N2-N4"]);
+    assert!(hatched(&h) > 0, "off-scale segments carry the warning hatch");
+    live_click(&mut h, "harness.layout.fit.N2-N4");
+    h.run();
+    assert_eq!(handles(&mut h, "harness.layout.fit."), ["harness.layout.fit.N1-N2", "harness.layout.fit.N2-N3"]);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    h.run();
+    assert_eq!(handles(&mut h, "harness.layout.fit.").len(), 3, "the fit is one undo step");
+    live_click(&mut h, "harness.view.scale");
+    assert!(handles(&mut h, "harness.layout.fit.").is_empty());
 }

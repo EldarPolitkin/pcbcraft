@@ -27,6 +27,8 @@ use uuid::Uuid;
 
 /// The dashes of a segment no wire runs through.
 pub(crate) const EMPTY: Color32 = Color32::from_rgb(128, 128, 128);
+/// The warning hatch of a segment drawn off its length, in the scale view.
+pub(crate) const OFF_SCALE: Color32 = Color32::from_rgb(232, 160, 32);
 /// How much an item outside the lit selection keeps of its colour.
 pub(crate) const DIM: f32 = 0.25;
 /// A branch point with no covering at it.
@@ -550,6 +552,8 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     // A second pass for the names, length tags and dress marks, so no bundle paints over them.
     // Names and tags keep clear of each other, and of the node marks where there is room.
     let mut labels: Vec<Rect> = Vec::new();
+    // The length tag of each segment drawn off its length, where the scale view puts its Fit button.
+    let mut off_scale: Vec<(&Segment, Rect)> = Vec::new();
     let mut avoid: Vec<Rect> =
         harness.nodes.iter().map(|node| Rect::from_center_size(view.screen(node.position), vec2(NODE * 4.0, NODE * 4.0))).collect();
     // The clip marks and their names, so no bundle name or length tag lands on them.
@@ -592,6 +596,18 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         avoid.extend([name_box, rect]);
         painter.rect_filled(rect, 3.0, t.panel);
         painter.galley(rect.min + vec2(4.0, 2.0), galley, t.text);
+        if overlay.view.scale && pcbcraft_engine::harness::drawing::off_scale(harness, segment) {
+            // An amber hatch across the bundle: the drawing is not to scale here.
+            for pair in line.windows(2) {
+                let (along, length) = ((pair[1] - pair[0]).normalized(), (pair[1] - pair[0]).length());
+                let reach = along.rot90() * (outer / 2.0 + 3.0);
+                for step in (0..).map(|step| 4.0 + step as f32 * 9.0).take_while(|step| *step < length) {
+                    let at = pair[0] + along * step;
+                    painter.line_segment([at - reach - along * 3.0, at + reach + along * 3.0], Stroke::new(1.5, OFF_SCALE));
+                }
+            }
+            off_scale.push((segment, rect));
+        }
         if overlay.view.warnings && overlay.warned.contains(&segment.id) {
             painter.circle_filled(rect.right_top(), 4.0, WARNING);
         }
@@ -632,6 +648,13 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         }
     }
     let mut action = None;
+    for (segment, tag) in off_scale {
+        let fit = ui.put(Rect::from_min_size(tag.right_top() + vec2(4.0, 0.0), vec2(30.0, tag.height())), egui::Button::new("Fit").small());
+        pcbcraft_chrome::automation::publish(ui, &fit, format!("harness.layout.fit.{}", harness.segment_name(segment)));
+        if fit.on_hover_text("Move the far end so the drawn length matches the nominal length").clicked() {
+            action = Some(Action::FitSegment(segment.id));
+        }
+    }
     // The node a node drag started on, kept across frames.
     let join_key = ui.scope_id().with("harness_join");
     let joining = ui.data(|data| data.get_temp::<Uuid>(join_key));

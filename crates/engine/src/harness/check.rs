@@ -79,7 +79,7 @@ impl Report {
 }
 
 /// The fixed fields of native part `part`, or none when it does not resolve.
-fn fields(libraries: &Catalog, part: &DefinitionRef) -> Option<BTreeMap<String, PartValue>> {
+pub(crate) fn fields(libraries: &Catalog, part: &DefinitionRef) -> Option<BTreeMap<String, PartValue>> {
     let key = Reference { library: part.library.clone(), id: part.id.clone(), revision: part.revision };
     libraries.resolve_part(&key).ok().map(|resolved| resolved.definition.fixed_parameters.clone())
 }
@@ -93,7 +93,7 @@ fn integer(fields: &BTreeMap<String, PartValue>, name: &str) -> Option<i64> {
 }
 
 /// A length field in metres, as micrometres.
-fn length(fields: &BTreeMap<String, PartValue>, name: &str) -> Option<Um> {
+pub(crate) fn length(fields: &BTreeMap<String, PartValue>, name: &str) -> Option<Um> {
     match fields.get(name)? {
         PartValue::Quantity { value, unit } if unit == "m" => super::library::metres_to_um(value),
         _ => None,

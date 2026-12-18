@@ -32,10 +32,11 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.split_segment` | yes | `harness`, `segment`, `at_um`, `position?`, `name?` | `node` (`id`, `designator`) |
 | `harness.move_connections` | yes | `harness`, `from`, `to` (cavities such as `X1:6`) | `revision` |
 | `harness.set_waypoints` | yes | `harness`, `item` (wire or segment), `points` (`[[x, y], ...]` µm) | `revision` |
+| `harness.fit_segment` | yes | `harness`, `segment` | `revision` |
 | `harness.route_wire` | yes | `harness`, `wire`, `segments?` (absent: tree path; `[]`: unroute) | `revision` |
 | `harness.dress` | yes | `harness`, `segment?`, one of `covering`, `clip`, `label` | `covering` (`id`, segment name), `clip` or `label` (`id`, `designator`) |
 | `harness.bom` | no | `harness`, `variant?` | `columns`, `rows` |
-| `harness.export` | no | `harness`, `kind` (`bom`, `loading_tables`, `formboard`, `test_netlist`, `cut_list`, `labels`), `format` (`csv`, `tsv`, `xlsx`, `html`, `pdf`), `variant?` | `file` (`name`, `encoding`, `contents`), `pages` for a PDF |
+| `harness.export` | no | `harness`, `kind` (`bom`, `loading_tables`, `formboard`, `test_netlist`, `cut_list`, `labels`, `wiring_pdf`, `layout_pdf`, `formboard_data`), `format` (`csv`, `tsv`, `xlsx`, `html`, `pdf`), `variant?` | `file` (`name`, `encoding`, `contents`), `pages` for a PDF |
 | `harness.check` | no | `harness`, `variant?` | `rules`, `counts` (`error`, `warning`, `info`), `findings` |
 | `harness.follow_signal` | no | `harness`, one of `net`, `endpoint` (`X1:6`, `S1`), `wire` | `hops` (`kind`, `designator`, `id`, `parent`) |
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
@@ -176,6 +177,10 @@ where the drawing shows it; the segment lengths are the true lengths.
 - `harness.move_connections` moves every wire end on one cavity to another free cavity.
 - `harness.set_waypoints` sets the bend points of a segment (drawing µm) or of a wire on the
   wiring canvas (canvas µm). Bend points change only the drawing, never a length.
+- `harness.fit_segment` makes a segment drawn at its set length: the nodes on its far side move
+  along its last drawn piece, with the bend points of the segments among them. A segment is off
+  scale when its drawn length strays more than 10 % (or its tolerance, when wider) from its set
+  length; the Layout view's 1:1 mode hatches those and offers **Fit**.
 - A length field in the app reads sums and units: `40 + 30 + 40`, `1m 20cm`, `5' 3"` (a bare
   number is mm).
 - `harness.route_wire` puts a wire on segments. With no `segments` it takes the one tree path
@@ -366,7 +371,7 @@ a format choice and **Export...**.
 ## Production outputs
 
 `harness.export` writes every output from one harness snapshot, named `<harness>-<kind>.<format>`
-(`_` in the kind becomes `-`). It only reads, and the same harness gives the same bytes (no time
+(`_` in the kind becomes `-`; `wiring_pdf` and `layout_pdf` drop `_pdf`). It only reads, and the same harness gives the same bytes (no time
 stamp). A format the kind does not take is refused with `harness.unsupported_format`, an unknown
 kind with `harness.unknown_output`. Text files are UTF-8 with CRLF line ends; XLSX and PDF come back
 base64, and a PDF reply adds `pages`.
@@ -375,7 +380,10 @@ base64, and a PDF reply adds `pages`.
 |---|---|---|
 | `bom` | csv, tsv, xlsx, html | The BOM below. |
 | `loading_tables` | pdf, csv, tsv, xlsx, html | One row per plug cavity: `Plug`, `Cavity`, `Label`, `Wire`, `Gauge`, `Color`, `Contact`, `Seal`, `To`. The PDF has one A4 page per plug. |
-| `formboard` | pdf | The harness at 1:1, tiled on A3 landscape. |
+| `formboard` | pdf | The harness at 1:1 on A3 landscape panels; only panels with harness content print. |
+| `formboard_data` | csv | `kind,name,x1_mm,y1_mm,x2_mm,y2_mm,length_mm,bend_radius_mm,note` rows for the board, each printed panel, segments, nodes, plugs, cutlines, clips and labels, in mm from the lower left of the panel grid. |
+| `wiring_pdf` | pdf | The Wiring view on an A3 sheet, then the per-plug connection tables. |
+| `layout_pdf` | pdf | The Layout view on an A3 sheet, each segment named with its set length. |
 | `test_netlist` | csv | `Net, Endpoint` rows, a blank line, then `From, To` continuity pairs. |
 | `cut_list` | csv, tsv, xlsx, html | `Wire`, `Spec`, `Gauge`, `Color`, `Cut_mm`, `Strip_A_mm`, `Strip_B_mm`, `Contact_A`, `Contact_B`, `Qty`. |
 | `labels` | pdf | One 60 x 20 mm label per label item, on A4. |
@@ -385,10 +393,21 @@ base64, and a PDF reply adds `pages`.
 - **Seal**: the housing's cavity plug on a plugged cavity.
 - **Formboard**: each segment lies straight at its nominal length, in the direction of its two
   node positions; separate trees stack downward. Wires with a length and no route lie straight
-  below, one per row, so a WireViz import without topology still has a formboard. Plugs, coverings,
-  clips and labels sit where they are. Every page has crop marks, join marks with the number of
-  the page that continues on each inner edge, a 100 mm scale bar and a title block (name, revision,
-  `released <date>` or `draft`, page n of m). Print at 100 % and check the bar measures 100 mm.
+  below, one per row, so a WireViz import without topology still has a formboard. Coverings,
+  clips and labels sit where they are. At a plug end a dashed cutline reads `CUT X1` and the plug
+  sits beyond it. Each segment label gives `R min`: the largest of its coverings' part bend radius
+  and 10 bundle diameters. The drawing is turned (5° steps) and shifted (quarter panels) so the
+  fewest panels hold it, and only those print. A panel is named by row letter and column number
+  (`B3`). Every page has crop marks, join marks naming the printed panel that continues on each
+  edge, a key map of the printed panels, a 100 mm scale bar and a title block (name, revision,
+  `released <date>` or `draft`, page n of m, panel, and the SHA-256 digest when released). Print at
+  100 % and check the bar measures 100 mm.
+- **Wiring and Layout sheets**: A3 landscape with the default sheet frame: zone border (columns
+  1-8, rows A-F) and a title block with the revision, `Status` (`released` or `draft`), the release
+  date and, when released, `SHA-256 <digest>`. The Wiring sheet draws the plug cards, splices,
+  wires in their colours (dashed when spare or not routed on a laid-out harness), inline parts,
+  frames and notes; the connection tables follow on their own sheets. The Layout sheet draws the
+  segments as bundles, with `(drawn N mm, not to scale)` after the length of an off-scale segment.
 - **Test netlist**: wires joined at splices form one net, named by the first wire with a net, else
   the first cavity label, else the first wire. Each net's first endpoint pairs with every other.
 - **Cut list**: cut length = nominal + both slacks + pair take-up, strip lengths from `strip_um`,
@@ -430,7 +449,8 @@ keeps the revision, the date, the note and `digest`: the SHA-256 of the canonica
 document without its release list. The harness then moves to the next revision (`A` to `B`, `Z`
 to `AA`). The reply `files` hold the full output set stamped with the released revision:
 `Lead-rev-A-bom.tsv`, `-loading-tables.pdf`, `-formboard.pdf`, `-test-netlist.csv`,
-`-cut-list.csv` and `-labels.pdf`; the formboard title block reads `Rev A - released <date>`.
+`-cut-list.csv`, `-labels.pdf`, `-wiring.pdf` and `-layout.pdf`; the formboard title block reads
+`Rev A - released <date>` and every drawing carries the digest.
 In the Harness workspace, **Outputs > Release > Release revision** shows the check errors,
 takes a note and saves the output set as one ZIP (`Lead-rev-A.zip`).
 
@@ -461,6 +481,7 @@ under **Harness** in Preferences > Shortcuts and can be changed there.
 | `M` | Measure the selected wire (Layout tab) | `harness.inspect` |
 | `Shift+T` | Trace tool | `harness.follow_signal` |
 | `F5` | Run check (Analyze tab) | `harness.check` |
+| `Shift+S` | Scale view: hatch layout segments drawn off their length, each with a Fit button | `harness.fit_segment` (Fit) |
 
 ## The harness-basics library
 

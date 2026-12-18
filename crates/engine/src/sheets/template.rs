@@ -426,7 +426,7 @@ fn zone_count(length: i64, pitch: i64) -> i64 {
 }
 
 /// The marker for zone row `index`: A to Z without I and O, then AA, AB and so on.
-fn row_letter(index: usize) -> String {
+pub(crate) fn row_letter(index: usize) -> String {
     let n = ROW_LETTERS.len();
     let letter = |i: usize| char::from(ROW_LETTERS[i]);
     if index < n { letter(index).to_string() } else { format!("{}{}", letter((index / n - 1) % n), letter(index % n)) }
