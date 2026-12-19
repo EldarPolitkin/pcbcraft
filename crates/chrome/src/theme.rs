@@ -116,6 +116,12 @@ pub mod harness {
     pub const BRAID: Color32 = Color32::from_rgb(74, 80, 94);
     pub const OTHER_COVERING: Color32 = Color32::from_rgb(92, 92, 98);
 
+    /// The higher-contrast theme ink for a cavity number over its wire colour.
+    pub fn pin_ink(fill: Color32) -> Color32 {
+        let t = super::Tokens::get();
+        if solidcraft_theme::contrast_ratio(fill, t.text) >= solidcraft_theme::contrast_ratio(fill, t.canvas) { t.text } else { t.canvas }
+    }
+
     /// A spiral wrap, which shows the bundle through it.
     pub fn spiral() -> Color32 {
         Color32::from_rgba_unmultiplied(120, 122, 130, 90)

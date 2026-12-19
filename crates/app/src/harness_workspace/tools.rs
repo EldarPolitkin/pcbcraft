@@ -246,6 +246,8 @@ pub(crate) mod ribbon {
         ("toolbar:Display:Dot grid", "app.set_preferences"),
         ("toolbar:Display:Line grid", "app.set_preferences"),
         ("toolbar:Display:Snap to grid", "app.set_preferences"),
+        ("toolbar:Connector images:Pin faces", super::super::section::VIEW_PICTURES),
+        ("toolbar:Connector images:Photos", super::super::section::VIEW_PHOTOS),
         ("toolbar:Panels:Browser", "window.set_panel"),
         ("toolbar:Panels:Properties", "window.set_panel"),
         ("toolbar:Variant:New variant", ADD_VARIANT),

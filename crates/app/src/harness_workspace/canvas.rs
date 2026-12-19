@@ -220,7 +220,7 @@ fn draw_pins(
         // name is also available on hover while zoomed out.
         let mut font = super::style::mono_small();
         font.size = font.size.min(radius * 1.6).min(radius * 2.4 / face.name.chars().count().max(1) as f32);
-        let text = if fill.intensity() > 0.5 { Color32::BLACK } else { Color32::WHITE };
+        let text = pcbcraft_chrome::theme::harness::pin_ink(fill);
         painter.text(center, egui::Align2::CENTER_CENTER, &face.name, font, text);
         let pin = ui
             .interact(Rect::from_center_size(center, Vec2::splat(radius * 2.0)), ui.scope_id().with((handle, loads.plug, &face.name)), Sense::click())

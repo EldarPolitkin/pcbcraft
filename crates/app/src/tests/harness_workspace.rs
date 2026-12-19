@@ -828,7 +828,10 @@ fn every_harness_ribbon_button_maps_to_a_command_or_tool() {
         for handle in shown.into_iter().filter(|handle| !handle.ends_with(":menu")) {
             match crate::harness_workspace::tools::ribbon::action(&handle) {
                 Some(action) => assert!(
-                    engine.contains(&action) || window.iter().any(|id| id == action) || crate::keymap::find_spec(action).is_some(),
+                    engine.contains(&action)
+                        || window.iter().any(|id| id == action)
+                        || crate::keymap::find_spec(action).is_some()
+                        || crate::harness_workspace::is_view_toggle(action),
                     "{handle} maps to {action}, which is no command or key action"
                 ),
                 None => unmapped.push(format!("{tab}: {handle}")),
@@ -2250,6 +2253,7 @@ fn layout_connector_pictures_follow_placed_and_unplaced_plugs() {
     let mut h = four_wires();
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQqFoGAAHmATkwK1Q4AAAAAElFTkSuQmCC";
     harness_edit(&mut h, "harness.set_item", json!({"item":"X1","fields":{"photo":png}}));
+    h.run();
     live_click(&mut h, "tab:Layout");
     h.run();
     assert!(handles(&mut h, "harness.layout.face.").is_empty());

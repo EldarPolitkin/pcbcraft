@@ -14,6 +14,12 @@ mod outputs;
 mod photo_file;
 mod props;
 mod section;
+
+/// Is this a view action that the Harness panes dispatch without an editor command or shortcut?
+#[cfg(test)]
+pub(crate) fn is_view_toggle(action: &str) -> bool {
+    section::Toggles::default().flip(action)
+}
 mod style;
 mod tables;
 pub(crate) mod tools;
@@ -1728,8 +1734,11 @@ impl PcbApp {
                     (content.right() - 8.0 - size.x, content.bottom() - 8.0 - size.y / 2.0)
                 } else if bar.right() + 8.0 + size.x <= content.right() {
                     (bar.right() + 8.0, bar.center().y)
-                } else {
+                } else if bar.left() - 8.0 - size.x >= content.left() {
                     (bar.left() - 8.0 - size.x, bar.center().y)
+                } else {
+                    // When both rows cannot fit side by side, leave the photo toggle and zoom controls accessible.
+                    (content.center().x - size.x / 2.0, bar.top() - 6.0 - size.y / 2.0)
                 };
                 egui::Rect::from_min_size(egui::pos2(left.max(content.left()), middle - size.y / 2.0), size)
             };
