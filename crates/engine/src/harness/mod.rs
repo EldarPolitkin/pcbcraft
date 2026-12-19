@@ -13,7 +13,7 @@ pub mod geometry;
 pub mod import;
 pub mod library;
 pub mod model;
-pub(crate) mod outputs;
+pub mod outputs;
 pub mod release;
 pub(crate) mod sync;
 #[cfg(test)]

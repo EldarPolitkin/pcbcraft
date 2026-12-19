@@ -38,7 +38,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.route_wire` | yes | `harness`, `wire`, `segments?` (absent: tree path; `[]`: unroute) | `revision` |
 | `harness.dress` | yes | `harness`, `segment?`, one of `covering`, `clip`, `label` | `covering` (`id`, segment name), `clip` or `label` (`id`, `designator`) |
 | `harness.bom` | no | `harness`, `variant?`, `grouped?` (default true; false lists one row per designator), `ppn?` (true adds the PPN column) | `columns`, `rows` |
-| `harness.export` | no | `harness`, `kind` (`bom`, `loading_tables`, `formboard`, `test_netlist`, `cut_list`, `labels`, `wiring_pdf`, `layout_pdf`, `formboard_data`), `format` (`csv`, `tsv`, `xlsx`, `html`, `pdf`), `variant?`, `grouped?` and `ppn?` (for `bom`) | `file` (`name`, `encoding`, `contents`), `pages` for a PDF |
+| `harness.export` | no | `harness`, `kind` (`bom`, `loading_tables`, `formboard`, `test_netlist`, `cut_list`, `labels`, `wiring_pdf`, `layout_pdf`, `formboard_data`, `wire_list`), `format` (`csv`, `tsv`, `xlsx`, `html`, `pdf`), `variant?`, `grouped?` and `ppn?` (for `bom`) | `file` (`name`, `encoding`, `contents`), `pages` for a PDF |
 | `harness.check` | no | `harness`, `variant?` | `rules`, `counts` (`error`, `warning`, `info`), `findings` |
 | `harness.follow_signal` | no | `harness`, one of `net`, `endpoint` (`X1:6`, `S1`), `wire` | `hops` (`kind`, `designator`, `id`, `parent`) |
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |

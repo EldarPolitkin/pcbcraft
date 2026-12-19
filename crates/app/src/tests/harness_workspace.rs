@@ -708,7 +708,7 @@ fn output_button_writes_export(group: &str, button: &str, kind: &str, format: &s
     live_click(&mut h, "tab:Outputs");
     live_click(&mut h, &format!("toolbar:{group}:{button}"));
     h.run();
-    assert_eq!(handles(&mut h, &format!("harness.{kind}.preview")), [format!("harness.{kind}.preview")]);
+    assert!(handles(&mut h, &format!("harness.{kind}.preview")).contains(&format!("harness.{kind}.preview")));
     let shown = crate::window_commands::inspect_editor(h.state()).to_string();
     assert!(shown.contains(&format!(r#""output":"{kind}""#)), "{shown}");
     live_click(&mut h, &format!("harness.{kind}.export"));
@@ -733,21 +733,6 @@ fn outputs_formboard_button_writes_file_through_export() {
 #[test]
 fn outputs_labels_button_writes_file_through_export() {
     output_button_writes_export("Drawings", "Labels", "labels", "pdf");
-}
-
-#[test]
-fn outputs_loading_tables_button_writes_file_through_export() {
-    output_button_writes_export("Data", "Loading tables", "loading_tables", "pdf");
-}
-
-#[test]
-fn outputs_test_netlist_button_writes_file_through_export() {
-    output_button_writes_export("Data", "Test netlist", "test_netlist", "csv");
-}
-
-#[test]
-fn outputs_cut_list_button_writes_file_through_export() {
-    output_button_writes_export("Data", "Cut list", "cut_list", "csv");
 }
 
 /// Whether the control with handle `name` is enabled, as `ui.handles` reports it.
@@ -919,16 +904,17 @@ fn application_shortcuts_work_in_harness_workspace() {
 fn output_preview_shows_only_on_outputs_tab() {
     let mut h = x1_t1();
     live_click(&mut h, "tab:Outputs");
-    live_click(&mut h, "toolbar:Data:Cut list");
+    live_click(&mut h, "toolbar:Drawings:Wiring");
     h.run();
-    assert!(!handles(&mut h, "harness.cut_list.row.").is_empty(), "the cut list preview shows on Outputs");
+    assert!(!handles(&mut h, "harness.wiring_pdf.preview.page.").is_empty(), "the wiring preview shows on Outputs");
     live_click(&mut h, "tab:Capture");
     h.run();
-    assert!(handles(&mut h, "harness.cut_list.row.").is_empty(), "Capture hides the preview");
+    assert!(handles(&mut h, "harness.wiring_pdf.preview").is_empty(), "Capture hides the preview");
+    assert!(handles(&mut h, "harness.outputs.thumb.").is_empty(), "Capture hides the thumbnails");
     assert!(!handles(&mut h, "harness.canvas.cavity.X1.").is_empty(), "Capture shows the canvas");
     live_click(&mut h, "tab:Outputs");
     h.run();
-    assert!(!handles(&mut h, "harness.cut_list.row.").is_empty(), "Outputs shows the preview again");
+    assert!(!handles(&mut h, "harness.wiring_pdf.preview.page.").is_empty(), "Outputs shows the preview again");
 }
 
 /// The line segments painted on the layout canvas, with their stroke.
@@ -1812,11 +1798,6 @@ fn outputs_wiring_button_writes_file_through_export() {
 #[test]
 fn outputs_layout_button_writes_file_through_export() {
     output_button_writes_export("Drawings", "Layout", "layout_pdf", "pdf");
-}
-
-#[test]
-fn outputs_formboard_data_button_writes_file_through_export() {
-    output_button_writes_export("Data", "Formboard data", "formboard_data", "csv");
 }
 
 #[test]

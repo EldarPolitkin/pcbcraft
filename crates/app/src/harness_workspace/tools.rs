@@ -234,6 +234,7 @@ pub(crate) mod ribbon {
         ("toolbar:Drawings:Formboard", EXPORT),
         ("toolbar:Drawings:Labels", EXPORT),
         ("toolbar:Data:BOM", EXPORT),
+        ("toolbar:Data:Wire list", EXPORT),
         ("toolbar:Data:Loading tables", EXPORT),
         ("toolbar:Data:Test netlist", EXPORT),
         ("toolbar:Data:Cut list", EXPORT),

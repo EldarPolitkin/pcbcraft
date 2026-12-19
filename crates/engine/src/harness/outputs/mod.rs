@@ -1,5 +1,5 @@
 //! Harness production outputs, the files `harness.export` returns: the BOM, the loading tables,
-//! the 1:1 formboard and its geometry, the test netlist, the cut-and-strip list, the label sheet
+//! the wire list, the 1:1 formboard and its geometry, the test netlist, the cut-and-strip list, the label sheet
 //! and the Wiring and Layout drawing sheets. Every output
 //! is built from one harness snapshot with fixed paper, ink and metadata, so the same harness
 //! always gives the same bytes.
@@ -65,7 +65,7 @@ pub(crate) fn export_tagged(harness: &Harness, libraries: &Catalog, kind: &str, 
     let stem = crate::board::assembly::stem(&harness.name, tag);
     let title = format!("{stem}-{}", kind.trim_end_matches("_pdf").replace('_', "-"));
     let formats: &[&str] = match kind {
-        "bom" | "cut_list" => &TABLE_FORMATS,
+        "bom" | "cut_list" | "wire_list" => &TABLE_FORMATS,
         "loading_tables" => &["csv", "tsv", "xlsx", "html", "pdf"],
         "formboard" | "labels" | "wiring_pdf" | "layout_pdf" => &["pdf"],
         "test_netlist" | "formboard_data" => &["csv"],
@@ -78,6 +78,7 @@ pub(crate) fn export_tagged(harness: &Harness, libraries: &Catalog, kind: &str, 
     match (kind, format) {
         ("bom", _) => table(super::bom::grid(harness, libraries, params["grouped"].as_bool().unwrap_or(true), params["ppn"] == true)),
         ("cut_list", _) => table(cutlist::grid(harness)),
+        ("wire_list", _) => table(tables::wire_grid(harness)),
         ("loading_tables", "pdf") => pdf(title, tables::pages(harness, libraries)),
         ("loading_tables", _) => table(tables::grid(harness, libraries)),
         ("formboard", _) => pdf(title, formboard::pages(harness, libraries)),
@@ -89,5 +90,53 @@ pub(crate) fn export_tagged(harness: &Harness, libraries: &Catalog, kind: &str, 
             Ok(Output { file: BomFile { name: format!("{title}.csv"), bytes: text.into_bytes() }, pages: None })
         }
         _ => Ok(Output { file: BomFile { name: format!("{title}.csv"), bytes: netlist::csv(harness).into_bytes() }, pages: None }),
+    }
+}
+
+pub use crate::schematic_pdf::pdf::Stroke;
+
+/// One page of a drawing output as strokes, for a preview on screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sheet {
+    /// The paper width and height in points.
+    pub size: [f32; 2],
+    /// The strokes in paint order, in points from the lower-left corner of the paper.
+    pub strokes: Vec<Stroke>,
+    /// The paper colour of the file: white, as a printed sheet.
+    pub paper: [u8; 3],
+}
+
+/// The drawing outputs [`preview`] draws, and the loading tables in their PDF form.
+pub const PREVIEWS: [&str; 5] = ["wiring_pdf", "layout_pdf", "formboard", "labels", "loading_tables"];
+
+/// The pages of the drawing output `kind` of `harness` as strokes: the same pages
+/// `harness.export` writes as a PDF, so the preview and the file cannot differ.
+pub fn preview(harness: &Harness, libraries: &Catalog, kind: &str) -> Result<Vec<Sheet>, CommandError> {
+    let pages = match kind {
+        "wiring_pdf" => drawing::wiring_pages(harness, libraries),
+        "layout_pdf" => drawing::layout_pages(harness),
+        "formboard" => formboard::pages(harness, libraries),
+        "labels" => labels::pages(harness),
+        "loading_tables" => tables::pages(harness, libraries),
+        _ => return Err(refuse("harness.unknown_output", format!("The harness output {kind} is not a drawing."))),
+    };
+    Ok(pages
+        .map_err(pdf_error)?
+        .into_iter()
+        .map(|page| {
+            let (size, strokes) = page.strokes();
+            Sheet { size, strokes, paper: [255; 3] }
+        })
+        .collect())
+}
+
+impl crate::Session {
+    /// The preview pages of the drawing output `kind` of harness `id`, or of its `variant`: what
+    /// `harness.export` writes for the same parameters. It only reads.
+    pub fn harness_preview(&self, id: uuid::Uuid, kind: &str, variant: Option<&str>) -> Result<Vec<Sheet>, CommandError> {
+        let project = self.project().ok_or_else(|| CommandError::InvalidParams("Open a project first.".into()))?;
+        let harness = project.inspected_harness(id).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
+        let harness = super::variant::chosen(harness, &serde_json::json!({"variant": variant}))?;
+        preview(&harness, self.libraries(), kind)
     }
 }

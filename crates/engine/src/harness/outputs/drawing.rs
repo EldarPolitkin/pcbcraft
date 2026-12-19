@@ -81,7 +81,7 @@ fn sheet(harness: &Harness, name: &str, number: usize, count: usize) -> Result<(
         Resolved { text, ..Resolved::default() }
     };
     let frame = paper.frame(&resolve);
-    let mut page = Page::new(PAPER);
+    let mut page = Page::recorded(PAPER);
     for [a, b] in frame.lines {
         page.path([sheet_point(a), sheet_point(b)], 0.5, false, Fill::None);
     }
@@ -357,7 +357,7 @@ type Table = (Vec<(String, f64)>, Vec<Vec<String>>, String);
 /// Cavity, Label, Wire, Gauge, Color, Contact, Seal and To, each column as wide as its widest cell.
 fn connection_tables(harness: &Harness, libraries: &Catalog) -> Result<Vec<Table>, PdfError> {
     let header: Vec<String> = tables::COLUMNS[1..].iter().map(|&column| column.to_owned()).collect();
-    let mut measure = Page::new(PAPER);
+    let mut measure = Page::recorded(PAPER);
     let mut out = Vec::new();
     for plug in &harness.plugs {
         let rows = tables::plug_rows(harness, libraries, plug);

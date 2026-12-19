@@ -12,6 +12,33 @@ use crate::{
 /// The loading table columns.
 pub(crate) const COLUMNS: [&str; 9] = ["Plug", "Cavity", "Label", "Wire", "Gauge", "Color", "Contact", "Seal", "To"];
 
+/// The wire list columns: a from-to table `harness.import_fromto` reads back.
+pub(crate) const WIRE_COLUMNS: [&str; 7] = ["Wire", "From", "To", "Gauge", "Color", "Length_mm", "Net"];
+
+/// The wire list of `harness`: one row per wire in designator order, with its ends, gauge,
+/// colour (`BK/WH` with a stripe), length in millimetres (its own, else its layout path) and net.
+pub(crate) fn wire_grid(harness: &Harness) -> Grid {
+    let mut wires: Vec<_> = harness.wires.iter().collect();
+    wires.sort_by(|a, b| super::super::model::natural(&a.designator, &b.designator));
+    let rows = wires
+        .into_iter()
+        .map(|wire| {
+            let color = if wire.stripe.is_empty() { wire.color.clone() } else { format!("{}/{}", wire.color, wire.stripe) };
+            let length = super::super::bom::wire_mm(harness, wire);
+            vec![
+                wire.designator.clone(),
+                harness.end_text(&wire.from),
+                harness.end_text(&wire.to),
+                wire.gauge.to_string(),
+                color,
+                if length > 0 { length.to_string() } else { String::new() },
+                wire.net.clone().unwrap_or_default(),
+            ]
+        })
+        .collect();
+    Grid { header: WIRE_COLUMNS.iter().map(|&column| column.to_owned()).collect(), rows }
+}
+
 /// A4 portrait in points, its margin, text height and row pitch.
 const PAPER: [f64; 2] = [595.28, 841.89];
 const MARGIN: f64 = 40.;
@@ -90,7 +117,7 @@ pub(crate) fn pages(harness: &Harness, libraries: &Catalog) -> Result<Vec<Page>,
     let header: Vec<String> = COLUMNS[1..].iter().map(|&column| column.to_owned()).collect();
     for plug in &harness.plugs {
         let rows = plug_rows(harness, libraries, plug);
-        let mut measure = Page::new(PAPER);
+        let mut measure = Page::recorded(PAPER);
         let mut widths = vec![0.; header.len()];
         for row in std::iter::once(&header).chain(&rows) {
             for (width, text) in widths.iter_mut().zip(row) {
@@ -100,7 +127,7 @@ pub(crate) fn pages(harness: &Harness, libraries: &Catalog) -> Result<Vec<Page>,
         let scale = ((PAPER[0] - 2. * MARGIN) / widths.iter().sum::<f64>()).min(1.);
         let chunks: Vec<&[Vec<String>]> = if rows.is_empty() { vec![&[]] } else { rows.chunks(ROWS_PER_PAGE).collect() };
         for (index, chunk) in chunks.iter().enumerate() {
-            let mut page = Page::new(PAPER);
+            let mut page = Page::recorded(PAPER);
             let mut y = PAPER[1] - MARGIN;
             let title = format!("{} rev {} - loading table {} {}", harness.name, harness.revision, plug.designator, plug.item.description);
             page.text([MARGIN, y], 14., 0., TextAlign::Start, title.trim_end())?;

@@ -516,7 +516,7 @@ pub(crate) fn pages(harness: &Harness, libraries: &Catalog) -> Result<Vec<Page>,
     for (index, &panel) in board.panels.iter().enumerate() {
         let corner = board.corner(panel);
         let place = |[x, y]: [f64; 2]| [frame[0][0] + (x - corner[0]) * MM, frame[0][1] + (y - corner[1]) * MM];
-        let mut page = Page::new(PAPER);
+        let mut page = Page::recorded(PAPER);
         page.clip_rect(frame[0], frame[1]);
         for line in &board.drawing.lines {
             let low = line.points.iter().fold([f64::MAX, f64::MAX], |low, p| [low[0].min(p[0]), low[1].min(p[1])]);

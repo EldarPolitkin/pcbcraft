@@ -16,6 +16,32 @@ pub(crate) struct Page {
     codes: BTreeMap<(char, bool), usize>,
     glyphs: Vec<Glyph>,
     links: Vec<Link>,
+    /// The strokes of a page made with [`Self::recorded`], for an on-screen preview.
+    record: Option<Record>,
+}
+
+/// One painted line of a recorded page, in PDF points from the lower-left corner of the paper.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    pub points: Vec<[f32; 2]>,
+    /// The line width in points.
+    pub width: f32,
+    pub closed: bool,
+    /// The fill of a closed shape: its ink, or `[255, 255, 255]` for a paper fill.
+    pub fill: Option<[u8; 3]>,
+    pub rgb: [u8; 3],
+    /// The clip in force: left, bottom, right, top.
+    pub clip: Option<[f32; 4]>,
+}
+
+/// What a recorded page keeps beside its content stream: the strokes, the ink and clip in force
+/// and the saved states of `q`.
+#[derive(Default)]
+struct Record {
+    strokes: Vec<Stroke>,
+    rgb: [u8; 3],
+    clip: Option<[f32; 4]>,
+    saved: Vec<([u8; 3], Option<[f32; 4]>)>,
 }
 
 struct Link {
@@ -40,7 +66,18 @@ impl Page {
             codes: BTreeMap::new(),
             glyphs: Vec::new(),
             links: Vec::new(),
+            record: None,
         }
+    }
+
+    /// [`Self::new`], and keep every stroke (text as its glyph strokes) for [`Self::strokes`].
+    pub(crate) fn recorded(size: [f64; 2]) -> Self {
+        Self { record: Some(Record::default()), ..Self::new(size) }
+    }
+
+    /// The paper size in points and the strokes of a recorded page, in paint order.
+    pub(crate) fn strokes(self) -> ([f32; 2], Vec<Stroke>) {
+        (self.size.map(|side| side as f32), self.record.map(|record| record.strokes).unwrap_or_default())
     }
 
     /// Normalize the click region, clip it to the paper and omit empty/off-paper regions.
@@ -57,6 +94,9 @@ impl Page {
     pub(crate) fn set_ink(&mut self, rgb: [u8; 3]) {
         let [r, g, b] = rgb.map(|channel| f64::from(channel) / 255.);
         let _ = writeln!(self.ink, "{r:.5} {g:.5} {b:.5} RG\n{r:.5} {g:.5} {b:.5} rg");
+        if let Some(record) = &mut self.record {
+            record.rgb = rgb;
+        }
     }
 
     /// Paint a nonempty polyline. A paper fill changes only nonstroking ink, and only for
@@ -66,6 +106,28 @@ impl Page {
         if points.peek().is_none() {
             return;
         }
+        if let Some(record) = &mut self.record {
+            let kept: Vec<[f64; 2]> = points.collect();
+            let fill_ink = match fill {
+                Fill::None => None,
+                Fill::Solid => Some(record.rgb),
+                Fill::Background => Some([255; 3]),
+            };
+            record.strokes.push(Stroke {
+                points: kept.iter().map(|point| point.map(|side| side as f32)).collect(),
+                width: width as f32,
+                closed,
+                fill: fill_ink,
+                rgb: record.rgb,
+                clip: record.clip,
+            });
+            return self.emit(kept.into_iter(), width, closed, fill);
+        }
+        self.emit(points, width, closed, fill);
+    }
+
+    /// Write one nonempty path to the content stream.
+    fn emit(&mut self, points: impl Iterator<Item = [f64; 2]>, width: f64, closed: bool, fill: Fill) {
         if fill == Fill::Background {
             self.ink.push_str("q\n1 g\n");
         }
@@ -86,6 +148,14 @@ impl Page {
     /// either the fill or the stroke colour, so both are set inside the saved state.
     pub(super) fn lettering_white(&mut self, white: bool) {
         self.ink.push_str(if white { "q\n1 g 1 G\n" } else { "Q\n" });
+        if let Some(record) = &mut self.record {
+            if white {
+                record.saved.push((record.rgb, record.clip));
+                record.rgb = [255; 3];
+            } else if let Some((rgb, clip)) = record.saved.pop() {
+                (record.rgb, record.clip) = (rgb, clip);
+            }
+        }
     }
 
     /// Save the graphics state and clip later output to the rectangle between two corners, in
@@ -94,11 +164,22 @@ impl Page {
         let [left, bottom] = [a[0].min(b[0]), a[1].min(b[1])];
         let [width, height] = [(a[0] - b[0]).abs(), (a[1] - b[1]).abs()];
         let _ = writeln!(self.ink, "q\n{left:.5} {bottom:.5} {width:.5} {height:.5} re W n");
+        if let Some(record) = &mut self.record {
+            record.saved.push((record.rgb, record.clip));
+            let [l, b, r, t] = [left, bottom, left + width, bottom + height].map(|side| side as f32);
+            // A clip inside a clip keeps only what both show.
+            record.clip = Some(record.clip.map_or([l, b, r, t], |[ol, ob, or, ot]| [l.max(ol), b.max(ob), r.min(or), t.min(ot)]));
+        }
     }
 
     /// Restore the graphics state saved by [`Self::clip_rect`].
     pub(crate) fn restore(&mut self) {
         self.ink.push_str("Q\n");
+        if let Some(record) = &mut self.record
+            && let Some((rgb, clip)) = record.saved.pop()
+        {
+            (record.rgb, record.clip) = (rgb, clip);
+        }
     }
 
     /// The page's content stream so far, for tests that check emitted operators.
@@ -144,6 +225,27 @@ impl Page {
             };
             let y = -height * (0.5 + 1.5 * row as f64);
             let [tx, ty] = [at[0] + cos * x - sin * y, at[1] + sin * x + cos * y];
+            if visible && let Some(record) = &mut self.record {
+                // The glyphs as the font program draws them: 1000 units are one text height.
+                let unit = height / 1000.;
+                let mut pen = 0.;
+                for c in line.chars() {
+                    let Some(glyph) = stroke_glyph(c) else { continue };
+                    let scale = (1000. - GLYPH_STROKE) / glyph.cap_height;
+                    for path in glyph.paths {
+                        let points = path
+                            .iter()
+                            .map(|[x, y]| {
+                                let [gx, gy] = [(pen + x * scale) * unit, y * scale * unit];
+                                [(tx + cos * gx - sin * gy) as f32, (ty + sin * gx + cos * gy) as f32]
+                            })
+                            .collect();
+                        let width = (GLYPH_STROKE * unit) as f32;
+                        record.strokes.push(Stroke { points, width, closed: false, fill: None, rgb: record.rgb, clip: record.clip });
+                    }
+                    pen += (scale * glyph.advance + GLYPH_STROKE).round();
+                }
+            }
             let _ = writeln!(self.ink, "BT\n{cos:.6} {sin:.6} {:.6} {cos:.6} {tx:.5} {ty:.5} Tm", -sin);
             for run in codes.chunk_by(|a, b| a / CODES == b / CODES) {
                 let _ = write!(self.ink, "/F{} {height:.5} Tf <", run[0] / CODES);

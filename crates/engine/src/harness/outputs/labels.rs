@@ -40,11 +40,11 @@ pub(crate) fn pages(harness: &Harness) -> Result<Vec<Page>, PdfError> {
     let columns = ((PAPER[0] - 2. * margin) / width).floor().max(1.) as usize;
     let rows = ((PAPER[1] - 2. * margin) / height).floor().max(1.) as usize;
     let mut pages = Vec::new();
-    let mut page = Page::new(PAPER);
+    let mut page = Page::recorded(PAPER);
     for (index, label) in harness.labels.iter().enumerate() {
         let slot = index % (columns * rows);
         if index > 0 && slot == 0 {
-            pages.push(std::mem::replace(&mut page, Page::new(PAPER)));
+            pages.push(std::mem::replace(&mut page, Page::recorded(PAPER)));
         }
         let left = margin + (slot % columns) as f64 * width;
         let top = PAPER[1] - margin - (slot / columns) as f64 * height;

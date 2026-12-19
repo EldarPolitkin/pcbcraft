@@ -70,7 +70,7 @@ fn dress_description(item: &ItemPart, fallback: &str) -> String {
 /// A wire's nominal length in whole millimetres, which are thousandths of the metre a row counts:
 /// its set or routed length, else the length of the layout path between its ends (a wire drawn
 /// after the layout, not routed yet), else zero.
-fn millimetres(harness: &Harness, wire: &Wire) -> i64 {
+pub(crate) fn wire_mm(harness: &Harness, wire: &Wire) -> i64 {
     let um = wire.length.map(|length| length.nominal_um).or_else(|| {
         let path = super::geometry::auto_route(harness, wire).ok()?;
         Some(harness.segments.iter().filter(|segment| path.contains(&segment.id)).map(|segment| segment.length.nominal_um).sum())
@@ -154,12 +154,12 @@ pub(crate) fn grid(harness: &Harness, libraries: &Catalog, grouped: bool, ppn: b
     }
     let mut in_cable = BTreeSet::new();
     for cable in harness.groups.iter().filter(|group| matches!(group.kind, GroupKind::Cable { .. })) {
-        let longest = harness.wires.iter().filter(|wire| cable.members.contains(&wire.id)).map(|wire| millimetres(harness, wire)).max().unwrap_or(0);
+        let longest = harness.wires.iter().filter(|wire| cable.members.contains(&wire.id)).map(|wire| wire_mm(harness, wire)).max().unwrap_or(0);
         add(cable_description(harness, cable), "m", &cable.item, longest, &cable.designator);
         in_cable.extend(cable.members.iter().copied());
     }
     for wire in harness.wires.iter().filter(|wire| !in_cable.contains(&wire.id)) {
-        add(wire_description(wire), "m", &wire.spec, millimetres(harness, wire), &wire.designator);
+        add(wire_description(wire), "m", &wire.spec, wire_mm(harness, wire), &wire.designator);
     }
     // A shield over wires or pairs is as long as the longest wire under it. One over a cable is
     // part of that cable, whose row says shielded.
@@ -172,7 +172,7 @@ pub(crate) fn grid(harness: &Harness, libraries: &Catalog, grouped: bool, ppn: b
             shield.members.contains(&wire.id)
                 || harness.groups.iter().any(|group| shield.members.contains(&group.id) && group.members.contains(&wire.id))
         };
-        let longest = harness.wires.iter().filter(under).map(|wire| millimetres(harness, wire)).max().unwrap_or(0);
+        let longest = harness.wires.iter().filter(under).map(|wire| wire_mm(harness, wire)).max().unwrap_or(0);
         add(shield_description(shield), "m", &shield.item, longest, &shield.designator);
     }
     for segment in &harness.segments {

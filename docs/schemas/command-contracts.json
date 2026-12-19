@@ -1638,7 +1638,8 @@
               "labels",
               "wiring_pdf",
               "layout_pdf",
-              "formboard_data"
+              "formboard_data",
+              "wire_list"
             ],
             "type": "string"
           },

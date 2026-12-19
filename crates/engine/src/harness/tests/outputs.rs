@@ -202,3 +202,47 @@ fn every_output_is_deterministic() {
     }
     assert_eq!(session.revision(), revision, "exports are reads");
 }
+
+#[test]
+fn wire_list_lists_each_wire_from_to_and_imports_back() {
+    let mut session = lookalike();
+    let (bytes, reply) = export(&mut session, "wire_list", "tsv");
+    assert_eq!(reply["file"]["name"], "Lead-wire-list.tsv");
+    let text = String::from_utf8(bytes).unwrap();
+    let lines: Vec<Vec<&str>> = text.lines().map(|line| line.split('\t').collect()).collect();
+    assert_eq!(lines[0], ["Wire", "From", "To", "Gauge", "Color", "Length_mm", "Net"]);
+    assert_eq!(lines[1][..6], ["W1", "X1:6", "T1:1", "20 AWG", "BK", "1200"]);
+    assert_eq!(lines[2][..6], ["W2", "X1:7", "T2:1", "20 AWG", "GN", "6000"]);
+    assert_eq!(lines.len(), 3, "one row per wire");
+    // The same table is a from-to import.
+    apply(&mut session, CREATE, json!({"name":"Copy"})).unwrap();
+    let csv = String::from_utf8(export(&mut session, "wire_list", "csv").0).unwrap();
+    apply(&mut session, crate::harness::commands::IMPORT_FROMTO, json!({"harness":"Copy","text":csv})).unwrap();
+    let copy = session.snapshot().unwrap().harnesses().find(|harness| harness.name == "Copy").unwrap().clone();
+    assert_eq!(copy.wires.len(), 2);
+}
+
+#[test]
+fn every_drawing_output_previews_the_pages_it_exports() {
+    let mut session = lookalike();
+    apply(&mut session, ADD_NODE, json!({"position":[0,0],"at":"X1"})).unwrap();
+    apply(&mut session, ADD_NODE, json!({"position":[900_000,0],"at":"T1"})).unwrap();
+    apply(&mut session, ADD_SEGMENT, json!({"from":"N1","to":"N2","length_um":1_200_000})).unwrap();
+    apply(&mut session, DRESS, json!({"segment":"N1-N2","label":{"text":"ANT","at_um":150_000}})).unwrap();
+    let id = stored(&session).id;
+    for kind in crate::harness::outputs::PREVIEWS {
+        let sheets = session.harness_preview(id, kind, None).unwrap();
+        let (_, reply) = export(&mut session, kind, "pdf");
+        assert_eq!(sheets.len() as u64, reply["pages"].as_u64().unwrap(), "{kind}: a sheet per exported page");
+        for sheet in &sheets {
+            assert!(sheet.size[0] > 500.0 && sheet.size[1] > 500.0, "{kind}: paper {:?}", sheet.size);
+            assert!(sheet.strokes.len() > 20, "{kind}: a drawing, not a blank page ({} strokes)", sheet.strokes.len());
+            let inside = sheet.strokes.iter().flat_map(|stroke| &stroke.points).filter(|p| p[0] >= -1.0 && p[0] <= sheet.size[0] + 1.0).count();
+            assert!(inside > 100, "{kind}: the strokes are on the paper");
+        }
+    }
+    // Text is drawn as its glyph strokes, in the ink set for it.
+    let labels = session.harness_preview(id, "labels", None).unwrap();
+    assert!(labels[0].strokes.iter().any(|stroke| !stroke.closed && stroke.fill.is_none() && stroke.points.len() > 2), "glyph strokes");
+    assert!(session.harness_preview(id, "bom", None).is_err(), "a table is no drawing");
+}
