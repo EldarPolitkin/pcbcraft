@@ -1697,6 +1697,36 @@ fn capture_photo_and_numbered_pins_survive_rotation_and_independent_toggles() {
 }
 
 #[test]
+fn dense_generated_connector_face_paints_all_sixteen_numbers_without_overlap() {
+    let mut h = project();
+    h.set_size(egui::vec2(1500.0, 1200.0));
+    enter(&mut h);
+    let revision = h.state().session.revision();
+    command(&mut h, "harness.create", json!({"name":"Cable A","expected_revision":revision})).unwrap();
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"connector","cavities":16}));
+    h.run();
+    live_click(&mut h, "harness.view.pictures");
+
+    let mut labels: Vec<egui::Rect> = Vec::new();
+    for number in 1..=16 {
+        let name = number.to_string();
+        let pin = rect_of(&mut h, &format!("harness.canvas.face.X1.{name}"));
+        let painted = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| {
+                let egui::Shape::Text(text) = &clipped.shape else { return None };
+                let bounds = egui::Rect::from_min_size(text.pos, text.galley.size());
+                (text.galley.text() == name && pin.contains(bounds.center()) && clipped.clip_rect.contains_rect(bounds)).then_some(bounds)
+            })
+            .unwrap_or_else(|| panic!("missing or clipped cavity number {name}"));
+        assert!(labels.iter().all(|previous| !previous.intersects(painted)), "overlapping cavity number {name}");
+        labels.push(painted);
+    }
+}
+
+#[test]
 fn pinout_card_shows_for_a_plug_with_no_part_drawing() {
     let mut h = lookalike_wiring();
     h.set_size(egui::vec2(1400.0, 1700.0));
