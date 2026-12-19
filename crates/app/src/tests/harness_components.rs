@@ -126,6 +126,8 @@ fn components_window_adds_a_terminal_and_copies_a_bundled_connector() {
     live_click(&mut h, "toolbar:Libraries:Components");
     let bundled = handles(&mut h, "dialog:harness_wire_specs:row:harness-basics/");
     assert!(!bundled.is_empty(), "the bundled connectors are listed");
+    // A part with no MPN leaves out the empty detail, not "name  ·  ·  library".
+    assert_eq!(h.query_all_by_label_contains("·    ·").count(), 0, "a list row shows an empty detail");
     // A bundled connector only reads; its copy is an own one with the same cavities.
     let first = rows(&mut h, "housing", "")
         .into_iter()
@@ -171,6 +173,15 @@ fn libraries_has_one_components_button_and_wires_are_a_kind_of_it() {
     live_click(&mut h, "dialog:harness_wire_specs:kind:wire");
     let listed = handles(&mut h, "dialog:harness_wire_specs:row:");
     assert!(listed.contains(&"dialog:harness_wire_specs:row:harness-basics/wire-txl-22".to_owned()), "the bundled wires are listed: {listed:?}");
+    // Every label shows in full: the value column starts right of the longest label.
+    // A label is merged into its field's node, so the form's left comes from the Choose button.
+    let body = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let left = super::harness_workspace::rect_of(&mut h, "dialog:harness_wire_specs:datasheet_file:choose").left();
+    for (label, field) in [("Manufacturer", "manufacturer"), ("Datasheet link", "datasheet"), ("Datasheet file", "datasheet_file")] {
+        let width = h.ctx.fonts_mut(|fonts| fonts.layout_no_wrap(label.into(), body.clone(), egui::Color32::WHITE)).size().x;
+        let value = super::harness_workspace::rect_of(&mut h, &format!("dialog:harness_wire_specs:{field}")).left();
+        assert!(value - left >= width, "{label} ({width} wide at {left}) is cut by its value at {value}");
+    }
     // A wire takes every component field and its own fields.
     type_into(&mut h, "Name", "Hookup 26");
     type_into(&mut h, "Manufacturer", "Acme Wire");

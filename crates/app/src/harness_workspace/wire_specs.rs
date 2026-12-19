@@ -703,7 +703,8 @@ impl PcbApp {
                                 _ => spec.row["options"][0]["mpn"].as_str().unwrap_or_default().to_owned(),
                             };
                             let place = if spec.own() { "own" } else { spec.part["library"].as_str().unwrap_or_default() };
-                            let text = format!("{}  ·  {detail}  ·  {place}", spec.name);
+                            let text =
+                                [spec.name.as_str(), &detail, place].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  ·  ");
                             let row = ui.selectable_label(window.selected.as_deref() == Some(key.as_str()), text);
                             pcbcraft_chrome::automation::publish(ui, &row, format!("dialog:harness_wire_specs:row:{key}"));
                             if row.clicked() {
@@ -714,7 +715,8 @@ impl PcbApp {
                 });
                 ui.separator();
                 ui.vertical(|ui| {
-                    ui.add_enabled_ui(editable, |ui| component_form(ui, &mut window.draft, &files));
+                    // The label column fits the longest label, so no label is cut.
+                    ui.add_enabled_ui(editable, |ui| properties::label_column(ui, 160.0, |ui| component_form(ui, &mut window.draft, &files)));
                     if !editable {
                         let what = if kind == "wire" { "spec" } else { "part" };
                         ui.label(egui::RichText::new(format!("A bundled {what} only reads. Duplicate it to make your own.")).color(t.text_dim));
