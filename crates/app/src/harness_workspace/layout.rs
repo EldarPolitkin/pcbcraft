@@ -31,6 +31,32 @@ use super::menus;
 use pcbcraft_chrome::theme::harness::{self as palette, COPPER, JACKET, JUNCTION, METAL, OUTLINE, PART};
 pub(crate) use pcbcraft_chrome::theme::harness::{DIM, EMPTY, OFF_SCALE};
 
+/// Bounds for connector pictures in layout drawing coordinates, shared by placed and unplaced plugs.
+const CONNECTOR_PICTURE: Vec2 = Vec2::new(144.0, 88.0);
+
+/// Place a picture beside its connector, clear of the routing handle and its caption. Prefer
+/// a spot inside the drawing with little overlap with the other parts, labels and pictures.
+fn picture_spot(item: Rect, size: Vec2, area: Rect, occupied: &[Rect]) -> Rect {
+    let distance = (item.size() + size) / 2.0 + Vec2::splat(4.0);
+    let center = item.center();
+    let options = [vec2(0.0, -distance.y), vec2(0.0, distance.y), vec2(-distance.x, 0.0), vec2(distance.x, 0.0)];
+    let cost = |rect: Rect| {
+        let visible = rect.intersect(area);
+        let outside = rect.area() - if visible.is_positive() { visible.area() } else { 0.0 };
+        outside
+            + occupied
+                .iter()
+                .map(|other| {
+                    let overlap = rect.intersect(*other);
+                    if overlap.is_positive() { overlap.area() } else { 0.0 }
+                })
+                .sum::<f32>()
+    };
+    let mut spots = options.map(|delta| Rect::from_center_size(center + delta, size));
+    spots.sort_by(|a, b| cost(*a).total_cmp(&cost(*b)));
+    spots[0]
+}
+
 /// The base colour of a covering of `kind`: quiet greys, told apart by their texture.
 pub(crate) fn covering_color(kind: CoveringKind) -> Color32 {
     match kind {
@@ -854,6 +880,16 @@ pub(super) fn show(
     let join_key = ui.scope_id().with("harness_join");
     let joining = ui.data(|data| data.get_temp::<Uuid>(join_key));
     let mut items: Vec<Rect> = Vec::new();
+    let mut connector_bounds = BTreeMap::new();
+    let picture_for = |ui: &Ui, id: Uuid| {
+        if !overlay.view.pictures && !overlay.view.photos {
+            return None;
+        }
+        let plug = harness.plugs.iter().find(|p| p.id == id)?;
+        let loads = overlay.loads.iter().find(|loaded| loaded.plug == id)?;
+        super::canvas::ConnectorPicture::new(ui, plug, loads, overlay)
+    };
+    let selected_wires: Vec<_> = alone.iter().map(|wire| wire.designator.as_str()).collect();
     for node in &harness.nodes {
         let point = view.screen(node.position);
         let plug = match node.at {
@@ -927,7 +963,17 @@ pub(super) fn show(
         let caption = painter.text(point + away * reach, anchor, caption, super::style::small(), t.text);
         // The item box: the node mark, the plug body out past it and the caption.
         let body = if plug.is_some() { Rect::from_center_size(point, vec2(64.0, 64.0)) } else { hit };
-        let item = body.union(caption);
+        let mut item = body.union(caption);
+        if let Some(plug) = plug
+            && let Some(picture) = picture_for(ui, plug.id)
+        {
+            let rect = picture_spot(item, picture.size(CONNECTOR_PICTURE), area, &avoid);
+            let picked = picture.paint(ui, rect, &selected_wires, chosen_here, "harness.layout.face");
+            action = picked.or(action);
+            avoid.push(rect);
+            item = item.union(rect);
+            connector_bounds.insert(node.id, item);
+        }
         items.push(item);
         let boxed = ui.interact(item, ui.scope_id().with(("harness_node_item", node.id)), Sense::hover());
         pcbcraft_chrome::automation::publish(ui, &boxed, format!("harness.layout.item.{}", node.name));
@@ -990,19 +1036,30 @@ pub(super) fn show(
             continue;
         }
         let galley = painter.layout_no_wrap(designator.to_owned(), super::style::small(), t.text);
-        let size = galley.size() + vec2(14.0, 8.0);
+        let title = galley.size() + vec2(14.0, 8.0);
+        let picture = picture_for(ui, id);
+        let size = picture.as_ref().map_or(title, |picture| {
+            let body = picture.size(CONNECTOR_PICTURE) + Vec2::splat(8.0);
+            vec2(title.x.max(body.x), title.y + body.y)
+        });
         let x = [area.left() + 10.0, area.center().x - size.x / 2.0, area.right() - 10.0 - size.x][column];
         let chip = Rect::from_min_size(Pos2::new(x, area.top() + 10.0 + rows[column]), size);
         rows[column] += size.y + 6.0;
-        let response = ui.interact(chip, ui.scope_id().with(("harness_unplaced", id)), Sense::click());
+        let heading = Rect::from_min_size(chip.min, vec2(chip.width(), title.y));
+        let response = ui.interact(heading, ui.scope_id().with(("harness_unplaced", id)), Sense::click());
         pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.unplaced.{designator}"));
         painter.rect_filled(chip, 4.0, if response.hovered() { t.hover } else { t.panel });
         let corners = [chip.left_top(), chip.right_top(), chip.right_bottom(), chip.left_bottom(), chip.left_top()];
         painter.extend(Shape::dashed_line(&corners, Stroke::new(1.0, if chosen.contains(&id) { t.accent } else { t.text_dim }), 4.0, 3.0));
         painter.galley(chip.min + vec2(7.0, 4.0), galley, t.text);
+        if let Some(picture) = picture {
+            let rect = Rect::from_min_size(chip.min + vec2(4.0, title.y + 4.0), picture.size(CONNECTOR_PICTURE));
+            let picked = picture.paint(ui, rect, &selected_wires, chosen.contains(&id), "harness.layout.face");
+            action = picked.or(action);
+        }
         items.push(chip);
         if response.clicked() {
-            action = Some(Action::Unplaced(designator.to_owned(), id, view.drawing(chip.center())));
+            action = Some(Action::Unplaced(designator.to_owned(), id, view.drawing(heading.center())));
         }
         response.on_hover_text(format!("{designator} has no node. Pick Layout > Topology > Node and click it, or use Auto layout."));
     }
@@ -1121,7 +1178,8 @@ pub(super) fn show(
         }
     }
     for node in &harness.nodes {
-        let spot = Rect::from_center_size(view.screen(node.position), Vec2::splat(6.0 * NODE));
+        let spot =
+            connector_bounds.get(&node.id).copied().unwrap_or_else(|| Rect::from_center_size(view.screen(node.position), Vec2::splat(6.0 * NODE)));
         drawn.push((node.id, spot));
         if let Some(pcbcraft_engine::harness::model::NodeAt::Plug(id) | pcbcraft_engine::harness::model::NodeAt::Splice(id)) = node.at {
             drawn.push((id, spot));

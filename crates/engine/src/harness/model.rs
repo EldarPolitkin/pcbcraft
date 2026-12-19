@@ -102,6 +102,9 @@ pub struct ItemPart {
 #[serde(deny_unknown_fields)]
 pub struct Plug {
     pub id: Uuid,
+    /// Optional reference photograph, embedded in the document as a bounded static PNG.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::wiring::deserialize_plug_photo")]
+    pub photo: Option<std::sync::Arc<str>>,
     pub designator: String,
     pub kind: PlugKind,
     #[serde(default)]

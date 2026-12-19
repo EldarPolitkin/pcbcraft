@@ -10,6 +10,8 @@ pub(crate) mod dialogs;
 pub(crate) mod layout;
 mod menus;
 mod outputs;
+#[cfg(not(target_arch = "wasm32"))]
+mod photo_file;
 mod props;
 mod section;
 mod style;
@@ -619,6 +621,11 @@ impl PcbApp {
             checked(ToolIcon::Grid, "Line grid", "Draw the grid as lines", lines),
             checked(ToolIcon::Grid, "Snap to grid", "Put a new node and a new or moved note on the grid", self.preferences.harness_grid_snap),
         ];
+        let connector_images = [
+            checked(ToolIcon::Harness("view-pictures"), "Pin faces", "Show generated connector faces with pin numbers", state.view.pictures),
+            checked(ToolIcon::Harness("view-photos"), "Photos", "Show photographs attached to connectors", state.view.photos),
+        ];
+        let mut connector_image_action = None;
         let panels = [
             checked(ToolIcon::Browser, "Browser", "Toggle Browser", self.browser.open),
             checked(ToolIcon::Settings, "Properties", "Toggle Properties", self.properties_open),
@@ -664,12 +671,16 @@ impl PcbApp {
                 }
                 if shown == VIEW_TAB {
                     display_action = workspace::ribbon_group_with_menu(ui, "Display", &grid, &grid_menu);
+                    connector_image_action = workspace::ribbon_group(ui, "Connector images", &connector_images);
                     panels_action = workspace::ribbon_group(ui, "Panels", &panels);
                     variant_action = workspace::ribbon_group(ui, "Variant", &variant);
                     layout_action = workspace::ribbon_group(ui, "Layout", &layout);
                 }
             },
         );
+        if let Some(action) = connector_image_action {
+            state.view.flip(if action == 0 { section::VIEW_PICTURES } else { section::VIEW_PHOTOS });
+        }
         if tab != state.tab {
             state.show_tab(tab);
         }
@@ -1087,7 +1098,17 @@ impl PcbApp {
                 }
             },
             Action::Cavity(endpoint) if state.tool == Tool::Trace => self.run_harness_trace(id, vec![json!({"endpoint":endpoint})]),
-            Action::Cavity(_) => {}
+            Action::Cavity(endpoint) => {
+                if let Some(harness) = &shown
+                    && let Some((designator, name)) = endpoint.rsplit_once(':')
+                    && let Some(plug) = harness.plug(designator)
+                {
+                    let end = End::Cavity { plug: plug.id, cavity: name.to_owned() };
+                    let wire = harness.wires.iter().find(|w| w.from == end || w.to == end);
+                    state.selection = Some(wire.map_or(plug.id, |w| w.id));
+                    state.marked.clear();
+                }
+            }
             Action::Connect(from, to) => {
                 let (gauge, color) = NEW_WIRE;
                 self.harness_command(id, ADD_WIRE, json!({"from":from,"to":to,"gauge":gauge,"color":color}));
@@ -1859,6 +1880,11 @@ impl PcbApp {
             Some(props::Commit::Rename(name)) => self.harness_command(id, RENAME, json!({"name": name})),
             Some(props::Commit::Set(item, fields)) => self.harness_command(id, SET_ITEM, json!({"item": item, "fields": fields})),
             Some(props::Commit::Mate(plug, footprint, pin_map)) => self.harness_mate(id, &plug, &footprint, pin_map),
+            Some(props::Commit::ChoosePhoto(plug)) => {
+                if let Some(harness) = selected {
+                    self.message = self.start_harness_import(ui.ctx(), id, dialogs::Import::Photo { harness, plug }).err();
+                }
+            }
             Some(props::Commit::ChangePart(plug, terminal)) => {
                 use crate::parts_browser::harness_scope::Kind;
                 self.parts.open_harness(if terminal { Kind::Contact } else { Kind::Housing }, None, Some(plug));

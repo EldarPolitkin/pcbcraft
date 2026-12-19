@@ -257,6 +257,39 @@ fn import_button_runs_import_wireviz_with_file_text() {
     assert_eq!(harness_count(&mut h), 0, "each import is one undo step");
 }
 
+#[test]
+fn photo_picker_attaches_to_original_plug_and_remove_is_undoable() {
+    use crate::harness_workspace::dialogs::{Import, ImportJob};
+    use base64::Engine as _;
+    let mut h = x1_t1();
+    h.set_size(egui::vec2(1500., 1400.));
+    h.run();
+    let view = h.state().views.active.id();
+    let (harness, plug) = {
+        let harness = h.state().session.project().unwrap().harnesses().next().unwrap();
+        (harness.id, harness.plug("X1").unwrap().id)
+    };
+    live_click(&mut h, "tab:View");
+    live_click(&mut h, "toolbar:Panels:Properties");
+    live_click(&mut h, "tab:Capture");
+    live_click(&mut h, &format!("browser:{}:plug:X1", view.0));
+    assert!(!handles(&mut h, "harness.properties.photo.add").is_empty());
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(6, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    live_click(&mut h, &format!("browser:{}:plug:T1", view.0));
+    h.state_mut().harness_import = Some(ImportJob::ready(view, Import::Photo { harness, plug }, Ok((String::new(), bytes.clone()))));
+    h.run();
+    let source = |h: &Harness<'_, PcbApp>| h.state().session.project().unwrap().harness(harness).unwrap().plug("X1").unwrap().photo.clone();
+    assert_eq!(source(&h).as_deref(), Some(bytes.as_str()));
+    assert!(!handles(&mut h, "harness.canvas.face.X1.photo").is_empty());
+    live_click(&mut h, &format!("browser:{}:plug:X1", view.0));
+    live_click(&mut h, "harness.properties.photo.remove");
+    assert!(source(&h).is_none());
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(source(&h).as_deref(), Some(bytes.as_str()));
+}
+
 /// The names of the handles under `prefix`, in paint order.
 fn handles(h: &mut Harness<'_, PcbApp>, prefix: &str) -> Vec<String> {
     let found = command(h, "ui.handles", json!({"window":0,"prefix":prefix})).unwrap();
@@ -1339,13 +1372,14 @@ fn view_toggles_run_from_their_buttons_and_keys() {
             "harness.view.inline",
             "harness.view.scale",
             "harness.view.cables",
-            "harness.view.pictures"
+            "harness.view.pictures",
+            "harness.view.photos"
         ]
     );
     let view = |h: &mut Harness<'_, PcbApp>| pane_state(&crate::window_commands::inspect_editor(h.state()))["view"].clone();
     assert_eq!(
         view(&mut h),
-        json!({"net":false,"dash":true,"parts":true,"ids":true,"warnings":true,"inline":true,"scale":false,"cables":true,"pictures":false})
+        json!({"net":false,"dash":true,"parts":true,"ids":true,"warnings":true,"inline":true,"scale":false,"cables":true,"pictures":false,"photos":false})
     );
     live_click(&mut h, "harness.view.ids");
     assert_eq!(view(&mut h)["ids"], false);
@@ -1633,6 +1667,33 @@ fn pictures_toggle_draws_each_plug_face_on_its_card() {
     assert!(!circles_in(&h, other).contains(&crate::harness_workspace::canvas::wire_color("GY")), "an unselected cavity stays unlit");
     live_click(&mut h, "harness.view.pictures");
     assert!(handles(&mut h, "harness.canvas.face.").is_empty(), "the toggle takes the pictures away again");
+}
+
+#[test]
+fn capture_photo_and_numbered_pins_survive_rotation_and_independent_toggles() {
+    let mut h = four_wires();
+    h.set_size(egui::vec2(1800.0, 1100.0));
+    h.run();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQqFoGAAHmATkwK1Q4AAAAAElFTkSuQmCC";
+    harness_edit(&mut h, "harness.set_item", json!({"item":"X1","fields":{"photo":png,"rotation":90}}));
+    h.run();
+    live_click(&mut h, "harness.view.photos");
+    let photo_target = "harness.canvas.face.X1.photo";
+    let textures = tool_textures(&mut h, photo_target);
+    assert!(textures.iter().any(|(key, images)| key == photo_target && !images.is_empty()), "the uploaded photo paints a texture");
+    assert_eq!(handles(&mut h, "harness.canvas.face.X2.missing_photo").len(), 1);
+    assert!(handles(&mut h, "harness.canvas.face.X1.5").is_empty(), "a photograph has no inferred pin positions");
+    live_click(&mut h, "harness.view.pictures");
+    let pin_target = "harness.canvas.face.X1.5";
+    let photo = rect_of(&mut h, photo_target);
+    let pin = rect_of(&mut h, pin_target);
+    let cavity_row = rect_of(&mut h, "harness.canvas.cavity.X1.5");
+    assert!(!photo.intersects(pin) && !photo.intersects(cavity_row), "rotated plug pictures must stay clear of its wiring row");
+    live_click(&mut h, pin_target);
+    assert_eq!(pane(&h)["selection"], wires(&mut h)[0]["id"], "the fifth cavity selects its connected wire");
+    live_click(&mut h, "harness.view.photos");
+    assert!(handles(&mut h, photo_target).is_empty());
+    assert_eq!(handles(&mut h, pin_target).len(), 1);
 }
 
 #[test]
@@ -2152,6 +2213,48 @@ fn layout_opens_laid_out_from_the_wiring_and_auto_layout_is_one_undo_step() {
     assert!(handles(&mut h, "harness.layout.unplaced.").is_empty());
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert_eq!(laid_out(&mut h), (0, 0, false), "the button is one undo step");
+}
+
+#[test]
+fn layout_connector_pictures_follow_placed_and_unplaced_plugs() {
+    let mut h = four_wires();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQqFoGAAHmATkwK1Q4AAAAAElFTkSuQmCC";
+    harness_edit(&mut h, "harness.set_item", json!({"item":"X1","fields":{"photo":png}}));
+    live_click(&mut h, "tab:Layout");
+    h.run();
+    assert!(handles(&mut h, "harness.layout.face.").is_empty());
+    live_click(&mut h, "harness.view.photos");
+    assert!(handles(&mut h, "harness.layout.face.X1.photo").contains(&"harness.layout.face.X1.photo".to_owned()));
+    assert!(handles(&mut h, "harness.layout.face.X2.missing_photo").contains(&"harness.layout.face.X2.missing_photo".to_owned()));
+    assert!(handles(&mut h, "harness.layout.face.X1.1").is_empty(), "photo mode does not invent pin positions on a photograph");
+    live_click(&mut h, "harness.view.pictures");
+    let photo = rect_of(&mut h, "harness.layout.face.X1.photo");
+    let first_pin = rect_of(&mut h, "harness.layout.face.X1.1");
+    assert!(!photo.intersects(first_pin), "the actual photo sits beside its pin diagram");
+    live_click(&mut h, "harness.layout.face.X1.5");
+    assert_eq!(pane(&h)["selection"], wires(&mut h)[0]["id"], "X1:5 selects its wire");
+    live_click(&mut h, "harness.view.photos");
+    let pin_names = |h: &mut Harness<'_, PcbApp>| {
+        let mut names = handles(h, "harness.layout.face.");
+        names.sort();
+        names
+    };
+    let pins = pin_names(&mut h);
+    assert_eq!(pins.len(), 12, "all eight X1 pins and all four X2 pins: {pins:?}");
+    let pin = rect_of(&mut h, "harness.layout.face.X1.1");
+    let node = rect_of(&mut h, "harness.layout.node.N1");
+    assert!(!pin.intersects(node), "dragging the endpoint must stay possible");
+    // Undo the automatic layout. The connector diagrams move to the unplaced chips.
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    h.run();
+    assert_eq!(laid_out(&mut h).0, 0);
+    assert_eq!(pin_names(&mut h), pins);
+    live_click(&mut h, "toolbar:Topology:Node");
+    live_click(&mut h, "harness.layout.unplaced.X1");
+    assert_eq!(laid_out(&mut h).0, 1, "an unplaced chip must still place its node");
+    assert_eq!(pin_names(&mut h), pins);
+    live_click(&mut h, "harness.view.pictures");
+    assert!(handles(&mut h, "harness.layout.face.").is_empty());
 }
 
 #[test]

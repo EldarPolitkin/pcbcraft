@@ -195,6 +195,7 @@ impl Reader {
             .collect();
         self.plugs.push(Plug {
             id: fresh()?,
+            photo: None,
             designator: designator.into(),
             kind,
             item,

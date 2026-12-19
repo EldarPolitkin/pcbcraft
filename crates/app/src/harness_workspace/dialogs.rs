@@ -18,6 +18,11 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 pub(crate) enum Import {
     WireViz,
     FromTo,
+    /// Attach the chosen photo to the original harness and plug, even if selection changes.
+    Photo {
+        harness: uuid::Uuid,
+        plug: uuid::Uuid,
+    },
 }
 
 /// A chosen file's name and text, `None` when the chooser was cancelled, or why it was not read.
@@ -67,9 +72,13 @@ pub(crate) fn read_import_file(path: &std::path::Path) -> Result<(String, String
 fn pick(kind: Import) -> Picked {
     let dialog = match kind {
         Import::WireViz => rfd::FileDialog::new().set_title("Import WireViz harness").add_filter("WireViz YAML", &["yml", "yaml"]),
+        Import::Photo { .. } => rfd::FileDialog::new().set_title("Choose connector photo").add_filter("PNG or JPEG", &["png", "jpg", "jpeg"]),
         Import::FromTo => rfd::FileDialog::new().set_title("Import from-to table").add_filter("From-to table (CSV, TSV)", &["csv", "tsv", "txt"]),
     };
     let Some(path) = dialog.pick_file() else { return Ok(None) };
+    if matches!(kind, Import::Photo { .. }) {
+        return super::photo_file::read_photo(&path).map(|photo| Some((String::new(), photo)));
+    }
     read_import_file(&path).map(Some)
 }
 
@@ -90,6 +99,9 @@ impl PcbApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if self.harness_import.is_some() {
+                return Err("Finish the current file selection first.".into());
+            }
             let (send, result) = std::sync::mpsc::sync_channel(1);
             let ctx = ctx.clone();
             let started = std::thread::Builder::new().name("harness-import".into()).spawn(move || {
@@ -120,6 +132,22 @@ impl PcbApp {
 
     /// Run the import command for `file`'s `text` in pane `view`, then show the imported harness.
     fn run_harness_import(&mut self, view: ViewId, kind: Import, file: &str, text: &str) {
+        if let Import::Photo { harness, plug } = kind {
+            let target = self.views.view(view).and_then(|v| v.harness.as_ref()).and_then(|s| s.harness);
+            if target != Some(harness)
+                || !self.session.project().and_then(|p| p.harness(harness)).is_some_and(|h| h.plugs.iter().any(|p| p.id == plug))
+            {
+                self.message = Some("The connector is no longer open. Choose its photo again.".into());
+                return;
+            }
+            let params = json!({"harness":harness, "item":plug, "fields":{"photo":text}, "expected_revision":self.session.revision()});
+            if let Some(error) = self.run_project_command(pcbcraft_engine::harness::commands::SET_ITEM, &params, None) {
+                self.message = Some(error.to_string());
+            } else if let Some(state) = self.views.view_mut(view).and_then(|v| v.harness.as_mut()) {
+                state.view.photos = true;
+            }
+            return;
+        }
         if kind == Import::FromTo {
             let header = text.lines().next().unwrap_or_default();
             let tabs = file.to_lowercase().ends_with(".tsv") || (header.contains('\t') && !header.contains(','));

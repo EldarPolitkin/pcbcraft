@@ -12,8 +12,10 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-/// The largest picture a note keeps, as base64 text.
+/// Maximum encoded length of a harness note picture or a connector photograph.
 pub const MAX_PICTURE: usize = 512 * 1024;
+/// Maximum side length in pixels of a connector photograph stored in a harness.
+pub const MAX_PHOTO_SIDE: u32 = 768;
 /// The longest note text.
 pub const MAX_NOTE: usize = 2000;
 
@@ -265,6 +267,41 @@ fn designator(harness: &Harness, params: &Value, prefix: &str) -> Result<String,
     };
     check_designator(harness, &designator, None)?;
     Ok(designator)
+}
+
+/// Accept an empty string to clear a plug photo, or one static, bounded PNG with valid pixels.
+pub(super) fn check_plug_photo(text: &str) -> Result<(), &'static str> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    if text.len() > MAX_PICTURE {
+        return Err("A connector photo exceeds 512 KiB of base64 text.");
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(text).map_err(|_| "A connector photo needs base64 PNG data.")?;
+    let mut options = png::DecodeOptions::default();
+    options.set_ignore_checksums(false);
+    options.set_skip_ancillary_crc_failures(false);
+    options.set_ignore_text_chunk(true);
+    options.set_ignore_iccp_chunk(true);
+    let mut decoder = png::Decoder::new_with_options(std::io::Cursor::new(bytes), options);
+    decoder.set_limits(png::Limits { bytes: 8 * 1024 * 1024 });
+    let mut reader = decoder.read_info().map_err(|_| "Invalid connector photo PNG header.")?;
+    let info = reader.info();
+    if info.animation_control.is_some() || info.width > MAX_PHOTO_SIDE || info.height > MAX_PHOTO_SIDE {
+        return Err("A connector photo must be a static PNG no larger than 768 by 768 pixels.");
+    }
+    while reader.next_row().map_err(|_| "Invalid connector photo PNG pixels.")?.is_some() {}
+    reader.finish().map_err(|_| "Incomplete connector photo PNG.")
+}
+
+/// Apply the same image checks to stored photos as to a live edit. Absent or empty photos stay absent.
+pub(super) fn deserialize_plug_photo<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<std::sync::Arc<str>>, D::Error> {
+    use serde::Deserialize as _;
+    let photo = Option::<std::sync::Arc<str>>::deserialize(de)?.filter(|s| !s.is_empty());
+    if let Some(text) = &photo {
+        check_plug_photo(text).map_err(serde::de::Error::custom)?;
+    }
+    Ok(photo)
 }
 
 /// A note picture: base64 PNG or JPEG text, at most 512 KiB, else `harness.invalid_picture`.

@@ -198,6 +198,7 @@ fn new_plug(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Pl
     };
     Ok(Plug {
         id: crate::fresh_id()?,
+        photo: None,
         designator,
         kind,
         item,
@@ -332,6 +333,11 @@ fn set_plug(harness: &Harness, libraries: &Catalog, mut plug: Plug, fields: &Map
             "description" => plug.item.description = field_text(name, value)?,
             "manufacturer" => plug.item.manufacturer = field_text(name, value)?,
             "mpn" => plug.item.mpn = field_text(name, value)?,
+            "photo" => {
+                let text = value.as_str().ok_or_else(|| refuse("harness.invalid_photo", "A connector photo must be base64 PNG text.".into()))?;
+                super::wiring::check_plug_photo(text).map_err(|reason| refuse("harness.invalid_photo", reason.into()))?;
+                plug.photo = (!text.is_empty()).then(|| text.into());
+            }
             "part" if value.is_null() => plug.item.part = None,
             "part" => plug.item.part = Some(part(value)?),
             "terminal_kind" if value.is_null() => plug.terminal_kind = None,
@@ -721,8 +727,12 @@ fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Ha
     } else if let Some(plug) = harness.plug(reference) {
         super::wiring::check_unlocked(harness, &[plug.id])?;
         let changed = set_plug(harness, libraries, plug.clone(), fields)?;
+        let photo_grew = changed.photo.as_deref().map_or(0, str::len) > plug.photo.as_deref().map_or(0, str::len);
         if let Some(slot) = next.plugs.iter_mut().find(|item| item.id == plug.id) {
             *slot = changed;
+        }
+        if photo_grew && next.encode().map_err(CommandError::Unavailable)?.len() > crate::persistence::MAX_DOCUMENT_BYTES {
+            return Err(CommandError::CapExceeded("Adding this photo would exceed the harness document size limit.".into()));
         }
     } else if let Some(wire) = harness.wire(reference) {
         let changed = set_wire(harness, libraries, wire.clone(), fields)?;

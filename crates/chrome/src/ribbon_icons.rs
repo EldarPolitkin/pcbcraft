@@ -72,6 +72,7 @@ pub(crate) const HARNESS: &[(&str, &str)] = &[
     ("view-inline", include_str!("../assets/harness/view-inline.svg")),
     ("view-net", include_str!("../assets/harness/view-net.svg")),
     ("view-parts", include_str!("../assets/harness/view-parts.svg")),
+    ("view-photos", include_str!("../assets/harness/view-photos.svg")),
     ("view-pictures", include_str!("../assets/harness/view-pictures.svg")),
     ("view-scale", include_str!("../assets/harness/view-scale.svg")),
     ("view-unrouted", include_str!("../assets/harness/view-unrouted.svg")),

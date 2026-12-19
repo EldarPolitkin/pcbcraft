@@ -64,6 +64,8 @@ pub(super) enum Commit {
     Mate(String, String, Value),
     /// Open the Parts Catalog to change this plug's part (a terminal when the flag is set).
     ChangePart(Uuid, bool),
+    /// Choose an image for this connector.
+    ChoosePhoto(Uuid),
     /// The typed text does not read as the field's value; show why.
     Refused(String),
 }
@@ -284,6 +286,23 @@ pub(super) fn body(
         });
         if change {
             return Some(Commit::ChangePart(plug.id, plug.kind == PlugKind::Terminal));
+        }
+        let mut choose_photo = false;
+        properties::group(ui, "Photo", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let label = if plug.photo.is_some() { "Replace photo…" } else { "Add photo…" };
+                let add = pcbcraft_chrome::controls::named_button(ui, !crate::IN_BROWSER, label, "harness.properties.photo.add");
+                choose_photo = add.on_hover_text("Choose a PNG or JPEG of this connector").clicked();
+                if plug.photo.is_some() {
+                    let clear = pcbcraft_chrome::controls::named_button(ui, true, "Remove photo", "harness.properties.photo.remove");
+                    if clear.clicked() {
+                        fields = Some(json!({"photo":""}));
+                    }
+                }
+            });
+        });
+        if choose_photo {
+            return Some(Commit::ChoosePhoto(plug.id));
         }
         properties::group(ui, "Drawing", |ui| {
             if plug.kind == PlugKind::Terminal {

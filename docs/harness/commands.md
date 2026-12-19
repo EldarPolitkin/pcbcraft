@@ -87,7 +87,7 @@ alone build a harness whose BOM equals its WireViz import.
 
 | Item | Fields |
 |---|---|
-| Plug | `designator`, `description`, `manufacturer`, `mpn`, `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity), `position` (`[x, y]` µm on the wiring canvas, null puts the card back in its column), `mates` (only null: it unmates the plug), `terminal_kind`, `config` (a configuration the part offers, null clears; else `harness.unknown_config`) |
+| Plug | `designator`, `description`, `manufacturer`, `mpn`, `photo` (base64 static PNG, up to 512 KiB encoded and 768 px per side, empty string clears), `part` (null clears), `labels`, `rotation` (0, 90, 180, 270), `card_width` (80-600 points, null clears), `shell` (adds or removes a `shell` cavity), `position` (`[x, y]` µm on the wiring canvas, null puts the card back in its column), `mates` (only null: it unmates the plug), `terminal_kind`, `config` (a configuration the part offers, null clears; else `harness.unknown_config`) |
 | Wire | `designator`, `color`, `stripe`, `idents` (up to 8 band texts), `net` (null clears), `from`, `to` (an endpoint: `X1:6`, `S1` or `open`), `gauge`, `spec` (null clears), `spare`, `description`, `manufacturer`, `mpn`, `od_um` (outer diameter, null clears), `length_um`, `plus_um`, `minus_um`, `strip_um`, `slack_um` |
 | Note | `designator`, `text`, `position`, `picture` |
 | Cable, pair, shield | `designator`, `description`, `manufacturer`, `mpn`, `members`; a shield also `drain` (a wire, null clears) and `termination` (a cavity such as `X1:8`, a splice, `open` or null) |
@@ -687,11 +687,19 @@ returns it in `drawing` and says where it comes from in `source`:
 | `footprint` | made from the mated board header: each mapped pad is a cavity (at its drill size), the courtyard is the outline (the pads' box when there is none), and x is mirrored, because the plug is seen from its mating side |
 | `grid` | made from the plug's cavities, with the rows and pitch of its part when it has one |
 
-A selected plug, or the plug a selected wire ends on, shows the face on the pinout card
-(`harness.pinout.<plug>.<cavity>`). With **Pictures** on in the top bar (`harness.view.pictures`,
-off by default) each card of the wiring canvas shows its face under its cavities
-(`harness.canvas.face.<plug>.<cavity>`). A wired cavity is ringed in its wire's colour, and the
-selected wire's cavity is filled in it.
+**Pin faces** and **Photos** are independent display controls in Capture and Layout. Use the bottom
+canvas buttons or **View > Connector images**. Enable both to compare the photograph with its
+numbered drawing side by side. A photograph has no pin targets; select pins on the generated face.
+A connector without an attached photo displays **No photo** when Photos is on.
+
+Select a plug and open **Properties > Photo > Add photo**. The desktop editor imports a PNG or JPEG,
+applies camera orientation, and stores a thumbnail in the project. **Replace photo** and **Remove
+photo** change that plug only. Each change supports undo. A photo stays attached when the project
+is reopened on another computer.
+
+The existing `harness.view.pictures` target switches pin faces. `harness.view.photos` switches
+photographs. Capture pin targets use `harness.canvas.face.<plug>.<cavity>`. Layout uses
+`harness.layout.face.<plug>.<cavity>`. The selected plug also has its detail pinout card in Capture.
 
 The Layout view of a harness with no nodes lays itself out once from the wiring
 (`harness.auto_layout`: one undo step). **Layout > Topology > Auto layout** runs it again for

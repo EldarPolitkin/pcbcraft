@@ -70,6 +70,46 @@ fn signals(s: &mut Session) -> Vec<String> {
         .collect()
 }
 
+/// A static RGB PNG with valid pixel data and checksums.
+const PLUG_PHOTO: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQqFoGAAHmATkwK1Q4AAAAAElFTkSuQmCC";
+
+#[test]
+fn plug_photo_round_trips_clears_and_undoes() {
+    let mut s = lead();
+    let before = s.snapshot().unwrap();
+    let plug = |project: &crate::Project| project.harnesses().next().unwrap().plug("X2").unwrap().clone();
+    assert!(serde_json::to_value(plug(&before)).unwrap().get("photo").is_none());
+    apply(&mut s, SET_ITEM, json!({"item":"X2","fields":{"photo":PLUG_PHOTO}})).unwrap();
+    let docs = crate::persistence::encode_documents(s.snapshot().unwrap()).unwrap();
+    let saved = crate::persistence::decode_documents(&docs).unwrap();
+    assert_eq!(plug(&saved).photo.as_deref(), Some(PLUG_PHOTO));
+    assert_eq!(crate::persistence::encode_documents(saved).unwrap(), docs);
+    apply(&mut s, SET_ITEM, json!({"item":"X2","fields":{"photo":""}})).unwrap();
+    assert!(plug(&s.snapshot().unwrap()).photo.is_none());
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(plug(&s.snapshot().unwrap()).photo.as_deref(), Some(PLUG_PHOTO));
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(plug(&s.snapshot().unwrap()), plug(&before));
+}
+
+#[test]
+fn plug_photo_refuses_invalid_pixels_large_dimensions_and_oversize_input() {
+    let mut s = lead();
+    let revision = s.revision();
+    let too_long = "A".repeat(crate::harness::wiring::MAX_PICTURE + 1);
+    // A valid 769 x 1 PNG. Pixel and byte limits apply independently.
+    let too_wide = "iVBORw0KGgoAAAANSUhEUgAAAwEAAAABCAIAAAAJlTXfAAAAG0lEQVR4nGOQqFo2ikbRKBpFo2gUjaJRNNIQACRmqWbMFZFkAAAAAElFTkSuQmCC";
+    let corrupted = PLUG_PHOTO.replace("qFoG", "pFoG");
+    for invalid in [too_long.as_str(), too_wide, &corrupted, "iVBORw0KGgo=", "not base64"] {
+        refused(apply(&mut s, SET_ITEM, json!({"item":"X2","fields":{"photo": invalid}})), "harness.invalid_photo");
+        let mut stored = serde_json::to_value(s.snapshot().unwrap().harnesses().next().unwrap().plug("X2").unwrap()).unwrap();
+        stored["photo"] = json!(invalid);
+        assert!(serde_json::from_value::<crate::harness::model::Plug>(stored).is_err());
+    }
+    refused(apply(&mut s, SET_ITEM, json!({"item":"X2","fields":{"photo":123}})), "harness.invalid_photo");
+    assert_eq!(s.revision(), revision);
+}
+
 #[test]
 fn paste_of_eight_lines_fills_eight_cavities_in_one_history_entry() {
     let mut s = lead();

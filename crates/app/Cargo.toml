@@ -58,7 +58,7 @@ pcbcraft-board-solid = { path = "../board-solid" }
 solidcraft-geom = { workspace = true }
 solidcraft-gpu = { workspace = true }
 solidcraft-render = { workspace = true }
-image = { version = "=0.25.10", default-features = false, features = ["hdr"] }
+image = { version = "=0.25.10", default-features = false, features = ["hdr", "jpeg"] }
 solidcraft-viewport = { workspace = true }
 solidcraft-viewport-egui = { workspace = true }
 solidcraft-viewport-gpu = { workspace = true }

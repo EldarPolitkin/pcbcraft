@@ -42,6 +42,7 @@ fn end(harness: &mut Harness, created: &BTreeSet<Uuid>, text: &str, line: usize)
             let kind = if cavity.is_none() { PlugKind::Terminal } else { PlugKind::Connector };
             harness.plugs.push(Plug {
                 id: fresh()?,
+                photo: None,
                 designator: designator.to_owned(),
                 kind,
                 item: ItemPart::default(),
