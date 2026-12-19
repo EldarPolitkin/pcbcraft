@@ -7,7 +7,7 @@ use super::{
 use pcbcraft_engine::harness::commands::LIST;
 
 /// A project open in the Schematic workspace, with live control running as an MCP client sees it.
-fn project() -> Harness<'static, PcbApp> {
+pub(super) fn project() -> Harness<'static, PcbApp> {
     let mut h = harness();
     h.state_mut().run("project.new", &json!({}));
     let ctx = h.ctx.clone();
@@ -18,7 +18,7 @@ fn project() -> Harness<'static, PcbApp> {
 }
 
 /// Enter the Harness workspace through the live `app.set_workspace` command.
-fn enter(h: &mut Harness<'_, PcbApp>) {
+pub(super) fn enter(h: &mut Harness<'_, PcbApp>) {
     command(h, "app.set_workspace", json!({"workspace":"harness"})).unwrap();
     h.run();
 }
@@ -212,7 +212,7 @@ fn table_row_selects_the_wire_on_the_canvas() {
 }
 
 /// The fixtures the engine import tests read, by file name.
-fn fixture(name: &str) -> std::path::PathBuf {
+pub(super) fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/tests/fixtures/harness").join(name)
 }
 
@@ -291,7 +291,7 @@ fn photo_picker_attaches_to_original_plug_and_remove_is_undoable() {
 }
 
 /// The names of the handles under `prefix`, in paint order.
-fn handles(h: &mut Harness<'_, PcbApp>, prefix: &str) -> Vec<String> {
+pub(super) fn handles(h: &mut Harness<'_, PcbApp>, prefix: &str) -> Vec<String> {
     let found = command(h, "ui.handles", json!({"window":0,"prefix":prefix})).unwrap();
     found["handles"].as_array().unwrap().iter().filter_map(|item| item["name"].as_str().map(str::to_owned)).collect()
 }
@@ -367,7 +367,7 @@ fn select_w1_w2(h: &mut Harness<'_, PcbApp>) {
 }
 
 /// The harness `Cable A` as `harness.inspect` reports it.
-fn inspected(h: &mut Harness<'_, PcbApp>) -> Value {
+pub(super) fn inspected(h: &mut Harness<'_, PcbApp>) -> Value {
     command(h, "harness.inspect", json!({"harness":"Cable A"})).unwrap()["harness"].clone()
 }
 
@@ -427,7 +427,7 @@ fn spare_button_and_cavity_menu_edit_in_one_step() {
 }
 
 /// Run one revision-checked harness edit on `Cable A` through live MCP.
-fn harness_edit(h: &mut Harness<'_, PcbApp>, id: &str, mut params: Value) {
+pub(super) fn harness_edit(h: &mut Harness<'_, PcbApp>, id: &str, mut params: Value) {
     params["harness"] = json!("Cable A");
     params["expected_revision"] = json!(h.state().session.revision());
     command(h, id, params.clone()).unwrap_or_else(|error| panic!("{id} {params}: {error}"));
@@ -1022,7 +1022,7 @@ fn selecting_a_plug_lights_its_wires_and_dims_the_rest() {
 }
 
 /// Run one queued `ui.*` input over successive frames until it retires.
-fn pump(h: &mut Harness<'_, PcbApp>) {
+pub(super) fn pump(h: &mut Harness<'_, PcbApp>) {
     let ctx = h.ctx.clone();
     for _ in 0..64 {
         let mut raw = std::mem::take(h.input_mut());
@@ -1170,7 +1170,7 @@ fn double_click_adds_a_bend_point_and_tidy_squares_it() {
 /// The look-alike lead as `Cable A` laid out with a short branch to X2 beside the branch point
 /// N2 (as in the Batch 16 shots): N1-N2 300 mm, N2-N3 900 mm, N2-N4 5700 mm, N2-N5 250 mm, the
 /// five X1-X2 wires and both lead wires routed, on the Layout tab.
-fn lookalike_layout() -> Harness<'static, PcbApp> {
+pub(super) fn lookalike_layout() -> Harness<'static, PcbApp> {
     let mut h = project();
     // Room for the lead beside the Browser and above the table strip, as on a desktop window.
     h.set_size(egui::vec2(1400.0, 1000.0));
@@ -1399,7 +1399,7 @@ fn view_toggles_run_from_their_buttons_and_keys() {
 }
 
 /// The screen rect of the handle `name`.
-fn rect_of(h: &mut Harness<'_, PcbApp>, name: &str) -> egui::Rect {
+pub(super) fn rect_of(h: &mut Harness<'_, PcbApp>, name: &str) -> egui::Rect {
     let found = command(h, "ui.handles", json!({"window":0,"prefix":name})).unwrap();
     let target =
         found["handles"].as_array().unwrap().iter().find(|item| item["name"] == name).cloned().unwrap_or_else(|| panic!("no {name}: {found}"));
@@ -1808,7 +1808,7 @@ fn one_wire() -> Harness<'static, PcbApp> {
 }
 
 /// The Harness pane's state in `app.inspect_editor`.
-fn pane(h: &Harness<'_, PcbApp>) -> Value {
+pub(super) fn pane(h: &Harness<'_, PcbApp>) -> Value {
     pane_state(&crate::window_commands::inspect_editor(h.state()))
 }
 
@@ -3091,6 +3091,37 @@ fn layout_node_and_clip_follow_the_pointer_and_the_view_keeps_still() {
     h.run();
     assert_eq!(h.state().session.revision(), revision + 1);
     assert!(inspected(&mut h)["clips"][0]["at_um"].as_i64().unwrap() > 200_000);
+}
+
+#[test]
+fn layout_label_follows_a_long_drag_along_its_segment_in_one_undo_step() {
+    let mut h = empty_segment();
+    harness_edit(&mut h, "harness.dress", json!({"segment":"N1-N2","label":{"text":"ANT","at_um":200_000}}));
+    h.run();
+    let at_um = |h: &mut Harness<'_, PcbApp>| inspected(h)["labels"][0]["on"]["segment"][1].as_i64().unwrap();
+    assert_eq!(at_um(&mut h), 200_000);
+    let revision = h.state().session.revision();
+    let from = point_of(&mut h, "harness.layout.label.L1");
+    let to = from + egui::vec2(180.0, 0.0);
+    // The flag is under the pointer in every frame of a held drag, and nothing is edited before the drop.
+    held_drag(&mut h, from, to, 24, |h, frame, at| {
+        let flag = point_of(h, "harness.layout.label.L1");
+        assert!((flag.x - at.x).abs() < 3.0, "frame {frame}: L1 is at {flag:?}, the pointer at {at:?}");
+        assert_eq!(h.state().session.revision(), revision, "frame {frame}: the drag itself edits nothing");
+    });
+    pointer(&mut h, to, Some(false));
+    h.run();
+    assert_eq!(h.state().session.revision(), revision + 1, "the drop is one edit");
+    let moved = at_um(&mut h);
+    assert!(moved > 200_000 && moved % 1000 == 0, "L1 moved along N1-N2 to a whole millimetre: {moved}");
+    let dropped = point_of(&mut h, "harness.layout.label.L1");
+    assert!((dropped.x - to.x).abs() < 4.0, "L1 stays where it was dropped: {dropped:?}, not {to:?}");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(at_um(&mut h), 200_000, "one move is one undo step");
+    h.run();
+    // At (mm) in Properties still moves it.
+    harness_edit(&mut h, "harness.set_item", json!({"item":"L1","fields":{"at_um":350_000}}));
+    assert_eq!(at_um(&mut h), 350_000);
 }
 
 #[test]

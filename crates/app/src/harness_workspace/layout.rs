@@ -9,7 +9,7 @@
 //! segment reports the point clicked, and a drag along one the range dragged, for the Dress tools.
 //! Direct drawing: a drag from one node to another joins them with a segment and a drag to an
 //! empty place moves the node there; a clip drags along its segment by its name; a label's flag
-//! picks it (`harness.layout.label.<designator>`); a right click on a
+//! picks it and drags it along its segment (`harness.layout.label.<designator>`); a right click on a
 //! segment splits it with a node, a double click adds a bend point, and a selected segment shows
 //! its bend points as handles to drag (move) or double-click (remove). Nodes publish
 //! `harness.layout.node.<name>` and the background `harness.layout.canvas`.
@@ -272,6 +272,25 @@ fn project(line: &[Pos2], point: Pos2) -> (f32, f32, usize) {
 }
 
 /// The outermost covering at a station, using the same stacking order as the painted textures.
+/// Where along `line` an item first at `from` (a fraction) is after the pointer moved from
+/// `pressed` to `pointer`: it keeps the place it was taken at, not jumping to the pointer.
+fn slid(line: &[Pos2], from: f32, pressed: Pos2, pointer: Pos2) -> f32 {
+    project(line, point_on(line, from).0 + (pointer - pressed)).0
+}
+
+/// Where the held drag started, in pane coordinates; it outlives the release frame, when egui
+/// has already forgotten its press origin.
+fn pressed_at(ui: &Ui) -> Option<Pos2> {
+    let key = ui.scope_id().with("harness_label_press");
+    match super::camera::local(ui, ui.input(|input| input.pointer.press_origin())) {
+        Some(pressed) => {
+            ui.data_mut(|data| data.insert_temp(key, pressed));
+            Some(pressed)
+        }
+        None => ui.data(|data| data.get_temp(key)),
+    }
+}
+
 fn covering_at(segment: &Segment, fraction: f32) -> Option<&pcbcraft_engine::harness::model::Covering> {
     let station = (fraction * segment.length.nominal_um as f32).round() as i64;
     segment.coverings.iter().filter(|c| (c.start_um..=c.end_um).contains(&station)).max_by_key(|c| stack_order(c.kind))
@@ -649,6 +668,20 @@ pub(super) fn show(
                 slot.at_um = (segment.length.nominal_um as f64 * f64::from(project(&line, pointer).0)).round() as i64;
             }
             following = Some((copy, clip.id, pointer));
+        } else if let Some(label) = saved.labels.iter().find(|label| grabbed(ui.scope_id().with(("harness_label", label.id))))
+            && let pcbcraft_engine::harness::model::LabelOn::Segment(on, from_um) = label.on
+            && let Some(segment) = saved.segments.iter().find(|segment| segment.id == on)
+            && let Some(line) = line_of(saved, &view, segment)
+            && let Some(pressed) = pressed_at(ui)
+        {
+            let mut copy = saved.clone();
+            if let Some(slot) = copy.labels.iter_mut().find(|slot| slot.id == label.id) {
+                let length = segment.length.nominal_um.max(1);
+                let at = slid(&line, from_um as f32 / length as f32, pressed, pointer);
+                let at_um = (length as f64 * f64::from(at)).round() as i64;
+                slot.on = pcbcraft_engine::harness::model::LabelOn::Segment(on, at_um);
+            }
+            following = Some((copy, label.id, pointer));
         }
     }
     if held.is_none() && dropped.is_none() {
@@ -829,12 +862,43 @@ pub(super) fn show(
         }
     }
     let mut action = None;
-    // A label's flag picks it, for the Properties card and Delete.
+    // A label's flag picks it, for the Properties card and Delete; a drag moves it along its segment.
     for (label, flag) in flags {
-        let response = ui.interact(flag, ui.scope_id().with(("harness_label", label.id)), Sense::click());
+        let response = ui.interact(flag, ui.scope_id().with(("harness_label", label.id)), Sense::click_and_drag());
         pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.label.{}", label.designator));
         if response.clicked() {
             action = Some(Action::Select(Some(label.id)));
+        }
+        let pcbcraft_engine::harness::model::LabelOn::Segment(on, from_um) = label.on else { continue };
+        let Some((segment, line)) = harness.segments.iter().find(|segment| segment.id == on).and_then(|segment| Some((segment, lines.get(&on)?)))
+        else {
+            continue;
+        };
+        if response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if response.drag_stopped()
+            && let Some(end) = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos()))
+            && let Some(pressed) = pressed_at(ui)
+        {
+            // From the saved place: the label drawn this frame already follows the pointer.
+            let from_um = match saved.labels.iter().find(|item| item.id == label.id).map(|item| item.on) {
+                Some(pcbcraft_engine::harness::model::LabelOn::Segment(_, at_um)) => at_um,
+                _ => from_um,
+            };
+            // Whole millimetres, as a dropped clip.
+            let length = segment.length.nominal_um.max(1);
+            let at = slid(line, from_um as f32 / length as f32, pressed, end);
+            let at_um = ((length as f64 * f64::from(at)) / 1000.0).round() as i64 * 1000;
+            let at_um = at_um.clamp(0, segment.length.nominal_um);
+            let before = saved.labels.iter().find(|item| item.id == label.id).map(|item| item.on);
+            if before != Some(pcbcraft_engine::harness::model::LabelOn::Segment(on, at_um)) {
+                view.hold(ui.ctx(), saved, area, ui.clip_rect());
+                action = Some(Action::Command(
+                    pcbcraft_engine::harness::commands::SET_ITEM,
+                    serde_json::json!({"item":label.id,"fields":{"at_um":at_um}}),
+                ));
+            }
         }
     }
     // A clip's name picks it, a drag moves it along its segment, a right click opens its menu.
