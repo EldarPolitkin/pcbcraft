@@ -1298,6 +1298,8 @@ fn section_card_dimensions_the_bundle_and_each_wire_and_says_what_is_wrong() {
     assert_eq!(dims, ["harness.section.dim.W1", "harness.section.dim.W2", "harness.section.dim.bundle"]);
     let mm = |um: &Value| format!("{:.1}", um.as_f64().unwrap() / 1000.0);
     h.get_by_label(&format!("Ø {}", mm(&reply["bundle_um"])));
+    // The summary line states the same bundle diameter as the dimension and the verdict rows.
+    h.get_by_label(&format!("Ø {} mm · 2 wires", mm(&reply["bundle_um"])));
     for wire in reply["wires"].as_array().unwrap() {
         h.get_by_label(&format!("{} Ø {}", wire["designator"].as_str().unwrap(), mm(&wire["od_um"])));
     }
@@ -1316,6 +1318,22 @@ fn section_card_dimensions_the_bundle_and_each_wire_and_says_what_is_wrong() {
     // Pinned, the card keeps its dimensions under its own names.
     live_click(&mut h, "harness.section.pin");
     assert_eq!(handles(&mut h, "harness.section.pinned.N1-N2.dim.").len(), 3);
+}
+
+#[test]
+fn section_card_summary_states_the_bundle_diameter_of_the_dimension_when_the_packing_differs() {
+    let mut h = two_wire_segment();
+    for cavity in 1..=5 {
+        harness_edit(&mut h, "harness.add_wire", json!({"from":format!("X1:{cavity}"),"to":"open","gauge":20}));
+        harness_edit(&mut h, "harness.route_wire", json!({"wire":format!("W{}", cavity + 2),"segments":["N1-N2"]}));
+    }
+    h.run();
+    select_n1_n2(&mut h);
+    let reply = command(&mut h, "harness.cross_section", json!({"harness":"Cable A","segment":"N1-N2"})).unwrap();
+    let mm = |key: &str| format!("{:.1}", reply[key].as_f64().unwrap() / 1000.0);
+    assert_ne!(mm("bundle_um"), mm("diameter_um"), "seven wires pack wider than the estimate: {reply}");
+    h.get_by_label(&format!("Ø {}", mm("bundle_um")));
+    h.get_by_label(&format!("Ø {} mm · 7 wires", mm("bundle_um")));
 }
 
 #[test]

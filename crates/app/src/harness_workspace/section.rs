@@ -430,9 +430,10 @@ pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool, dr
                     action = wire["id"].as_str().and_then(|id| Uuid::parse_str(id).ok()).map(|id| Action::Select(Some(id)));
                 }
             }
+            // The bundle diameter the checks use, as on the dimension and in the rows.
             ui.label(format!(
                 "Ø {:.1} mm · {}",
-                diameter / 1000.0,
+                reply["bundle_um"].as_f64().unwrap_or(f64::from(diameter)) / 1000.0,
                 if wires.len() == 1 { "1 wire".to_owned() } else { format!("{} wires", wires.len()) }
             ));
         }
