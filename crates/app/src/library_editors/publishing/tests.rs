@@ -1241,8 +1241,11 @@ fn browser_lists_imported_models_under_their_own_node() {
     app.run_window_command(&ctx, "app.library_browse", &json!({"view":view.0,"source":"workshop-source","type":0})).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1500., 900.)).with_max_steps(64).build_ui_state(|ui, app: &mut PcbApp| app.frame(ui), app);
     h.run();
-    crate::tests::click(&mut h, "Browser tree actions");
-    crate::tests::click(&mut h, "Expand all branches");
+    // Open this source alone so the visible rows do not depend on the size of the bundled catalogs.
+    h.get_by_role_and_label(egui::Role::Button, "Workshop").focus();
+    h.run();
+    h.key_press(egui::Key::ArrowRight);
+    h.run();
     crate::tests::click(&mut h, "3D models in Workshop");
     h.get_by_label("3D model workshop/box-body r1");
     assert!(h.query_by_label("Symbol workshop/connector r4").is_none());
