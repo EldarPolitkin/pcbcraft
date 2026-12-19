@@ -2529,15 +2529,28 @@ fn browser_harness_menu_renames_deletes_and_opens_properties() {
 fn view_toggles_are_icon_buttons_in_the_bottom_bar() {
     let mut h = two_wire_segment();
     let view = h.state().views.active.id().0;
-    let zoom = rect_of(&mut h, &format!("canvas_navigation:{view}:zoom_in"));
-    for name in handles(&mut h, "harness.view.") {
-        let button = rect_of(&mut h, &name);
-        assert!((button.center().y - zoom.center().y).abs() < 6.0, "{name} sits in the bottom bar: {button:?}, zoom {zoom:?}");
-        assert!(button.width() <= 32.0 && (button.width() - button.height()).abs() < 1.0, "{name} is an icon button: {button:?}");
+    for wide in [false, true] {
+        if wide {
+            h.set_size(egui::vec2(2100.0, 950.0));
+            h.run();
+        }
+        let zoom = rect_of(&mut h, &format!("canvas_navigation:{view}:zoom_in"));
+        let names = handles(&mut h, "harness.view.");
+        assert_eq!(names.len(), 10, "all toggles are visible in both widths");
+        for name in names {
+            let button = rect_of(&mut h, &name);
+            if wide {
+                assert!((button.center().y - zoom.center().y).abs() < 6.0, "{name} sits beside zoom");
+            } else {
+                assert!(button.bottom() <= zoom.top() && zoom.top() - button.bottom() < 20.0, "{name} sits just above zoom");
+            }
+            assert!(!button.intersects(zoom), "{name} leaves zoom usable");
+            assert!(button.width() <= 32.0 && (button.width() - button.height()).abs() < 1.0, "{name} is an icon button: {button:?}");
+        }
     }
     assert!(h.query_by_label("Show").is_none(), "the Show row is gone from the top bar");
     let icons = tool_textures(&mut h, "harness.view.");
-    assert!(icons.len() == 9 && icons.iter().all(|(_, textures)| !textures.is_empty()), "each toggle paints an icon: {icons:?}");
+    assert!(icons.len() == 10 && icons.iter().all(|(_, textures)| !textures.is_empty()), "each toggle paints an icon: {icons:?}");
 }
 
 #[test]
