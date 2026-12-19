@@ -456,6 +456,7 @@ view and arrangement IDs they take, with each view's workspace, selection, zoom,
 | `view.zoom_to_selection` | **View → Zoom to selection**: frames the view's selected schematic or board objects; fails when the view has nothing selected |
 | `view.open_sheet` | A sheet row in the Browser; takes the view ID and sheet UUID |
 | `app.set_workspace` | Choose a workspace in an addressed pane, here, beside it or in a native window. Use `render` for the desktop board preview. |
+| `app.wire_spec_save`, `app.wire_spec_delete` | **Libraries > Wire specs** in the Harness workspace: **Save** and **Delete**. Save writes one of your own harness wire specs (a native part of the harness wire category, with a manufacturer part record when it names a maker) to the library `harness-parts` and loads it; with `id` it publishes the next revision. Delete removes every revision of an own spec. Neither is an undo step. |
 | `app.set_render_board` | **Browse…** in 3D Render. Takes the view ID and a board UUID from the open project. |
 | `view.set_render_orientation` | Set the compass to `isometric`, `top`, `bottom`, `front`, `back`, `left` or `right`. Call `view.fit` afterwards to reframe the board. |
 | `view.set_render_card` | Collapse or expand the `browser`, `layers` or `visibility_filters` card in the addressed render pane. |

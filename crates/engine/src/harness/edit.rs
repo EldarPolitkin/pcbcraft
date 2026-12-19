@@ -452,7 +452,13 @@ fn set_wire(harness: &Harness, libraries: &Catalog, mut wire: Wire, fields: &Map
             }
             "spec" => {
                 let spec = super::library::wire_spec(libraries, &part(value)?).map_err(|reason| refuse("harness.invalid_spec", reason))?;
-                wire.spec = ItemPart { manufacturer: wire.spec.manufacturer, mpn: wire.spec.mpn, ..spec.item };
+                // The spec's own maker and MPN win; a spec with none leaves what the wire had.
+                let kept = if spec.item.mpn.is_empty() {
+                    (wire.spec.manufacturer, wire.spec.mpn)
+                } else {
+                    (spec.item.manufacturer.clone(), spec.item.mpn.clone())
+                };
+                wire.spec = ItemPart { manufacturer: kept.0, mpn: kept.1, ..spec.item };
                 wire.gauge = spec.gauge;
                 wire.od_um = spec.od_um;
             }

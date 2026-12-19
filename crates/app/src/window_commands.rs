@@ -771,6 +771,56 @@ mod live {
             ],
         },
         WindowCommand {
+            id: "app.wire_spec_save",
+            title: "Save Wire Spec",
+            summary: "Save one of your own harness wire specs and load it, so harness.catalog (kind wire) lists it and harness.set_item spec can assign it. The spec is a native part of the harness wire category in the writable library harness-parts, a folder in the user data folder made on the first save; a spec with a manufacturer and MPN also gets a manufacturer part record. Without id it adds a spec named after name; with id it publishes the next revision of that own spec and keeps the older one. Give gauge_awg, cross_section_milli or both. A refused field leaves the library as it was. Library records are files, not project data: this is not an undo step.",
+            params: &[
+                Param {
+                    name: "id",
+                    summary: "The own spec to change, as harness.catalog lists it; omit to add a spec",
+                    required: false,
+                    kind: Kind::Text(64),
+                },
+                Param { name: "name", summary: "Spec name", required: true, kind: Kind::Text(120) },
+                Param { name: "gauge_awg", summary: "Gauge in AWG", required: false, kind: Kind::Integer { min: 0, max: 50, step: 1 } },
+                Param {
+                    name: "cross_section_milli",
+                    summary: "Conductor cross-section in 0.001 mm2",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 1_000_000, step: 1 },
+                },
+                Param {
+                    name: "od_um",
+                    summary: "Outer diameter in micrometres",
+                    required: false,
+                    kind: Kind::Integer { min: 10, max: 100_000, step: 1 },
+                },
+                Param {
+                    name: "insulation",
+                    summary: "Insulation material",
+                    required: false,
+                    kind: Kind::Choice(&pcbcraft_engine::harness::library::INSULATIONS),
+                },
+                Param {
+                    name: "temperature_c",
+                    summary: "Highest temperature in degrees C",
+                    required: false,
+                    kind: Kind::Integer { min: -100, max: 1000, step: 1 },
+                },
+                Param { name: "colors", summary: "Allowed colour codes, comma separated, such as RD,BK,WH", required: false, kind: Kind::Text(256) },
+                Param { name: "price_per_m", summary: "Price per meter, a number such as 0.42", required: false, kind: Kind::Text(16) },
+                Param { name: "manufacturer", summary: "Manufacturer; give it with mpn", required: false, kind: Kind::Text(128) },
+                Param { name: "mpn", summary: "Manufacturer part number; give it with manufacturer", required: false, kind: Kind::Text(128) },
+                Param { name: "description", summary: "Description the BOM shows; defaults to the name", required: false, kind: Kind::Text(200) },
+            ],
+        },
+        WindowCommand {
+            id: "app.wire_spec_delete",
+            title: "Delete Wire Spec",
+            summary: "Delete every revision of one of your own harness wire specs from the library harness-parts and reload it. A bundled spec, or one of another library, is refused. A wire that took the spec keeps the gauge, outer diameter, manufacturer and MPN it copied. Not an undo step.",
+            params: &[Param { name: "id", summary: "The own spec to delete, as harness.catalog lists it", required: true, kind: Kind::Text(64) }],
+        },
+        WindowCommand {
             id: "app.set_workspace",
             title: "Choose Workspace",
             summary: "Choose a workspace in an addressed pane (default: focused main pane), here, beside it or in a native window. Definition sessions and project history remain independent.",
@@ -2521,6 +2571,12 @@ mod live {
                 let project = self.session.project().ok_or("Open a project first.")?;
                 let target = project.resolve_board(Some(board)).map_err(|error| error.to_string())?;
                 return self.set_render_board(ctx, view, target);
+            }
+            if id == "app.wire_spec_save" {
+                return self.wire_spec_save(params).map(|_| ());
+            }
+            if id == "app.wire_spec_delete" {
+                return self.wire_spec_delete(params);
             }
             if id == "app.set_workspace" {
                 let source = ViewId(params["view"].as_u64().unwrap_or_else(|| self.views.hosts[&self.views.main].focused.0));

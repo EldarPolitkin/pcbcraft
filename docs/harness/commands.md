@@ -44,7 +44,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
 | `harness.cross_section` | no | `harness`, `segment` (`N1-N2` or UUID), `variant?` | `segment`, `id`, `count`, `diameter_um`, `bundle_um`, `wires` (`id`, `designator`, `color`, `stripe`, `od_um`, `conductor_um`, `at_um`), `coverings` (`id`, `kind`, `description`, `inner_d_um`, `fill`, `ok`), `clips` (`id`, `designator`, `range_um`, `ok`) |
 | `harness.cavity_loads` | no | `harness`, `plug?` (designator or UUID), `variant?` | `revision`, `plugs` (`plug`, `designator`, `config`, `configurations`, `accessories`, `cavities` (`cavity`, `wire`, `color`, `loads`), `drawing`, `source`); each load has `kind`, `item`, `qty` and `auto` (false when set by hand) |
-| `harness.catalog` | no | `query?`, `kind?` (`housing`, `contact`, `wire`), `filter?`, `part?`, `limit?`, `offset?` | `total`, `rows` (`part`, `kind`, `name`, `description`, `library`, `family`, `cavities`, `rows`, `pitch_um`, `gender`, `sealing`, `options`, `configurations`, `mates`, `lifecycle`); with `part`: `part` (the row plus `face`) |
+| `harness.catalog` | no | `query?`, `kind?` (`housing`, `contact`, `wire`), `filter?`, `part?`, `limit?`, `offset?` | `total`, `rows` (`part`, `kind`, `name`, `description`, `library`, `family`, `cavities`, `rows`, `pitch_um`, `gender`, `sealing`, `options`, `configurations`, `mates`, `lifecycle`; a `wire` row has `gauge_awg`, `cross_section_milli`, `od_um`, `insulation`, `temperature_c`, `colors`, `price_per_m` in place of the cavity columns); with `part`: `part` (the row plus `face`) |
 | `harness.mating_parts` | no | one of `plug` (with `harness`), `footprint`, `part`, `mpn` | `mates` |
 | `harness.sync_boards` | yes | `harness` | `revision` |
 | `harness.add_variant` | yes | `harness`, `name`, `omit?` (items), `replace?` (item to part) | `revision` |
@@ -72,7 +72,8 @@ wires with a splice). A wire needs a `spec` part or a `gauge`:
 
 - `spec` is a native part reference, such as
   `{"library":"harness-basics","id":"wire-txl-20","revision":1}`. Its `harness-basics:gauge-awg`
-  (or `harness-basics:cross-section`) and `harness-basics:outer-diameter` fill the wire.
+  (or `harness-basics:cross-section`) and `harness-basics:outer-diameter` fill the wire. A spec
+  with one manufacturer part record also fills the wire's `manufacturer` and `mpn`.
 - `gauge` is an AWG number (`20`), `{"awg":20}` or `{"mm2_milli":500}` for 0.5 mm².
 
 The colour is a code such as `BK`, `GN` or `GN/YE`, kept on the wire, so one spec part serves
@@ -353,6 +354,40 @@ Refusals: `harness.unknown_part`, `harness.not_a_connector`, `harness.unknown_op
 
 The bundled `connectors` library holds Molex Micro-Fit 3.0 and Micro-Lock Plus, JST XH and PH and
 TE DEUTSCH DT housings with their contacts; its README lists what is assumed.
+
+## Wire specs
+
+A wire spec is a native part of the `harness-basics` wire category: gauge in AWG, cross-section,
+outer diameter, insulation, highest temperature, allowed colours and price per meter. A spec that
+names a maker has a manufacturer part record with the manufacturer and MPN. `harness.catalog` with
+`kind: "wire"` lists every spec of the loaded libraries: the bundled ones and your own.
+
+**Libraries > Wire specs** in the Harness ribbon opens the Wire specs window. Its list shows every
+spec; **Add**, **Duplicate** and **Delete** work on it and the form changes the chosen spec. A
+bundled spec only reads: **Duplicate** makes your own copy. Own specs live in the library
+`harness-parts`, a folder in the user data folder (`libraries/harness-parts`) that the first save
+makes and registers.
+
+| Window | Handle | Runs |
+|---|---|---|
+| Spec row | `dialog:harness_wire_specs:row:<library>/<id>` | none |
+| Add, Duplicate | `dialog:harness_wire_specs:add`, `:duplicate` | none (they fill the form) |
+| Save | `dialog:harness_wire_specs:save` | `app.wire_spec_save` |
+| Delete (press twice) | `dialog:harness_wire_specs:delete` | `app.wire_spec_delete` |
+| Colour swatch | `dialog:harness_wire_specs:color:<code>` | none |
+| Close | `dialog:harness_wire_specs:close` | none |
+
+`app.wire_spec_save` takes `name` and `gauge_awg`, `cross_section_milli` or both, and optionally
+`od_um`, `insulation`, `temperature_c`, `colors` (codes, comma separated), `price_per_m`,
+`manufacturer` with `mpn`, and `description`. Without `id` it adds a spec; with `id` it publishes
+the next revision of that own spec and keeps the older one as `<id>.r<N>.json`, so a wire that
+took it before still resolves it. `app.wire_spec_delete` takes `id` and removes every revision. A
+bundled spec is refused. Both commands write library files, not project data, so they are no undo
+step.
+
+The **Type** row of a wire's Properties lists every spec. A pick runs `harness.set_item` with
+`spec` in one undo step: the wire takes the spec's gauge, outer diameter, description,
+manufacturer and MPN. So the BOM lists the spec and Fit uses its diameter.
 
 ## Board headers
 

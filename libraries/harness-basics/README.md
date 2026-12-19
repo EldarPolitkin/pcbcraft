@@ -9,8 +9,10 @@ plug rules, and its own to-scale outline and mating face. A sealed crimp contact
 item refers to them for its gauge, outer diameter and description.
 
 - **Wire** (`harness-wire`): gauge in AWG or a cross-section in thousandths of a square
-  millimetre, outer diameter, insulation material and rated current. The wire colour is set on
-  each harness wire, so one wire spec serves every colour.
+  millimetre, outer diameter, insulation material and rated current. Revision 2 of the category
+  adds the highest temperature, the allowed colours and the price per meter, for a person's own
+  specs (Harness > Libraries > Wire specs). The wire colour is set on each harness wire, so one
+  wire spec serves every colour.
 - **Housing**, **contact**, **covering**, **clip**, **label** and **accessory** categories hold the
   fields later harness checks read.
 

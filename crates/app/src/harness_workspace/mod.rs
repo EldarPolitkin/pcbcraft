@@ -15,6 +15,7 @@ mod section;
 mod style;
 mod tables;
 pub(crate) mod tools;
+pub(crate) mod wire_specs;
 
 use crate::{Dialog, PcbApp, ViewId, editor_windows, keymap};
 use pcbcraft_chrome::workspace::{self, Placement, RibbonTool, ToolIcon};
@@ -137,12 +138,13 @@ pub(super) enum Tool {
 }
 
 /// The Harness workspace's ribbon tabs, in order.
-pub(crate) const TABS: [&str; 6] = ["Capture", "Layout", "Analyze", "Outputs", "Import", "View"];
+pub(crate) const TABS: [&str; 7] = ["Capture", "Layout", "Analyze", "Outputs", "Import", "Libraries", "View"];
 const LAYOUT_TAB: usize = 1;
 const ANALYZE_TAB: usize = 2;
 const OUTPUTS_TAB: usize = 3;
 const IMPORT_TAB: usize = 4;
-const VIEW_TAB: usize = 5;
+const LIBRARIES_TAB: usize = 5;
+const VIEW_TAB: usize = 6;
 /// The ribbon icon of each [`outputs::OUTPUTS`] button, in its order.
 const OUTPUT_ICONS: [&str; 9] =
     ["wiring", "layout", "formboard", "labels", "wires-table", "loading-table", "test-netlist", "cut-list", "formboard-data"];
@@ -587,6 +589,12 @@ impl PcbApp {
         let release =
             [tool(ToolIcon::Harness("release"), "Release revision", "Check the harness and release its revision with the full output set", can_edit)];
         let variant = [tool(ToolIcon::Harness("variant"), "New variant", "Add a variant of the harness that omits the selected items", can_edit)];
+        let libraries = [tool(
+            ToolIcon::Harness("wire-specs"),
+            "Wire specs",
+            "Add, change, duplicate and delete your own wire specs: gauge, diameter, insulation, colors, price and part number",
+            !crate::IN_BROWSER,
+        )];
         let layout = [
             tool(ToolIcon::SplitView, "Split", "Split Harness workspace", true),
             tool(ToolIcon::EditorWindow, if docked { "Detach" } else { "Dock" }, "Detach or dock Harness pane", !crate::IN_BROWSER),
@@ -616,7 +624,7 @@ impl PcbApp {
         let (mut display_action, mut panels_action, mut import_action) = (None, None, None);
         let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
         let (mut drawings_action, mut release_action, mut variant_action) = (None, None, None);
-        let mut inline_action = None;
+        let (mut inline_action, mut libraries_action) = (None, None);
         let (mut modify_action, mut topology_action, mut dress_action, mut fit_action, mut check_action) = (None, None, None, None, None);
         let response = workspace::ribbon(
             ui,
@@ -648,6 +656,9 @@ impl PcbApp {
                 }
                 if shown == IMPORT_TAB {
                     import_action = workspace::ribbon_group(ui, "Import", &imports);
+                }
+                if shown == LIBRARIES_TAB {
+                    libraries_action = workspace::ribbon_group(ui, "Libraries", &libraries);
                 }
                 if shown == VIEW_TAB {
                     display_action = workspace::ribbon_group_with_menu(ui, "Display", &grid, &grid_menu);
@@ -694,6 +705,9 @@ impl PcbApp {
         }
         if let Some((harness, variant)) = bom {
             self.dialog = crate::Dialog::Bom(Box::new(crate::assembly_export::Table::for_harness(harness, variant)));
+        }
+        if libraries_action == Some(0) {
+            self.dialog = crate::Dialog::HarnessWireSpecs(Box::new(wire_specs::Window::new()));
         }
         match capture_action {
             Some(0) => self.new_harness(id),
@@ -1344,6 +1358,10 @@ impl PcbApp {
         } else {
             Vec::new()
         };
+        // The wire specs of the catalog, for the Type row of a wire's Properties.
+        // shortcut: read each frame while a wire is selected (a few hundred parts); cache by library generation if a big catalog makes it slow.
+        let wire_selected = properties_open && shown.as_ref().is_some_and(|harness| harness.wires.iter().any(|wire| Some(wire.id) == selection));
+        let wire_types = if wire_selected { wire_specs::specs(&mut self.session) } else { Vec::new() };
         let mut picked = None;
         let mut mate_picked = None;
         let preview = output.zip(selected).filter(|_| shown.is_some()).map(|(kind, harness)| {
@@ -1397,7 +1415,7 @@ impl PcbApp {
                 let slot = slots[crate::workspace_panels::PROPERTIES];
                 let key = egui::Id::unique(("harness_properties", id.0));
                 let (rect, toggle) = panels[crate::workspace_panels::PROPERTIES].show(ui, key, "Properties", canvas_rect, slot, props_collapsed, width, |ui| {
-                    commit = props::body(ui, harness, selection, marked, &mut props_draft, &connectors);
+                    commit = props::body(ui, harness, selection, marked, &mut props_draft, &connectors, &wire_types);
                 });
                 props_toggle = toggle;
                 rect

@@ -228,8 +228,16 @@ fn mate_rows(ui: &mut Ui, draft: &mut Draft, plug: &Plug, headers: &[Header]) ->
 
 /// Paint the card body for `selection` in `harness` (`marked` more items are selected with it)
 /// and return the edit a field finished this frame. `headers` are the board's connectors, for
-/// the Mate section of a plug.
-pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, marked: usize, draft: &mut Draft, headers: &[Header]) -> Option<Commit> {
+/// the Mate section of a plug. `types` are the wire specs of the catalog, for the Type row of a wire.
+pub(super) fn body(
+    ui: &mut Ui,
+    harness: &Harness,
+    selection: Option<Uuid>,
+    marked: usize,
+    draft: &mut Draft,
+    headers: &[Header],
+    types: &[super::wire_specs::Spec],
+) -> Option<Commit> {
     properties::inspector_body(ui);
     if draft.item != selection {
         let mate = draft.mate.take().filter(|mate| Some(mate.plug) == selection);
@@ -328,11 +336,13 @@ pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, mark
             if let Some(text) = choose(ui, "gauge", "Gauge", &shown_gauge, &gauges) {
                 commit = Some(gauge(&text).map_or_else(Commit::Refused, |value| Commit::Set(reference.clone(), json!({"gauge": value}))));
             }
-            let mut types = vec![("", "No type".to_owned())];
-            types.extend(super::menus::WIRE_TYPES.iter().map(|(label, id)| (*id, (*label).to_owned())));
-            let part = wire.spec.part.as_ref().map_or("", |part| part.id.as_str());
-            if let Some(id) = choose(ui, "type", "Type", part, &types) {
-                let spec = if id.is_empty() { Value::Null } else { json!({"library":"harness-basics","id":id,"revision":1}) };
+            // Every wire spec of the catalog: the bundled ones and a person's own.
+            let keys: Vec<String> = types.iter().map(super::wire_specs::Spec::key).collect();
+            let mut options = vec![("", "No type".to_owned())];
+            options.extend(types.iter().zip(&keys).map(|(spec, key)| (key.as_str(), spec.name.clone())));
+            let part = wire.spec.part.as_ref().map(|part| format!("{}/{}", part.library, part.id)).unwrap_or_default();
+            if let Some(key) = choose(ui, "type", "Type", &part, &options) {
+                let spec = types.iter().zip(&keys).find(|(_, known)| **known == key).map_or(Value::Null, |(spec, _)| spec.part.clone());
                 commit = Some(Commit::Set(reference.clone(), json!({"spec": spec})));
             }
             if let Some(text) = edit(ui, draft, "net", "Net", wire.net.as_deref().unwrap_or_default()) {

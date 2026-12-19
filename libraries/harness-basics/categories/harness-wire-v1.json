@@ -1,0 +1,15 @@
+{
+  "format": "pcbcraft-category/1",
+  "library": "harness-basics",
+  "id": "harness-wire",
+  "revision": 1,
+  "name": "Harness wire",
+  "license": "MIT OR Apache-2.0",
+  "fields": {
+    "harness-basics:gauge-awg": {"name": "Gauge (AWG)", "value_type": {"type": "integer", "minimum": 10, "maximum": 32}},
+    "harness-basics:cross-section": {"name": "Cross-section (0.001 mm2)", "value_type": {"type": "integer", "minimum": 1, "maximum": 100000}},
+    "harness-basics:outer-diameter": {"name": "Outer diameter", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}},
+    "harness-basics:insulation": {"name": "Insulation", "value_type": {"type": "choice", "choices": ["pvc", "xlpe", "ptfe", "silicone"]}},
+    "pcbcraft:rated-current": {"name": "Rated current", "value_type": {"type": "quantity", "quantity": "current", "unit": "A"}}
+  }
+}

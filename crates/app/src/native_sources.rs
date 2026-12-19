@@ -90,6 +90,9 @@ pub(super) struct Sources {
     /// command can't cancel or confirm it before or after its review dialog opens.
     #[cfg(not(target_arch = "wasm32"))]
     item_delete_command: &'static str,
+    /// Where the Wire specs window keeps own specs, when a test moves it off the user data folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) harness_parts_root: Option<std::path::PathBuf>,
 }
 
 impl Sources {
@@ -328,6 +331,25 @@ impl Sources {
 
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    /// Read the folder library at `root` now and register it as the writable source `source`, in
+    /// place of what that source held. For a small library this app wrote itself (own wire
+    /// specs): the read is on the caller's thread, so the next frame lists the saved record.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn adopt_folder(&mut self, session: &mut pcbcraft_engine::Session, source: &str, root: &std::path::Path) -> Result<(), String> {
+        let path = folder_locator(root)?;
+        let loaded = pcbcraft_storage::library::load(root)?;
+        let registration = Registration { source: source.to_owned(), path, name: loaded.name().to_owned(), writable: true };
+        let known = self.registered.iter().any(|registered| registered.source == source);
+        if !known && !self.fits(&registration) {
+            return Err(LIST_FULL_MESSAGE.into());
+        }
+        session.install_library_source(source, Arc::new(loaded)).map_err(|error| error.to_string())?;
+        self.statuses.insert(source.to_owned(), "Available".into());
+        self.registered.retain(|registered| registered.source != source);
+        self.registered.push(registration);
+        Ok(())
     }
 
     /// Shared desktop and live-editor exclusion. Adoption reads the catalog before editing

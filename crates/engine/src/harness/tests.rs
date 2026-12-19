@@ -20,5 +20,6 @@ mod sync;
 mod topology;
 mod trace;
 mod variants;
+mod wire_specs;
 mod wires;
 mod wiring;

@@ -37161,8 +37161,8 @@
           }
         },
         "required": [
-          "action",
-          "view"
+          "view",
+          "action"
         ],
         "type": "object"
       },
@@ -37183,8 +37183,8 @@
           }
         },
         "required": [
-          "path",
-          "view"
+          "view",
+          "path"
         ],
         "type": "object"
       },
@@ -38182,8 +38182,8 @@
           }
         },
         "required": [
-          "path",
-          "view"
+          "view",
+          "path"
         ],
         "type": "object"
       },
@@ -38422,8 +38422,8 @@
           }
         },
         "required": [
-          "filename",
           "view",
+          "filename",
           "visible"
         ],
         "type": "object"
@@ -38745,8 +38745,8 @@
           }
         },
         "required": [
-          "board",
-          "view"
+          "view",
+          "board"
         ],
         "type": "object"
       },
@@ -38801,6 +38801,108 @@
         },
         "required": [
           "view"
+        ],
+        "type": "object"
+      },
+      "scope": "window"
+    },
+    "app.wire_spec_delete": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "scope": "window"
+    },
+    "app.wire_spec_save": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "colors": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "cross_section_milli": {
+            "maximum": 1000000,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "description": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "gauge_awg": {
+            "maximum": 50,
+            "minimum": 0,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "insulation": {
+            "enum": [
+              "pvc",
+              "xlpe",
+              "ptfe",
+              "silicone",
+              "fep",
+              "etfe",
+              "pe",
+              "tpe",
+              "pur"
+            ],
+            "type": "string"
+          },
+          "manufacturer": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "mpn": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "od_um": {
+            "maximum": 100000,
+            "minimum": 10,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "price_per_m": {
+            "maxLength": 16,
+            "minLength": 1,
+            "type": "string"
+          },
+          "temperature_c": {
+            "maximum": 1000,
+            "minimum": -100,
+            "multipleOf": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },

@@ -372,6 +372,8 @@ enum Dialog {
     HarnessBoardChanges(Box<harness_workspace::dialogs::BoardChanges>),
     /// The harness Release revision dialog: the check result, a note and Release.
     HarnessRelease(Box<harness_workspace::dialogs::Release>),
+    /// The harness Wire specs window: own wire specs with Add, Duplicate, Delete and Save.
+    HarnessWireSpecs(Box<harness_workspace::wire_specs::Window>),
     AddLibrary(Option<String>),
     DeleteLibrary(native_sources::lifecycle::DeleteDraft),
     #[cfg(not(target_arch = "wasm32"))]
@@ -3671,6 +3673,7 @@ impl PcbApp {
             Dialog::Bom(table) => self.bom_dialog(ctx, table),
             Dialog::HarnessBoardChanges(review) => self.harness_board_changes_dialog(ctx, review),
             Dialog::HarnessRelease(release) => self.harness_release_dialog(ctx, release),
+            Dialog::HarnessWireSpecs(window) => self.wire_specs_dialog(ctx, window),
             Dialog::NativePart(edit) => self.native_part_properties_dialog(ctx, *edit),
             Dialog::AddLibrary(source) => self.add_library_dialog(ctx, source),
             Dialog::DeleteLibrary(draft) => self.delete_library_dialog(ctx, draft),
