@@ -26,6 +26,8 @@ pub(super) struct Draft {
     typed: BTreeMap<&'static str, String>,
     /// The field that takes the keyboard on the next paint, set by a menu row such as Rename.
     focus: Option<&'static str>,
+    /// The field that holds the keyboard: it shows its whole text, the others cut a long one.
+    focused: Option<&'static str>,
     /// A mate that was refused because the cavity and pad counts differ: its pin map is filled here.
     mate: Option<PendingMate>,
 }
@@ -99,14 +101,49 @@ fn length(text: &str, name: &str, clears: bool) -> Result<Value, String> {
     parse_length_um(text).map(|um| json!(um)).map_err(|error| format!("{name}: {error}"))
 }
 
+/// `text` cut to `width` points of the field font, ending in an ellipsis; None when it fits.
+fn elided(ui: &Ui, text: &str, width: f32) -> Option<String> {
+    let t = pcbcraft_chrome::Tokens::get();
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::monospace(t.font_label), t.text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let galley = ui.painter().layout_job(job);
+    galley.elided.then(|| galley.rows.first().map(|row| row.text()).unwrap_or_default())
+}
+
 /// One editable row: the typed text while it is edited, else `current`. Returns the new text when
-/// the field loses focus changed.
+/// the field loses focus changed. A value longer than its field is cut with an ellipsis while it
+/// only shows (the whole text on hover), and is whole while the field holds the keyboard, so a
+/// long value never widens the card.
 fn edit(ui: &mut Ui, draft: &mut Draft, field: &'static str, label: &str, current: &str) -> Option<String> {
-    let mut text = draft.typed.get(field).cloned().unwrap_or_else(|| current.to_owned());
+    let t = pcbcraft_chrome::Tokens::get();
+    // The room for text in the field as it was last painted.
+    let room_key = ui.scope_id().with(("harness_field_room", field));
+    let resting = draft.focused != Some(field) && draft.focus != Some(field) && !draft.typed.contains_key(field);
+    let room = ui.data(|data| data.get_temp::<f32>(room_key));
+    let cut = room.filter(|_| resting).and_then(|room| elided(ui, current, room));
+    let mut text = cut.clone().or_else(|| draft.typed.get(field).cloned()).unwrap_or_else(|| current.to_owned());
     let response = properties::named_text(ui, label, &mut text, format!("harness.properties.{field}"));
+    let painted = response.rect.width() - 2.0 * t.space_8 - t.space_4;
+    if room != Some(painted) {
+        ui.data_mut(|data| data.insert_temp(room_key, painted));
+        ui.ctx().request_repaint();
+    }
     if draft.focus == Some(field) {
         draft.focus = None;
         response.request_focus();
+    }
+    if response.has_focus() {
+        draft.focused = Some(field);
+    } else if draft.focused == Some(field) {
+        draft.focused = None;
+    }
+    if cut.is_some() {
+        // The cut text is only a picture of the value: the next paint edits the whole text.
+        if response.has_focus() {
+            ui.ctx().request_repaint();
+        }
+        response.on_hover_text(current);
+        return None;
     }
     if response.changed() {
         draft.typed.insert(field, text.clone());
@@ -241,9 +278,24 @@ pub(super) fn body(
     types: &[super::wire_specs::Spec],
 ) -> Option<Commit> {
     properties::inspector_body(ui);
+    // One label column as wide as the widest label, up to half the card, so every label reads in full.
+    let widest = ui.available_width() / 2.0;
+    properties::label_column(ui, widest, |ui| rows(ui, harness, selection, marked, draft, headers, types))
+}
+
+/// The rows of [`body`].
+fn rows(
+    ui: &mut Ui,
+    harness: &Harness,
+    selection: Option<Uuid>,
+    marked: usize,
+    draft: &mut Draft,
+    headers: &[Header],
+    types: &[super::wire_specs::Spec],
+) -> Option<Commit> {
     if draft.item != selection {
         let mate = draft.mate.take().filter(|mate| Some(mate.plug) == selection);
-        *draft = Draft { item: selection, typed: BTreeMap::new(), focus: draft.focus.take(), mate };
+        *draft = Draft { item: selection, typed: BTreeMap::new(), focus: draft.focus.take(), focused: None, mate };
     }
     let set = |item: String, fields: Option<Value>| fields.map(|fields| Commit::Set(item, fields));
     let Some(id) = selection else {

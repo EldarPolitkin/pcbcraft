@@ -34,6 +34,38 @@ pub(super) enum Navigate {
     Reveal(Uuid),
 }
 
+/// The part of the canvas the drawing is framed in: what the cards left clear when the drawing
+/// was last fitted. The cards float over the canvas, as on the Schematic canvas, so a card that
+/// opens, moves, docks or folds leaves the drawing where it is. Fit, a new canvas size and a
+/// Wires card the pane itself moves frame the drawing again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Frame {
+    canvas: Rect,
+    /// The top of the Wires card while the pane places it.
+    wires_top: Option<f32>,
+    pub(super) clear: Rect,
+    /// Whether the cards were still finding their size when the frame was taken.
+    pub(super) settling: bool,
+}
+
+impl Frame {
+    /// The frame to draw in: `held` while it is of this `canvas` and this pane-placed Wires card
+    /// (`wires_top`, None once the user moved the card), else `clear`, the canvas the cards
+    /// leave clear now. A new frame follows `clear` until it is the same in two paints.
+    pub(super) fn of(held: Option<Self>, canvas: Rect, wires_top: Option<f32>, clear: Rect) -> Self {
+        match held {
+            Some(frame) if frame.canvas == canvas && (wires_top.is_none() || frame.wires_top == wires_top) => {
+                if frame.settling {
+                    Self { clear, settling: frame.clear != clear, ..frame }
+                } else {
+                    frame
+                }
+            }
+            _ => Self { canvas, wires_top, clear, settling: true },
+        }
+    }
+}
+
 impl Camera {
     /// The map from canvas points to window points for the canvas shown in `view`.
     pub(super) fn to_global(self, view: Rect) -> TSTransform {
@@ -131,5 +163,23 @@ mod tests {
         camera.frame(view, Rect::from_min_size(pos2(0.0, 0.0), vec2(104.0, 54.0)));
         assert_eq!(camera.zoom, 2.0, "the item and its margin fill the view");
         assert!(!camera.fits() && Camera::default().fits());
+    }
+
+    #[test]
+    fn frame_follows_the_canvas_and_not_the_cards() {
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0));
+        let clear = Rect::from_min_size(pos2(260.0, 0.0), vec2(740.0, 600.0));
+        let first = Frame::of(None, canvas, Some(600.0), clear);
+        assert!(first.settling && first.clear == clear);
+        let settled = Frame::of(Some(first), canvas, Some(600.0), clear);
+        assert!(!settled.settling);
+        // A card that moves changes what is clear: the frame stays, also once the Wires card is the user's.
+        let moved = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 800.0));
+        assert_eq!(Frame::of(Some(settled), canvas, Some(600.0), moved), settled);
+        assert_eq!(Frame::of(Some(settled), canvas, None, moved), settled);
+        // A new canvas size or a Wires card the pane moved frames the drawing again.
+        let wider = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
+        assert_eq!(Frame::of(Some(settled), wider, Some(600.0), moved).clear, moved);
+        assert_eq!(Frame::of(Some(settled), canvas, Some(520.0), moved).clear, moved);
     }
 }

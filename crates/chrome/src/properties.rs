@@ -238,7 +238,13 @@ fn choice_control(
         let label = label_cell(ui, label);
         let selected = options.iter().find(|(key, _)| *key == value.as_str()).map(|(_, text)| text.as_str()).unwrap_or(value.as_str()).to_owned();
         let escape = escape_pending(ui);
-        let response = solidcraft_ui_kit::dropdown_menu(ui, id, &selected, |ui| {
+        // A value wider than its field is cut with an ellipsis and shows in full on hover, so a
+        // long value cannot widen the card. The open options keep their own width.
+        let t = Tokens::get();
+        let room = ui.available_width() - t.space_24 - 2. * t.space_8;
+        let cut = ui.painter().layout_no_wrap(selected.clone(), egui::TextStyle::Button.resolve(ui.style()), t.text).size().x > room;
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        let mut response = solidcraft_ui_kit::dropdown_menu(ui, id, &selected, |ui| {
             for (key, text) in options {
                 let option = ui.selectable_value(value, (*key).into(), text);
                 if let Some(handle) = handle {
@@ -246,6 +252,9 @@ fn choice_control(
                 }
             }
         });
+        if cut {
+            response = response.on_hover_text(&selected);
+        }
         release_after_escape(ui, &response, escape);
         crate::shell::keep_dropdown_above(ui, &response);
         if let Some(handle) = handle {

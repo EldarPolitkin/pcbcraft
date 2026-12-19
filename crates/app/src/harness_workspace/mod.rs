@@ -209,6 +209,8 @@ pub(super) struct State {
     cache: Cache,
     /// The camera of the wiring canvas, then of the layout canvas.
     camera: [camera::Camera; 2],
+    /// The part of the canvas each of the two drawings is framed in.
+    frame: [Option<camera::Frame>; 2],
     /// A camera move to apply on the next paint.
     navigate: Option<camera::Navigate>,
     /// The Browser card: folded branches and the search text.
@@ -1332,6 +1334,7 @@ impl PcbApp {
         let mut browser = std::mem::take(&mut state.browser);
         let mut props_draft = std::mem::take(&mut state.props);
         let (mut cameras, navigate, props_collapsed) = (state.camera, state.navigate.take(), state.props_collapsed);
+        let mut frames = state.frame;
         let (table_collapsed, mut fold_table) = (state.table_collapsed, false);
         // The Wires card starts floating at the bottom of the canvas; a drag or its menu docks it.
         let mut wires_auto = state.wires_auto;
@@ -1554,15 +1557,24 @@ impl PcbApp {
             } else {
                 egui::Rect::NOTHING
             };
-            // The drawing fits the largest part of the canvas the docked cards leave clear, and
-            // stays above a Wires card that floats where the pane put it, as above a table strip.
+            // The bars keep to the largest part of the canvas the docked cards leave clear, above
+            // a Wires card that floats where the pane put it, as above a table strip. The drawing
+            // is framed in that part when it is fitted, and the cards float over it after that.
             let wires_floating = panels[crate::workspace_panels::ROUTER].position() == workspace::panels::Position::Floating;
             let docked = if wires_floating { egui::Rect::NOTHING } else { wires_rect };
-            let mut content = workspace::catalog::uncovered(canvas_rect, &[browser_rect, properties_rect, docked]);
+            // The Browser keeps its whole column, however many rows it lists: a Browser that
+            // grows with the harness, or is folded, does not move the bars or a fitted drawing.
+            let browser_column = if browser_rect.is_positive() {
+                egui::Rect::from_min_max(canvas_rect.min, egui::pos2(browser_rect.right(), canvas_rect.bottom()))
+            } else {
+                egui::Rect::NOTHING
+            };
+            let mut content = workspace::catalog::uncovered(canvas_rect, &[browser_column, properties_rect, docked]);
             // Only where the pane put it: a card the user moved floats over the drawing, as the
             // other cards do, so the drawing does not reflow under a card that is being dragged.
             let auto_placed = wires_auto == Some(panels[crate::workspace_panels::ROUTER].saved_state());
-            if auto_placed && wires_floating && wires_rect.is_positive() && wires_rect.center().y > content.center().y && wires_rect.top() - content.top() > 120.0 {
+            let wires_top = (auto_placed && wires_floating && wires_rect.is_positive()).then(|| wires_rect.top());
+            if wires_top.is_some() && wires_rect.center().y > content.center().y && wires_rect.top() - content.top() > 120.0 {
                 content.max.y = content.max.y.min(wires_rect.top());
             }
             if let Some((kind, preview)) = &preview {
@@ -1584,7 +1596,7 @@ impl PcbApp {
             let picker = !browser_open && rows.len() > 1;
             let tool_fields = laying_out && matches!(tool, Tool::Segment | Tool::Label);
             let mating = harness.plugs.iter().find(|plug| Some(plug.id) == mate_pick);
-            let mut top = content.top();
+            let mut bar_height = 0.0;
             if picker || !variants.is_empty() || board_pick || mating.is_some() || tool_fields {
                 let mut over = over_canvas(ui, overlay_layer, content.shrink(6.0), clip, "harness_bar");
                 let bar = egui::Frame::new()
@@ -1618,11 +1630,9 @@ impl PcbApp {
                     })
                     .response;
                 pcbcraft_chrome::automation::publish(&over, &bar, "harness.context_bar");
-                top = bar.rect.bottom() + 6.0;
+                bar_height = bar.rect.height() + 12.0;
             }
             let navigation_bar = pcbcraft_chrome::canvas_navigation::layout(content, true);
-            let below = if navigation_bar.rect.is_positive() { navigation_bar.rect.top() - 6.0 } else { content.bottom() };
-            let drawing = egui::Rect::from_min_max(egui::pos2(content.left(), top), egui::pos2(content.right(), below.max(top + 40.0)));
             // A clicked finding zooms the canvas to its items: the layout for segments and nodes,
             // the wiring diagram for plugs and wires.
             let zoom = check.as_ref().and_then(|_| zoomed(harness, &focus));
@@ -1630,6 +1640,25 @@ impl PcbApp {
                 laying_out = *layout;
             }
             let harness = zoom.as_ref().map(|(zoomed, _)| zoomed).unwrap_or(harness);
+            // The drawing keeps the frame it was fitted in: a card that opens, moves, docks or
+            // folds floats over it and changes neither the view nor where an item shows. Fit
+            // frames it again in what the cards leave clear.
+            let frame = &mut frames[usize::from(laying_out)];
+            if navigate == Some(camera::Navigate::Fit) {
+                *frame = None;
+            }
+            let framed = camera::Frame::of(*frame, canvas_rect, wires_top, content);
+            *frame = Some(framed);
+            if framed.settling {
+                ui.ctx().request_repaint();
+            }
+            let framed = framed.clear;
+            let top = framed.top() + bar_height;
+            let below = {
+                let bar = pcbcraft_chrome::canvas_navigation::layout(framed, true).rect;
+                if bar.is_positive() { bar.top() - 6.0 } else { framed.bottom() }
+            };
+            let drawing = egui::Rect::from_min_max(egui::pos2(framed.left(), top), egui::pos2(framed.right(), below.max(top + 40.0)));
             // A docked card that no corner of the layout holds clear moves the drawing right of it,
             // for as long as that card shows.
             let strip_key = ui.scope_id().with("harness_dock_strip");
@@ -1761,7 +1790,10 @@ impl PcbApp {
                 match command {
                     Command::ZoomIn => camera.set_zoom(camera.zoom * crate::canvas_camera::ZOOM_STEP),
                     Command::ZoomOut => camera.set_zoom(camera.zoom / crate::canvas_camera::ZOOM_STEP),
-                    Command::Fit => *camera = camera::Camera::default(),
+                    Command::Fit => {
+                        *camera = camera::Camera::default();
+                        frames[usize::from(laying_out)] = None;
+                    }
                     Command::ZoomToSelection => {
                         if let Some(item) = selection.and_then(&drawn) {
                             camera.frame(drawing, item);
@@ -1814,6 +1846,7 @@ impl PcbApp {
             state.browser = browser;
             state.props = props_draft;
             state.camera = cameras;
+            state.frame = frames;
             state.props_collapsed ^= props_toggle;
             state.table_collapsed ^= fold_table;
             state.wires_auto = wires_auto;

@@ -3219,3 +3219,179 @@ fn covering_canvas_browser_properties_and_drag_share_one_item() {
     type_into(&mut h, "MPN", "TEST-TUBE");
     assert!(command(&mut h, "harness.bom", json!({"harness":"Cable A"})).unwrap().to_string().contains("TEST-TUBE"));
 }
+
+/// What the drawing shows: the canvas view rect, the camera, and where two drawn items are.
+/// A handle is listed only while no card covers its middle, so the items and the card moves of a
+/// test are chosen to keep them clear.
+fn drawing_state(h: &mut Harness<'_, PcbApp>, items: [&str; 2]) -> (egui::Rect, Value, [egui::Rect; 2]) {
+    (rect_of(h, "harness.canvas.view"), pane(h)["camera"].clone(), items.map(|item| rect_of(h, item)))
+}
+
+/// Whether two drawing states are the same to half a point.
+fn same_drawing(a: &(egui::Rect, Value, [egui::Rect; 2]), b: &(egui::Rect, Value, [egui::Rect; 2])) -> bool {
+    let near = |a: egui::Rect, b: egui::Rect| (a.min - b.min).length() < 0.5 && (a.max - b.max).length() < 0.5;
+    near(a.0, b.0) && a.1 == b.1 && near(a.2[0], b.2[0]) && near(a.2[1], b.2[1])
+}
+
+/// Paint, so the handles are fresh after a read, then click `handle`.
+fn fresh_click(h: &mut Harness<'_, PcbApp>, handle: &str) {
+    h.run();
+    live_click(h, handle);
+}
+
+#[test]
+fn panels_float_over_the_canvas_and_never_move_the_drawing() {
+    use crate::workspace_panels::PROPERTIES;
+    use pcbcraft_chrome::workspace::panels::Position;
+    let mut h = lookalike_layout();
+    let id = h.state().views.active.id();
+    let view = id.0;
+    let pages = [
+        ("tab:Layout", ["harness.layout.node.N1", "harness.layout.node.N2"]),
+        ("tab:Capture", ["harness.canvas.card.X1", "harness.canvas.cavity.X1.3"]),
+    ];
+    for (tab, items) in pages {
+        fresh_click(&mut h, tab);
+        h.run();
+        let mut before = drawing_state(&mut h, items);
+        let check = |h: &mut Harness<'_, PcbApp>, before: &(egui::Rect, Value, [egui::Rect; 2]), step: &str| {
+            let now = drawing_state(h, items);
+            assert!(same_drawing(before, &now), "{tab}, {step}: the drawing moved from {before:?} to {now:?}");
+        };
+        // The Properties card opens (and, on the second page, closes first) over the drawing.
+        fresh_click(&mut h, "tab:View");
+        fresh_click(&mut h, "toolbar:Panels:Properties");
+        h.run();
+        check(&mut h, &before, "Properties toggled");
+        if handles(&mut h, "panel:Properties:drag").is_empty() {
+            fresh_click(&mut h, "toolbar:Panels:Properties");
+            h.run();
+            check(&mut h, &before, "Properties opened");
+        }
+        // A selection changes the height of the card.
+        fresh_click(&mut h, &format!("browser:{view}:wire:W1"));
+        h.run();
+        check(&mut h, &before, "a wire selected");
+        // A long drag of the card by its header: the drawing is still in every frame.
+        let from = point_of(&mut h, "panel:Properties:drag");
+        let to = from + egui::vec2(-90.0, 300.0);
+        held_drag(&mut h, from, to, 24, |h, frame, _| check(h, &before, &format!("Properties drag frame {frame}")));
+        pointer(&mut h, to, Some(false));
+        h.run();
+        let dropped = point_of(&mut h, "panel:Properties:drag");
+        assert!((dropped - to).length() < 3.0, "{tab}: the card stays where it was dropped: {dropped:?}, not {to:?}");
+        assert_eq!(h.state().views.active.panels[PROPERTIES].position(), Position::Floating);
+        check(&mut h, &before, "Properties dropped");
+        for side in ["left", "right"] {
+            h.state_mut().set_panel_position(id, &json!({"panel":"properties","position":side})).unwrap();
+            h.run();
+            check(&mut h, &before, &format!("Properties docked {side}"));
+        }
+        for card in ["panel:Properties:collapse".to_owned(), format!("browser:{view}:collapse")] {
+            for fold in ["folded", "unfolded"] {
+                fresh_click(&mut h, &card);
+                h.run();
+                check(&mut h, &before, &format!("{card} {fold}"));
+            }
+        }
+        // Zoomed, the camera and the items keep their place under a moving card too.
+        fresh_click(&mut h, &format!("canvas_navigation:{view}:zoom_out"));
+        h.run();
+        before = drawing_state(&mut h, items);
+        assert_ne!(before.1, json!({"zoom":1.0,"pan":[0.0,0.0]}));
+        let from = point_of(&mut h, "panel:Properties:drag");
+        let to = from + egui::vec2(-90.0, 300.0);
+        held_drag(&mut h, from, to, 24, |h, frame, _| check(h, &before, &format!("zoomed drag frame {frame}")));
+        pointer(&mut h, to, Some(false));
+        h.run();
+        check(&mut h, &before, "zoomed drop");
+        // Fit is the one that looks at the cards: it frames the drawing in the canvas they leave clear.
+        h.state_mut().set_panel_position(id, &json!({"panel":"properties","position":"right"})).unwrap();
+        fresh_click(&mut h, &format!("canvas_navigation:{view}:fit"));
+        h.run();
+        let (shown, card) = (rect_of(&mut h, "harness.canvas.view"), rect_of(&mut h, "panel:Properties:drag"));
+        assert!(!shown.intersects(card), "{tab}: Fit frames the drawing clear of the docked card: {shown:?}, card {card:?}");
+        assert_eq!(pane(&h)["camera"], json!({"zoom":1.0,"pan":[0.0,0.0]}));
+    }
+}
+
+#[test]
+fn long_property_values_keep_the_properties_card_width() {
+    use egui::accesskit::Role;
+    let mut h = empty_segment();
+    h.set_size(egui::vec2(1500.0, 1100.0));
+    harness_edit(
+        &mut h,
+        "harness.dress",
+        json!({"segment":"N1-N2","covering":{"part":{"library":"harness-basics","id":"sleeve-braid-10","revision":1},"start_um":200_000,"end_um":450_000}}),
+    );
+    h.run();
+    let view = h.state().views.active.id().0;
+    let id = inspected(&mut h)["segments"][0]["coverings"][0]["id"].as_str().unwrap().to_owned();
+    fresh_click(&mut h, &format!("browser:{view}:covering:{id}"));
+    if handles(&mut h, "panel:Properties:drag").is_empty() {
+        fresh_click(&mut h, "tab:View");
+        fresh_click(&mut h, "toolbar:Panels:Properties");
+    }
+    h.run();
+    let header = |h: &mut Harness<'_, PcbApp>| (rect_of(h, "panel:Properties:drag"), rect_of(h, "panel:Properties:collapse"));
+    let short = header(&mut h);
+    // The card keeps its width and every field stays inside it, whatever the values hold.
+    let fits = |h: &mut Harness<'_, PcbApp>, what: &str| {
+        for _ in 0..4 {
+            h.run();
+        }
+        let (drag, collapse) = header(h);
+        assert!(
+            (drag.left() - short.0.left()).abs() < 0.5 && (collapse.right() - short.1.right()).abs() < 0.5,
+            "{what}: the card keeps its width: header {drag:?} {collapse:?}, was {short:?}"
+        );
+        let fields = handles(h, "harness.properties.");
+        assert!(!fields.is_empty(), "{what}: the card shows fields");
+        for field in fields {
+            let rect = rect_of(h, &field);
+            assert!(
+                rect.left() >= drag.left() - 1.0 && rect.right() <= collapse.right() + 1.0,
+                "{what}: {field} {rect:?} runs past the card, {} to {}",
+                drag.left(),
+                collapse.right()
+            );
+        }
+        h.run();
+    };
+    let long = "Black heat shrink, 6.4 mm supplied, 3.2 mm recovered, 2:1 ratio, polyolefin, flame retardant, cut to length on the bench".to_owned();
+    assert!(long.len() >= 120);
+    fresh_click(&mut h, "harness.properties.covering-type");
+    fresh_click(&mut h, "harness.properties.covering-type:harness-basics/raychem-rnf100-quarter-black/RNF-100-1/4-0-SP");
+    harness_edit(&mut h, "harness.set_item", json!({"item":id,"fields":{"description":long,"manufacturer":long}}));
+    fits(&mut h, "covering");
+    // The labels read in full: the column is as wide as its widest label.
+    let label = h.get_by_role_and_label(Role::Label, "Cut length (mm)").rect();
+    let field = h.get_by_role_and_label(Role::TextInput, "Manufacturer").rect();
+    assert!(
+        label.width() > 72.0 && label.right() <= field.left(),
+        "the label column holds `Cut length (mm)`: {label:?}, fields from {}",
+        field.left()
+    );
+    // A long value is cut with an ellipsis while it only shows, and is whole while it is edited.
+    let value = |h: &Harness<'_, PcbApp>| h.get_by_role_and_label(Role::TextInput, "Description").accesskit_node().value().unwrap_or_default();
+    let shown = value(&h);
+    assert!(shown.ends_with('…') && shown.len() < long.len() && long.starts_with(shown.trim_end_matches('…')), "cut with an ellipsis: {shown}");
+    h.get_by_role_and_label(Role::TextInput, "Description").click();
+    h.run();
+    h.run();
+    assert_eq!(value(&h), long, "the whole text shows while the field is edited");
+    h.key_press(egui::Key::Tab);
+    h.run();
+    h.run();
+    assert!(value(&h).ends_with('…'), "the field is cut again when the keyboard leaves it");
+    assert_eq!(inspected(&mut h)["segments"][0]["coverings"][0]["item"]["description"], long, "a look does not edit the value");
+    fits(&mut h, "covering after an edit");
+    // The same rows serve a plug and a wire.
+    harness_edit(&mut h, "harness.set_item", json!({"item":"X1","fields":{"description":long,"manufacturer":long,"mpn":long}}));
+    fresh_click(&mut h, &format!("browser:{view}:plug:X1"));
+    fits(&mut h, "plug");
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"description":long,"manufacturer":long,"mpn":long}}));
+    fresh_click(&mut h, &format!("browser:{view}:wire:W1"));
+    fits(&mut h, "wire");
+}
