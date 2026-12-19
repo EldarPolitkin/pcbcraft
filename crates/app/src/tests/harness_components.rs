@@ -105,6 +105,18 @@ fn component_save_with_id_publishes_the_next_revision_and_refuses_bad_fields() {
 }
 
 #[test]
+fn component_save_takes_a_long_name_whose_cut_id_ends_on_a_word_break() {
+    let (_folder, mut h) = cable();
+    // 49 characters as a slug: a cut at 48 leaves a trailing "-", which no id may end with.
+    let name = "Littelfuse inline ATO fuse holder with cover 20 A";
+    let saved = command(&mut h, "app.component_save", json!({"kind":"accessory","name":name,"accessory_kind":"other"})).unwrap();
+    let found = rows(&mut h, "accessory", "inline ATO");
+    assert_eq!(found.len(), 1, "{saved} {found:?}");
+    let id = found[0]["part"]["id"].as_str().unwrap();
+    assert!(!id.ends_with('-') && id.starts_with("accessory-littelfuse-inline"), "{id}");
+}
+
+#[test]
 fn component_delete_removes_an_own_component_and_its_files() {
     let (folder, mut h) = cable();
     let photo = folder.path().join("plug.png");

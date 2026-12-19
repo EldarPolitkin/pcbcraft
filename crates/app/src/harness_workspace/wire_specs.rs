@@ -554,6 +554,8 @@ impl PcbApp {
                 let mut slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
                 slug = slug.split('-').filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-");
                 slug.truncate(48);
+                // A cut at a word break leaves a trailing "-", which the library refuses in an id.
+                slug.truncate(slug.trim_end_matches('-').len());
                 let base = format!("{prefix}-{}", if slug.is_empty() { "spec" } else { &slug });
                 let free = |id: &String| files(&root, id).is_empty();
                 (std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(free).unwrap_or(base), 1)
