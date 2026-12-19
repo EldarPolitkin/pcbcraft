@@ -1,0 +1,21 @@
+{
+  "format": "pcbcraft-manufacturer-part/1",
+  "library": "harness-basics",
+  "id": "te-5053094080",
+  "revision": 1,
+  "name": "TE Connectivity RNF-100-1/4-0-SP",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "TE Connectivity RNF-100-1/4-0-SP product specifications",
+    "locator": "https://www.te.com/en/product-5053094080.html"
+  },
+  "manufacturer": "TE Connectivity",
+  "mpn": "RNF-100-1/4-0-SP",
+  "part": {
+    "library": "harness-basics",
+    "id": "raychem-rnf100-quarter-black",
+    "revision": 1
+  },
+  "datasheet": "https://www.te.com/en/product-5053094080.html"
+}

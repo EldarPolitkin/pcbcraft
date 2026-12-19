@@ -68,7 +68,7 @@ Publication resolves every association that is present, without requiring one
 that is absent. A declared symbol or footprint must still identify an available,
 unambiguous exact revision; absence never means “use the newest” or “invent a
 default”. Category requirements and manufacturer records work independently of a
-symbol. A manufacturer record still selects an explicitly declared package.
+symbol. A manufacturer record selects a declared package when the part has one. For harness coverings and other package-free parts, omit the package.
 
 A package without a symbol has an empty `mapping` and no `unconnected_pads`.
 It carries physical geometry without asserting electrical terminal ownership.

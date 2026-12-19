@@ -203,24 +203,44 @@ pub(super) fn beside(area: Rect, reply: &Value, at: Pos2, across: Vec2) -> Rect 
     ))
 }
 
+/// Resolve a dragged card in the coordinates of its layer. A floating card stores its place
+/// relative to the pane; a pinned one stores its offset from the bundle. Recompute the default
+/// until the first drag and keep the title reachable when the pane shrinks.
+pub(super) fn placement(ctx: &egui::Context, drag: egui::Id, natural: Rect, origin: Pos2, bounds: Rect) -> Rect {
+    let key = drag.with("placement");
+    let saved = ctx.data(|data| data.get_temp::<Vec2>(key));
+    let delta = ctx.read_response(drag).map_or(Vec2::ZERO, |title| title.drag_delta());
+    let last = saved.map_or(natural.min, |offset| origin + offset);
+    let limit = (bounds.max - natural.size()).max(bounds.min);
+    let min = last.clamp(bounds.min, limit);
+    let min = (min + delta).clamp(bounds.min, limit);
+    if delta != Vec2::ZERO {
+        ctx.data_mut(|data| data.insert_temp(key, min - origin));
+    }
+    Rect::from_min_size(min, natural.size())
+}
+
 /// Paint the cross-section card of `reply` in `rect`: the packed wire circles (insulation,
 /// stripe ring, copper core) inside the dashed outer circle, the diameter and wire count, then
 /// each covering fill and clip range green inside the check limits and amber outside. `pinned`
-/// gives the pinned card its handles and an Unpin button. Returns the clicked wire, pin or unpin.
-pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool) -> Option<Action> {
+/// gives the pinned card its handles and an Unpin button. The title owns the drag; the active
+/// pinned card shows a focus border. Returns the clicked wire, pin or unpin.
+pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool, drag: egui::Id, focused: bool) -> Option<Action> {
     let name = reply["segment"].as_str().unwrap_or_default().to_owned();
     let segment = reply["id"].as_str().and_then(|id| Uuid::parse_str(id).ok())?;
     let tokens = pcbcraft_chrome::Tokens::get();
     // The card takes the clicks that miss its widgets, so they do not reach the canvas under it.
     let card = ui.interact(rect, ui.scope_id().with(("harness_section_card", segment, pinned)), Sense::click());
-    if !pinned {
-        pcbcraft_chrome::automation::publish(ui, &card, "harness.section.card");
-    }
-    ui.painter().rect(rect, 6.0, tokens.panel, Stroke::new(1.0, tokens.border), egui::StrokeKind::Inside);
+    let prefix = if pinned { format!("harness.section.pinned.{name}") } else { "harness.section".to_owned() };
+    pcbcraft_chrome::automation::publish(ui, &card, format!("{prefix}.card"));
+    let border = if focused { Stroke::new(2.0, tokens.accent) } else { Stroke::new(1.0, tokens.border) };
+    ui.painter().rect(rect, 6.0, tokens.panel, border, egui::StrokeKind::Inside);
     let mut action = None;
     ui.scope_builder(egui::UiBuilder::new().id_salt(("harness_section", segment, pinned)).max_rect(rect.shrink(8.0)), |ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("Cross section {name}")).strong());
+            let title = ui.label(egui::RichText::new(format!("Cross section {name}")).strong());
+            let grip = ui.interact(title.rect, drag, Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+            pcbcraft_chrome::automation::publish(ui, &grip, format!("{prefix}.drag"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (text, handle) =
                     if pinned { ("Unpin", format!("harness.section.unpin.{name}")) } else { ("Pin", "harness.section.pin".to_owned()) };

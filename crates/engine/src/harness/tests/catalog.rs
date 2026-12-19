@@ -490,3 +490,37 @@ fn bundled_connectors_load_and_resolve() {
         0
     );
 }
+
+#[test]
+fn covering_catalog_option_reaches_bom_and_survives_a_move() {
+    use crate::harness::commands::{ADD_NODE, ADD_SEGMENT, DRESS};
+    let mut docs = acme();
+    let mut cover: Value =
+        serde_json::from_str(&part("tube", "Test tube", "covering", json!({"harness-basics:covering-kind":{"type":"choice","value":"tubing"}})).1)
+            .unwrap();
+    cover["category"]["definition"]["revision"] = json!(1);
+    docs["parts/tube.json"] = json!(cover.to_string());
+    for (id, mpn) in [("tube-a", "TUBE-A"), ("tube-b", "TUBE-B")] {
+        let (path, document) = option(id, "tube", mpn, None);
+        docs[path] = json!(document);
+    }
+    let mut s = Session::default();
+    apply(&mut s, "project.new", json!({})).unwrap();
+    s.execute(LOAD, &json!({"source":"acme","documents":docs})).unwrap();
+    apply(&mut s, CREATE, json!({"name":"Lead"})).unwrap();
+    for x in [0, 300_000] {
+        apply(&mut s, ADD_NODE, json!({"position":[x,0]})).unwrap();
+    }
+    apply(&mut s, ADD_SEGMENT, json!({"from":"N1","to":"N2","length_um":300_000})).unwrap();
+    let id = apply(&mut s, DRESS, json!({"segment":"N1-N2","covering":{"start_um":0,"end_um":160_000}})).unwrap()["covering"]["id"].clone();
+    let reply = apply(&mut s, CATALOG, json!({"kind":"covering","query":"TUBE-B"})).unwrap();
+    let row = &reply["rows"][0];
+    assert_eq!(row["part"], acme_part("tube"));
+    let selected = &row["options"].as_array().unwrap().iter().find(|o| o["mpn"] == "TUBE-B").unwrap()["mpn"];
+    apply(&mut s, SET_ITEM, json!({"item":id,"fields":{"part":row["part"],"option":selected}})).unwrap();
+    apply(&mut s, SET_ITEM, json!({"item":id,"fields":{"start_um":90_000,"end_um":250_000}})).unwrap();
+    let bom = apply(&mut s, BOM, json!({})).unwrap();
+    let found = bom["rows"].as_array().unwrap().iter().find(|r| r.to_string().contains("TUBE-B")).unwrap();
+    assert!(found.to_string().contains("Acme"), "{found}");
+    assert!(!bom.to_string().contains("TUBE-A"));
+}

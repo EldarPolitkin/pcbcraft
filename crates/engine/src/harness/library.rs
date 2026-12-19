@@ -202,7 +202,8 @@ pub struct DressSpec {
 /// a covering's [`COVERING_KIND`].
 pub fn dress_spec(libraries: &Catalog, reference: &DefinitionRef) -> Result<DressSpec, String> {
     let key = Reference { library: reference.library.clone(), id: reference.id.clone(), revision: reference.revision };
-    let part = &libraries.resolve_part(&key)?.definition;
+    let resolved = libraries.resolve_part(&key)?;
+    let part = &resolved.definition;
     let mut lengths = std::collections::BTreeMap::new();
     for field in [INNER_DIAMETER_MAX, WALL, BUNDLE_MIN, BUNDLE_MAX] {
         if let Some(Value::Quantity { value, unit }) = part.fixed_parameters.get(field)
@@ -216,7 +217,13 @@ pub fn dress_spec(libraries: &Catalog, reference: &DefinitionRef) -> Result<Dres
         _ => None,
     };
     let description = part.description.clone().unwrap_or_else(|| part.name.clone());
-    Ok(DressSpec { item: ItemPart { part: Some(reference.clone()), description, ..ItemPart::default() }, lengths, kind })
+    let mut item = ItemPart { part: Some(reference.clone()), description, ..ItemPart::default() };
+    if let [option] = super::catalog::options(libraries, resolved).as_slice() {
+        item.manufacturer = option.manufacturer.clone();
+        item.mpn = option.mpn.clone();
+        item.ppn = super::catalog::ppn(option);
+    }
+    Ok(DressSpec { item, lengths, kind })
 }
 
 /// A plain decimal length in metres (`"0.00133"`) as whole micrometres, rounded half away from

@@ -50,6 +50,7 @@ pub enum PartKind {
     Housing,
     Contact,
     Wire,
+    Covering,
 }
 
 impl PartKind {
@@ -59,6 +60,7 @@ impl PartKind {
             Self::Housing => "housing",
             Self::Contact => "contact",
             Self::Wire => "wire",
+            Self::Covering => "covering",
         }
     }
 }
@@ -70,6 +72,7 @@ pub fn kind(part: &ResolvedPart) -> Option<PartKind> {
         "housing" => Some(PartKind::Housing),
         "contact" => Some(PartKind::Contact),
         "harness-wire" => Some(PartKind::Wire),
+        "covering" => Some(PartKind::Covering),
         _ => None,
     }
 }
@@ -306,6 +309,7 @@ fn row(libraries: &Catalog, part: &ResolvedPart, kind: PartKind) -> Json {
             row["configurations"] = json!(configurations);
             row["mates"] = json!(mates(part));
         }
+        PartKind::Covering => {}
         PartKind::Wire => {
             for (name, value) in super::library::wire_fields(part) {
                 row[name] = value;
@@ -374,7 +378,7 @@ pub fn reply(libraries: &Catalog, params: &Json) -> Result<Json, CommandError> {
         })?;
         let kind = kind(resolved).ok_or_else(|| refuse("harness.not_a_connector", format!("{} is not a harness part.", resolved.definition.name)))?;
         let mut record = row(libraries, resolved, kind);
-        if kind != PartKind::Wire {
+        if matches!(kind, PartKind::Housing | PartKind::Contact) {
             let (drawing, source) = face(resolved);
             record["face"] = json!({"outline_um":drawing.outline_um,"cavities":drawing.cavities,"source":source.name()});
         }
@@ -385,7 +389,7 @@ pub fn reply(libraries: &Catalog, params: &Json) -> Result<Json, CommandError> {
     let query = params["query"].as_str().unwrap_or_default().trim().to_lowercase();
     let mut found: Vec<(&ResolvedPart, PartKind)> = parts(libraries)
         .into_iter()
-        .filter(|(_, kind)| wanted_kind.map_or(*kind != PartKind::Wire, |wanted| wanted == kind.name()))
+        .filter(|(_, kind)| wanted_kind.map_or(matches!(kind, PartKind::Housing | PartKind::Contact), |wanted| wanted == kind.name()))
         .filter(|(part, _)| passes(libraries, part, filter))
         .collect();
     // An exact MPN or part number wins over words, whatever its case, spaces and dashes.

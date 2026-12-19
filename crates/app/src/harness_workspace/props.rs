@@ -455,6 +455,51 @@ pub(super) fn body(
         });
         return set(reference, fields);
     }
+    if let Some((segment, covering)) = harness.segments.iter().find_map(|s| s.coverings.iter().find(|c| c.id == id).map(|c| (s, c))) {
+        properties::identity(ui, "Covering", &harness.segment_name(segment));
+        let mut commit = None;
+        properties::group(ui, "Component", |ui| {
+            let mut choices = Vec::new();
+            for spec in types {
+                let key = spec.key();
+                if spec.options().is_empty() {
+                    choices.push((key, spec.name.clone(), json!({"part":spec.part})));
+                } else {
+                    for option in spec.options() {
+                        let mpn = option["mpn"].as_str().unwrap_or_default();
+                        choices.push((format!("{key}/{mpn}"), format!("{} · {mpn}", spec.name), json!({"part":spec.part,"option":mpn})));
+                    }
+                }
+            }
+            let base = covering.item.part.as_ref().map(|p| format!("{}/{}", p.library, p.id)).unwrap_or_default();
+            let current = format!("{base}/{}", covering.item.mpn);
+            let current = if choices.iter().any(|(k, ..)| k == &current) { &current } else { &base };
+            let options = choices.iter().map(|(k, n, _)| (k.as_str(), n.clone())).collect::<Vec<_>>();
+            if let Some(key) = choose(ui, "covering-type", "Type", current, &options)
+                && let Some((_, _, fields)) = choices.iter().find(|(k, ..)| k == &key)
+            {
+                commit = Some(Commit::Set(reference.clone(), fields.clone()));
+            }
+            for (key, label, text) in [
+                ("description", "Description", &covering.item.description),
+                ("manufacturer", "Manufacturer", &covering.item.manufacturer),
+                ("mpn", "MPN", &covering.item.mpn),
+            ] {
+                if let Some(value) = edit(ui, draft, key, label, text) {
+                    commit = Some(Commit::Set(reference.clone(), json!({key:value})));
+                }
+            }
+        });
+        properties::group(ui, "Position", |ui| {
+            for (key, label, value) in [("start_um", "Start (mm)", covering.start_um), ("end_um", "End (mm)", covering.end_um)] {
+                if let Some(value) = edit(ui, draft, key, label, &mm(value)) {
+                    commit = Some(length(&value, label, false).map_or_else(Commit::Refused, |v| Commit::Set(reference.clone(), json!({key:v}))));
+                }
+            }
+            shown(ui, "Cut length (mm)", mm(covering.end_um - covering.start_um));
+        });
+        return commit;
+    }
     // A clip or a label: its part, and where it sits along its segment.
     let along = |ui: &mut Ui, draft: &mut Draft, at_um: i64| {
         edit(ui, draft, "at", "At (mm)", &mm(at_um)).map(|text| length(&text, "At", false).map(|value| json!({"at_um": value})))

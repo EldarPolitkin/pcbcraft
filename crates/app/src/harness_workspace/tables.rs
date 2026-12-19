@@ -1,12 +1,19 @@
 //! The from-to table: one row per wire (designator, from, to, gauge, colour, length, net, and the cable,
-//! pair or shield it is in), every cell centred in its column. A row click selects the wire on
+//! pair or shield it is in), with separate wire and cable types. Cells share a left edge in each column. A row click selects the wire on
 //! the canvas too, and a Ctrl or Shift click adds it to the selection. The colour cell shows a
 //! swatch (two tones for a wire with a stripe) and the colour's full name; a click opens the
 //! swatch picker, which sets the base colour or the stripe through `harness.set_item`. The Fit
 //! table lists each segment's bundle diameter and each covering's fill.
 use super::{Action, colors};
 use egui::{RichText, Ui};
-use pcbcraft_engine::harness::{Harness, commands::SET_ITEM, model::Wire};
+use pcbcraft_engine::{
+    harness::{
+        Harness,
+        commands::SET_ITEM,
+        model::{GroupKind, ItemPart, Wire},
+    },
+    library::{parts::Reference, sources::Catalog},
+};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -15,9 +22,22 @@ const SWATCH: f32 = 14.0;
 /// How many swatches one row of the picker holds.
 const PICKER_COLUMNS: usize = 7;
 
-/// One cell, its content centred in the column.
-fn cell<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.vertical_centered(add).inner
+/// Show the pinned catalog name when available, otherwise use the saved description, part number
+/// or library ID. A wire with no assigned type keeps an empty cell.
+fn type_name<'a>(libraries: &'a Catalog, item: &'a ItemPart) -> &'a str {
+    if let Some(part) = &item.part {
+        let reference = Reference { library: part.library.clone(), id: part.id.clone(), revision: part.revision };
+        if let Ok(resolved) = libraries.resolve_part(&reference) {
+            return &resolved.definition.name;
+        }
+    }
+    if !item.description.is_empty() {
+        &item.description
+    } else if !item.mpn.is_empty() {
+        &item.mpn
+    } else {
+        item.part.as_ref().map_or("", |part| &part.id)
+    }
 }
 
 /// The swatch picker of `wire`: a row of base colours and a row of stripe colours with None.
@@ -94,37 +114,40 @@ fn color_cell(ui: &mut Ui, wire: &Wire) -> Option<Action> {
 }
 
 /// Paint the from-to table of `harness` and return the person's action, if any.
-pub(super) fn show(ui: &mut Ui, harness: &Harness, chosen: &[Uuid]) -> Option<Action> {
+pub(super) fn show(ui: &mut Ui, harness: &Harness, libraries: &Catalog, chosen: &[Uuid]) -> Option<Action> {
     let mut action = None;
     // The Wires card scrolls the rows; a narrow card scrolls the columns here.
     egui::ScrollArea::horizontal().id_salt("harness_from_to").auto_shrink([false, true]).show(ui, |ui| {
-        // One line per row: a centred cell would wrap its text to the column's first width.
+        // Keep each value on one line. The grid left-aligns each widget and centers it vertically.
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        egui::Grid::new("harness_from_to_grid").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
-            for heading in ["Wire", "From", "To", "Gauge", "Color", "Length", "Net", "Group"] {
-                cell(ui, |ui| ui.label(RichText::new(heading).strong()));
+        let headings = ["Wire", "From", "To", "Gauge", "Color", "Wire type", "Cable type", "Length", "Net", "Group"];
+        egui::Grid::new("harness_from_to_grid").striped(true).num_columns(headings.len()).spacing([14.0, 4.0]).show(ui, |ui| {
+            for heading in headings {
+                ui.label(RichText::new(heading).strong());
             }
             ui.end_row();
             for wire in &harness.wires {
                 let selected = chosen.contains(&wire.id);
                 let name = if wire.spare { format!("{} (spare)", wire.designator) } else { wire.designator.clone() };
-                let row = cell(ui, |ui| ui.selectable_label(selected, name));
+                let row = ui.selectable_label(selected, name);
                 pcbcraft_chrome::automation::publish(ui, &row, format!("harness.table.row.{}", wire.designator));
                 if row.clicked() {
                     let adding = ui.input(|input| input.modifiers.command || input.modifiers.ctrl || input.modifiers.shift);
                     action = Some(if adding { Action::Toggle(wire.id) } else { Action::Select(Some(wire.id)) });
                 }
-                cell(ui, |ui| ui.label(harness.end_text(&wire.from)));
-                cell(ui, |ui| ui.label(harness.end_text(&wire.to)));
-                cell(ui, |ui| ui.label(wire.gauge.to_string()));
-                if let Some(picked) = cell(ui, |ui| color_cell(ui, wire)) {
+                ui.label(harness.end_text(&wire.from));
+                ui.label(harness.end_text(&wire.to));
+                ui.label(wire.gauge.to_string());
+                if let Some(picked) = color_cell(ui, wire) {
                     action = Some(picked);
                 }
-                cell(ui, |ui| ui.label(wire.length.as_ref().map(super::layout::with_tolerance).unwrap_or_default()));
-                cell(ui, |ui| ui.label(wire.net.as_deref().unwrap_or("")));
-                let groups: Vec<&str> =
-                    harness.groups.iter().filter(|group| group.members.contains(&wire.id)).map(|group| group.designator.as_str()).collect();
-                cell(ui, |ui| ui.label(groups.join(", ")));
+                let groups = harness.groups.iter().filter(|group| group.members.contains(&wire.id));
+                let cable = groups.clone().find(|group| matches!(group.kind, GroupKind::Cable { .. }));
+                ui.label(type_name(libraries, &wire.spec));
+                ui.label(cable.map_or("", |group| type_name(libraries, &group.item)));
+                ui.label(wire.length.as_ref().map(super::layout::with_tolerance).unwrap_or_default());
+                ui.label(wire.net.as_deref().unwrap_or(""));
+                ui.label(groups.map(|group| group.designator.as_str()).collect::<Vec<_>>().join(", "));
                 ui.end_row();
             }
         });

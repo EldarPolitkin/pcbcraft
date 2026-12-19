@@ -175,6 +175,26 @@ fn table_color_pick_is_one_undo_step() {
 }
 
 #[test]
+fn wire_table_shows_wire_and_cable_types_and_aligns_colors() {
+    let mut h = two_open_wires();
+    h.set_size(egui::vec2(1600.0, 1000.0));
+    let spec = json!({"library":"harness-basics","id":"wire-txl-20","revision":1});
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"spec":spec,"color":"WH","stripe":"BU"}}));
+    harness_edit(&mut h, "harness.set_item", json!({"item":"W2","fields":{"color":"RD"}}));
+    harness_edit(&mut h, "harness.group", json!({"kind":"cable","members":["W1"],"description":"Screened cable"}));
+    h.run();
+    for label in ["Wire type", "Cable type", "Wire TXL 20 AWG", "Screened cable"] {
+        assert!(h.query_by_label(label).is_some(), "missing table text {label}");
+    }
+    let long = rect_of(&mut h, "harness.table.color.W1");
+    let short = rect_of(&mut h, "harness.table.color.W2");
+    assert!(long.width() > short.width());
+    assert!((long.left() - short.left()).abs() <= 1.0, "different color names must share the same left edge");
+    let row = rect_of(&mut h, "harness.table.row.W1");
+    assert!((row.center().y - long.center().y).abs() <= 1.0, "swatch and designator must share a row center");
+}
+
+#[test]
 fn table_row_selects_the_wire_on_the_canvas() {
     let mut h = x1_t1();
     let revision = h.state().session.revision();
@@ -1209,6 +1229,52 @@ fn section_card_circle_click_selects_the_wire_in_the_table() {
         ["harness.section.pinned.N1-N2.wire.W1", "harness.section.pinned.N1-N2.wire.W2"]
     );
     assert!(handles(&mut h, "harness.section.wire.").is_empty(), "the bottom card closes with the selection");
+}
+
+#[test]
+fn section_card_moves_and_pinned_segment_refocuses_without_a_duplicate() {
+    let mut h = two_wire_segment();
+    select_n1_n2(&mut h);
+    let revision = h.state().session.revision();
+    // Move the title toward the middle of the drawing so the drag stays inside its bounds.
+    let move_card = |h: &mut Harness<'_, PcbApp>, handle: &str, card: &str| {
+        let before = rect_of(h, card);
+        let middle = rect_of(h, "harness.canvas.view").center();
+        let delta = (middle - before.center()).normalized() * 35.0;
+        let from = point_of(h, handle);
+        let to = from + delta;
+        held_drag(h, from, to, 10, |_, _, _| {});
+        pointer(h, to, Some(false));
+        pump(h);
+        let after = rect_of(h, card);
+        assert!((after.min - before.min - delta).length() < 4.0, "{handle}: {before:?} to {after:?}, requested {delta:?}");
+        after
+    };
+    move_card(&mut h, "harness.section.drag", "harness.section.card");
+    live_click(&mut h, "harness.section.pin");
+    let moved = move_card(&mut h, "harness.section.pinned.N1-N2.drag", "harness.section.pinned.N1-N2.card");
+    command(&mut h, "ui.key", json!({"window":0,"key":"Escape"})).unwrap();
+    pump(&mut h);
+    live_click(&mut h, "harness.table.row.W1");
+    let state = pane_state(&crate::window_commands::inspect_editor(h.state()));
+    assert_eq!(state["section"], state["pinned"][0], "selecting a wire focuses its pinned bundle");
+    select_n1_n2(&mut h);
+    assert!(handles(&mut h, "harness.section.card").is_empty(), "selecting a pinned bundle must reuse its card");
+    assert_eq!(rect_of(&mut h, "harness.section.pinned.N1-N2.card"), moved, "focus preserves the pinned placement");
+    live_click(&mut h, "harness.section.pinned.N1-N2.wire.W1");
+    assert_eq!(pane_state(&crate::window_commands::inspect_editor(h.state()))["selection"], wires(&mut h)[0]["id"]);
+    // Zooming scales the bundle but not its movable card or the card's drag distance.
+    let view = h.state().views.active.id().0;
+    for _ in 0..6 {
+        live_click(&mut h, &format!("canvas_navigation:{view}:zoom_in"));
+    }
+    let zoomed = rect_of(&mut h, "harness.section.pinned.N1-N2.card");
+    assert!((zoomed.size() - moved.size()).length() < 2.0, "the pinned card stays readable at high zoom");
+    move_card(&mut h, "harness.section.pinned.N1-N2.drag", "harness.section.pinned.N1-N2.card");
+    live_click(&mut h, "harness.section.unpin.N1-N2");
+    assert!(handles(&mut h, "harness.section.pinned.").is_empty(), "Unpin closes the pinned card");
+    assert!(handles(&mut h, "harness.section.card").is_empty(), "Unpin does not reopen the floating card");
+    assert_eq!(h.state().session.revision(), revision);
 }
 
 #[test]
@@ -2939,4 +3005,42 @@ fn wires_connect_to_a_splice_by_tool_drag_and_end_handle() {
     assert!(wire(&mut h, "W6")["to"].get("cavity").is_some(), "one move is one undo step");
     // The Wires table reads the splice as the end.
     assert!(h.query_all_by_label("S1").count() >= 3, "W1, W2 and W3 end on S1 in the table");
+}
+
+#[test]
+fn covering_canvas_browser_properties_and_drag_share_one_item() {
+    let mut h = empty_segment();
+    h.set_size(egui::vec2(1500.0, 1000.0));
+    harness_edit(
+        &mut h,
+        "harness.dress",
+        json!({"segment":"N1-N2","covering":{"part":{"library":"harness-basics","id":"sleeve-braid-10","revision":1},"start_um":200_000,"end_um":450_000}}),
+    );
+    h.run();
+    let covering = |h: &mut Harness<'_, PcbApp>| inspected(h)["segments"][0]["coverings"][0].clone();
+    let id = covering(&mut h)["id"].as_str().unwrap().to_owned();
+    let target = format!("harness.layout.covering.{id}");
+    let browser = format!("browser:{}:covering:{id}", h.state().views.active.id().0);
+    let (x, y) = center(&mut h, &target);
+    let (far, _) = center(&mut h, "harness.layout.node.N2");
+    drag(&mut h, (x, y), (x + (far - x) * 0.35, y), json!({}));
+    let moved = covering(&mut h);
+    let start = moved["start_um"].as_i64().unwrap();
+    assert!(start > 200_000 && moved["end_um"].as_i64().unwrap() - start == 250_000, "{moved}");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    h.run();
+    assert_eq!(covering(&mut h)["start_um"], 200_000);
+    live_click(&mut h, &target);
+    assert_eq!(pane(&h)["selection"], id);
+    assert!(handles(&mut h, "harness.properties.").contains(&"harness.properties.start_um".to_owned()));
+    live_click(&mut h, &browser);
+    live_click(&mut h, "harness.properties.covering-type");
+    live_click(&mut h, "harness.properties.covering-type:harness-basics/heat-shrink-12");
+    assert_eq!(covering(&mut h)["item"]["part"]["id"], "heat-shrink-12");
+    live_click(&mut h, "harness.properties.covering-type");
+    live_click(&mut h, "harness.properties.covering-type:harness-basics/raychem-rnf100-quarter-black/RNF-100-1/4-0-SP");
+    let built = command(&mut h, "harness.bom", json!({"harness":"Cable A"})).unwrap().to_string();
+    assert!(built.contains("RNF-100-1/4-0-SP") && built.contains("TE Connectivity"), "{built}");
+    type_into(&mut h, "MPN", "TEST-TUBE");
+    assert!(command(&mut h, "harness.bom", json!({"harness":"Cable A"})).unwrap().to_string().contains("TEST-TUBE"));
 }

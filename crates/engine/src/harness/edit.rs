@@ -661,6 +661,53 @@ fn route_wire(harness: &Harness, params: &Value) -> Result<Harness, CommandError
     Ok(next)
 }
 
+/// Update one covering in place; verify both ends against the segment before changing the document.
+fn set_covering(segment: &Segment, index: usize, libraries: &Catalog, fields: &Map<String, Value>) -> Result<Covering, CommandError> {
+    let mut covering = segment.coverings[index].clone();
+    if let Some(value) = fields.get("part") {
+        let part = part(value)?;
+        let key = crate::library::parts::Reference { library: part.library.clone(), id: part.id.clone(), revision: part.revision };
+        let resolved = libraries.resolve_part(&key).map_err(|why| refuse("harness.unknown_part", why))?;
+        if super::catalog::kind(resolved) != Some(super::catalog::PartKind::Covering) {
+            return Err(refuse("harness.invalid_spec", format!("{} is not a covering.", resolved.definition.name)));
+        }
+        let spec = super::library::dress_spec(libraries, &part).map_err(|why| refuse("harness.invalid_spec", why))?;
+        covering.kind = spec.kind.as_deref().and_then(CoveringKind::parse).unwrap_or_default();
+        covering.inner_d_um = spec.lengths.get(super::library::INNER_DIAMETER_MAX).copied().unwrap_or_default();
+        covering.wall_um = spec.lengths.get(super::library::WALL).copied().unwrap_or_else(|| covering.kind.default_wall_um());
+        if covering.item.part.as_ref() != Some(&part) {
+            covering.item = spec.item;
+        }
+        if let Some(option) = fields.get("option") {
+            let mpn = field_text("option", option)?;
+            let offered = super::catalog::options(libraries, resolved);
+            let selected = offered
+                .iter()
+                .find(|option| option.mpn == mpn)
+                .ok_or_else(|| refuse("harness.unknown_option", format!("Unknown covering MPN {mpn}.")))?;
+            covering.item.manufacturer = selected.manufacturer.clone();
+            covering.item.mpn = selected.mpn.clone();
+            covering.item.ppn = super::catalog::ppn(selected);
+        }
+    }
+    for (name, value) in fields {
+        match name.as_str() {
+            "part" => {}
+            "option" if fields.contains_key("part") => {}
+            "description" => covering.item.description = field_text(name, value)?,
+            "manufacturer" => covering.item.manufacturer = field_text(name, value)?,
+            "mpn" => covering.item.mpn = field_text(name, value)?,
+            "start_um" => covering.start_um = on_segment(segment, name, um(name, value)?)?,
+            "end_um" => covering.end_um = on_segment(segment, name, um(name, value)?)?,
+            _ => return Err(refuse("harness.unknown_field", format!("A covering has no field {name} without a matching part."))),
+        }
+    }
+    if covering.start_um >= covering.end_um {
+        return Err(refuse("harness.range_outside_segment", "The covering must end after it starts.".into()));
+    }
+    Ok(covering)
+}
+
 /// The harness after `harness.set_item`.
 fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Harness, CommandError> {
     let reference = params["item"].as_str().unwrap_or_default();
@@ -738,6 +785,15 @@ fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Ha
             splice.position = if value.is_null() { None } else { Some(point(&value)?) };
         }
         set_part_item(harness, splice.id, &mut splice.designator, &mut splice.item, &fields)?;
+    } else if let Some((segment, index)) = harness
+        .segments
+        .iter()
+        .find_map(|segment| segment.coverings.iter().position(|covering| covering.id.to_string() == reference).map(|index| (segment, index)))
+    {
+        let covering = set_covering(segment, index, libraries, fields)?;
+        if let Some(slot) = next.segments.iter_mut().find(|item| item.id == segment.id) {
+            slot.coverings[index] = covering;
+        }
     } else if let Some(index) =
         harness.clips.iter().position(|clip| clip.designator.eq_ignore_ascii_case(reference) || clip.id.to_string() == reference)
     {

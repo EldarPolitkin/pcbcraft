@@ -17,7 +17,7 @@ item refers to them for its gauge, outer diameter and description.
   fields later harness checks read.
 
 Pick a wire spec with `harness.add_wire` (`spec`) or `harness.set_item` (`fields.spec`).
-All content is original and generic; it names no manufacturer part.
+In covering Properties, choose the Raychem RNF-100 6.4 mm part to carry its TE Connectivity MPN into the BOM. The manufacturer lists RNF-100-1/4-0-SP as active, with a 6.4 mm minimum expanded ID, 3.2 mm maximum recovered ID and 0.65 mm nominal recovered wall. [TE product specifications](https://www.te.com/en/product-5053094080.html)
 
 Revision 2 of the housing category adds family, rows, gender, sealing, the mating header MPNs and
 an optional PPN; revision 2 of the contact category adds family and PPN. Revision 1 parts stay valid.

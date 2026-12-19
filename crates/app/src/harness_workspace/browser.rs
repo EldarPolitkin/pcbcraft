@@ -117,6 +117,18 @@ fn branches(harness: &Harness, search: &str) -> Vec<Branch> {
             )
         })
         .collect();
+    let coverings = harness
+        .segments
+        .iter()
+        .flat_map(|segment| {
+            let name = harness.segment_name(segment);
+            segment.coverings.iter().map(move |covering| {
+                let description = if covering.item.description.is_empty() { "Covering" } else { covering.item.description.as_str() };
+                let label = format!("{name}  {description}  {}–{} mm", covering.start_um as f64 / 1000.0, covering.end_um as f64 / 1000.0);
+                (format!("covering:{}", covering.id), label.clone(), label, covering.item.mpn.clone(), vec![covering.id])
+            })
+        })
+        .collect();
     let splices = harness
         .splices
         .iter()
@@ -143,6 +155,7 @@ fn branches(harness: &Harness, search: &str) -> Vec<Branch> {
         Branch { key: "wires", title: "Wires", icon: ToolIcon::Harness("wire"), rows: wires },
         Branch { key: "inlines", title: "Inline parts", icon: ToolIcon::Harness("resistor"), rows: inlines },
         Branch { key: "cables", title: "Cables", icon: ToolIcon::Harness("cable"), rows: cables },
+        Branch { key: "coverings", title: "Coverings", icon: ToolIcon::Harness("covering"), rows: coverings },
         Branch { key: "splices", title: "Splices", icon: ToolIcon::Harness("splice"), rows: splices },
         Branch { key: "nets", title: "Nets", icon: ToolIcon::Nets, rows: nets },
     ];

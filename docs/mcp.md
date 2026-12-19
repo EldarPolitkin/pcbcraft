@@ -787,6 +787,9 @@ outer diameters, centres in `at_um` around the bundle centre) and returns the
 packed `diameter_um` and `count`, plus each covering's `fill` and each clip's
 `range_um`, with `ok` true inside the check limits and false outside. Seven
 equal wires pack as a hexagon three diameters across. It only reads.
+Drag the floating cross-section card by its title with the live handle
+`harness.section.drag`. A pinned card uses `harness.section.pinned.<segment>.drag`.
+Selecting that segment again brings its pinned card to the front.
 
 `harness.cavity_loads` reads what each plug loads by its part configuration
 (`harness.set_item` `config`): the once-per-plug accessories, each cavity's

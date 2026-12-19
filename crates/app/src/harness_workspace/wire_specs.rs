@@ -33,6 +33,11 @@ impl Spec {
         format!("{}/{}", self.part["library"].as_str().unwrap_or_default(), self.part["id"].as_str().unwrap_or_default())
     }
 
+    /// The manufacturer choices for this native part, including their MPN.
+    pub(super) fn options(&self) -> &[Value] {
+        self.row["options"].as_array().map(Vec::as_slice).unwrap_or_default()
+    }
+
     /// Whether the Wire specs window may change or delete it.
     fn own(&self) -> bool {
         self.part["library"] == SOURCE
@@ -41,7 +46,12 @@ impl Spec {
 
 /// Every wire spec of the loaded libraries, own ones first, then by name.
 pub(crate) fn specs(session: &mut pcbcraft_engine::Session) -> Vec<Spec> {
-    let reply = session.execute(CATALOG, &json!({"kind":"wire","limit":1000})).unwrap_or_default();
+    catalog_specs(session, "wire")
+}
+
+/// The parts of one harness catalog category for the selection in Properties.
+pub(super) fn catalog_specs(session: &mut pcbcraft_engine::Session, kind: &str) -> Vec<Spec> {
+    let reply = session.execute(CATALOG, &json!({"kind":kind,"limit":1000})).unwrap_or_default();
     let mut specs: Vec<Spec> = reply["rows"]
         .as_array()
         .into_iter()

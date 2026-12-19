@@ -14,8 +14,7 @@
     "source",
     "manufacturer",
     "mpn",
-    "part",
-    "package"
+    "part"
   ],
   "properties": {
     "format": {

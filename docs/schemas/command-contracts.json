@@ -1195,7 +1195,8 @@
             "enum": [
               "housing",
               "contact",
-              "wire"
+              "wire",
+              "covering"
             ],
             "type": "string"
           },

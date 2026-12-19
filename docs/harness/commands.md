@@ -44,7 +44,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
 | `harness.cross_section` | no | `harness`, `segment` (`N1-N2` or UUID), `variant?` | `segment`, `id`, `count`, `diameter_um`, `bundle_um`, `wires` (`id`, `designator`, `color`, `stripe`, `od_um`, `conductor_um`, `at_um`), `coverings` (`id`, `kind`, `description`, `inner_d_um`, `fill`, `ok`), `clips` (`id`, `designator`, `range_um`, `ok`) |
 | `harness.cavity_loads` | no | `harness`, `plug?` (designator or UUID), `variant?` | `revision`, `plugs` (`plug`, `designator`, `config`, `configurations`, `accessories`, `cavities` (`cavity`, `wire`, `color`, `loads`), `drawing`, `source`); each load has `kind`, `item`, `qty` and `auto` (false when set by hand) |
-| `harness.catalog` | no | `query?`, `kind?` (`housing`, `contact`, `wire`), `filter?`, `part?`, `limit?`, `offset?` | `total`, `rows` (`part`, `kind`, `name`, `description`, `library`, `family`, `cavities`, `rows`, `pitch_um`, `gender`, `sealing`, `options`, `configurations`, `mates`, `lifecycle`; a `wire` row has `gauge_awg`, `cross_section_milli`, `od_um`, `insulation`, `temperature_c`, `colors`, `price_per_m` in place of the cavity columns); with `part`: `part` (the row plus `face`) |
+| `harness.catalog` | no | `query?`, `kind?` (`housing`, `contact`, `wire`, `covering`), `filter?`, `part?`, `limit?`, `offset?` | `total`, `rows` (`part`, `kind`, `name`, `description`, `library`, `family`, `cavities`, `rows`, `pitch_um`, `gender`, `sealing`, `options`, `configurations`, `mates`, `lifecycle`; a `wire` row has `gauge_awg`, `cross_section_milli`, `od_um`, `insulation`, `temperature_c`, `colors`, `price_per_m` in place of the cavity columns); with `part`: `part` (the row, plus `face` for housings and contacts) |
 | `harness.mating_parts` | no | one of `plug` (with `harness`), `footprint`, `part`, `mpn` | `mates` |
 | `harness.sync_boards` | yes | `harness` | `revision` |
 | `harness.add_variant` | yes | `harness`, `name`, `omit?` (items), `replace?` (item to part) | `revision` |
@@ -92,6 +92,7 @@ alone build a harness whose BOM equals its WireViz import.
 | Note | `designator`, `text`, `position`, `picture` |
 | Cable, pair, shield | `designator`, `description`, `manufacturer`, `mpn`, `members`; a shield also `drain` (a wire, null clears) and `termination` (a cavity such as `X1:8`, a splice, `open` or null) |
 | Splice | `designator`, `description`, `manufacturer`, `mpn`, `position` (`[x, y]` µm on the wiring canvas, null puts the dot back in its column) |
+| Covering (UUID) | `start_um`, `end_um` on the parent segment, `part` from `harness.catalog` with `kind: covering`, optional manufacturer `option` (MPN) with the part, `description`, `manufacturer`, `mpn` |
 | Clip | `designator`, `description`, `manufacturer`, `mpn`, `at_um` (along its segment) |
 | Inline part (diode, resistor) | `designator`, `value`, `description`, `manufacturer`, `mpn` |
 | Label | `designator`, `description`, `manufacturer`, `mpn`, `text`, `at_um` (a label on a segment) |
@@ -242,6 +243,11 @@ A `harness-basics` covering, clip or label part (`sleeve-braid-10`, `heat-shrink
 `clip-fir-tree-8-12`, `label-sleeve-6`) gives the description, a covering's inner diameter
 (`inner-diameter-max`) and `wall`, and a clip's bundle range; fields given in the call win.
 `harness.delete_items` deletes clips and labels by designator and coverings by UUID.
+
+In Layout, use **Select** to pick a covering on the segment or select its Browser row.
+Drag the sleeve along the segment to keep its cut length, or edit its two end stations in Properties.
+Choose a covering in the **Type** field to use its component data. An orderable option supplies the
+manufacturer and MPN for the BOM. For a generic covering, enter the MPN in Properties if known.
 
 A covering has a `kind`: `heat_shrink`, `tape`, `corrugated`, `spiral`, `tubing`, `braid` or `other`
 (from the call, else the part's `covering-kind`, else `other`). With no wall from the call or the
@@ -697,8 +703,9 @@ lists it as `unknown_color`.
 ## Wires card, view toggles, moving items and multi-select
 
 The from-to table is the **Wires** card. It floats at the bottom of the canvas, and docks left or
-right by a drag of its title or its position menu (`panel:Wires:drag`, `panel:Wires:position`,
-`panel:Wires:collapse`), as the Properties card does. Every cell is centred. The Color cell
+right or bottom by a drag of its title or its position menu (`panel:Wires:drag`, `panel:Wires:position`,
+`panel:Wires:collapse`), as the Properties card does. The columns align on the left. **Wire type** shows the conductor spec.
+**Cable type** shows its multicore cable type and stays empty for a standalone wire. The Color cell
 (`harness.table.color.<wire>`) shows a swatch and the full colour name (`White / Blue`); a wire with
 a stripe has a two-tone swatch. A click opens the swatch picker: `...:base:<code>` sets `color` and
 `...:stripe:<code>` (or `...:stripe:none`) sets `stripe`, each as one `harness.set_item`.

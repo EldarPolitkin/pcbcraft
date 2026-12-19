@@ -248,3 +248,24 @@ fn inspect_reports_drawn_widths_braid_wider_by_two_walls() {
     assert!(walls > 0.0 && (drawn - bare - walls).abs() < 1e-3, "{row}");
     assert_eq!(fit(&mut s, "N2-N3")["drawn_pt"], fit(&mut s, "N2-N3")["bare_pt"], "no covering on N2-N3");
 }
+
+#[test]
+fn covering_repositions_and_changes_catalog_part_in_place() {
+    let mut s = y_lead();
+    let id =
+        apply(&mut s, DRESS, json!({"segment":"N1-N2","covering":{"part":sleeve(),"start_um":90_000,"end_um":250_000}})).unwrap()["covering"]["id"]
+            .clone();
+    let new_part = json!({"library":"harness-basics","id":"heat-shrink-12","revision":1});
+    let initial = stored(&s);
+    apply(&mut s, SET_ITEM, json!({"item":id,"fields":{"part":new_part,"mpn":"TEST-MPN","start_um":40_000,"end_um":200_000}})).unwrap();
+    let changed = stored(&s);
+    let cov = &changed.segment("N1-N2").unwrap().coverings[0];
+    assert_eq!(json!(cov.id), id);
+    assert_eq!(cov.kind, crate::harness::model::CoveringKind::HeatShrink);
+    assert_eq!((cov.start_um, cov.end_um, cov.item.mpn.as_str()), (40_000, 200_000, "TEST-MPN"));
+    assert!(apply(&mut s, BOM, json!({})).unwrap().to_string().contains("TEST-MPN"));
+    refused(apply(&mut s, SET_ITEM, json!({"item":id,"fields":{"end_um":300_001}})), "harness.range_outside_segment");
+    assert_eq!(stored(&s), changed);
+    apply(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(stored(&s), initial);
+}

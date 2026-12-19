@@ -245,6 +245,24 @@ fn project(line: &[Pos2], point: Pos2) -> (f32, f32, usize) {
     best
 }
 
+/// The outermost covering at a station, using the same stacking order as the painted textures.
+fn covering_at(segment: &Segment, fraction: f32) -> Option<&pcbcraft_engine::harness::model::Covering> {
+    let station = (fraction * segment.length.nominal_um as f32).round() as i64;
+    segment.coverings.iter().filter(|c| (c.start_um..=c.end_um).contains(&station)).max_by_key(|c| stack_order(c.kind))
+}
+
+/// Move an existing sleeve as one piece. Stop at the end stations and preserve its exact length.
+fn translated_range(segment: &Segment, from: f32, to: f32) -> Option<(Uuid, i64, i64)> {
+    let covering = covering_at(segment, from)?;
+    let width = covering.end_um - covering.start_um;
+    if width <= 0 || width > segment.length.nominal_um {
+        return None;
+    }
+    let delta = ((to - from) * segment.length.nominal_um as f32 / 1000.0).round() as i64 * 1000;
+    let start = (covering.start_um + delta).clamp(0, segment.length.nominal_um - width);
+    Some((covering.id, start, start + width))
+}
+
 /// The segment nearest to screen point `point` within [`REACH`]: its name, where along it the
 /// point falls (as a fraction of its drawn length from its `from` node), and the bend-point piece.
 fn nearest(harness: &Harness, view: &View, point: Pos2) -> Option<(String, f32, usize)> {
@@ -544,7 +562,15 @@ pub(super) fn items(ui: &Ui) -> Vec<Rect> {
 /// if any. `chosen` is the selection (a selected plug lights its wires inside the bundles, a
 /// selected wire runs alone along the centres, a selected segment shows its bend points);
 /// `pending` is the first node of a segment.
-pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], pending: Option<&str>, overlay: &Overlay) -> Option<Action> {
+pub(super) fn show(
+    ui: &mut Ui,
+    harness: &Harness,
+    area: Rect,
+    chosen: &[Uuid],
+    pending: Option<&str>,
+    overlay: &Overlay,
+    selecting: bool,
+) -> Option<Action> {
     let t = pcbcraft_chrome::Tokens::get();
     // The whole visible canvas takes the background clicks and drags, at any zoom and pan.
     let background = ui.interact(ui.clip_rect(), ui.scope_id().with("harness_layout"), Sense::click_and_drag());
@@ -645,6 +671,13 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
             walls += covering.wall_um.saturating_mul(2);
             let dressed = drawn_width_pt(bundle_um.saturating_add(walls));
             let piece = part(&line, fraction(covering.start_um), fraction(covering.end_um));
+            let middle = point_on(&line, (fraction(covering.start_um) + fraction(covering.end_um)) / 2.0).0;
+            let response =
+                ui.interact(Rect::from_center_size(middle, Vec2::splat(6.0)), ui.scope_id().with(("harness_covering", covering.id)), Sense::hover());
+            pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.covering.{}", covering.id));
+            if chosen.contains(&covering.id) {
+                polyline(&painter, &piece, Stroke::new(dressed + 4.0, t.accent));
+            }
             for pair in piece.windows(2) {
                 painter.line_segment([pair[0], pair[1]], Stroke::new(dressed, dim(covering_color(covering.kind))));
                 paint_texture(&painter, covering.kind, pair[0], pair[1], dressed, &dim);
@@ -1027,7 +1060,10 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
         && let Some(pointer) = pointer
     {
         action = Some(match nearest(harness, &view, pointer) {
-            Some((segment, fraction, _)) => Action::Segment(segment, fraction, view.drawing(pointer)),
+            Some((segment, fraction, _)) => {
+                let covering = harness.segment(&segment).filter(|_| selecting).and_then(|s| covering_at(s, fraction));
+                covering.map_or_else(|| Action::Segment(segment, fraction, view.drawing(pointer)), |c| Action::Select(Some(c.id)))
+            }
             None => Action::Layout(view.drawing(pointer)),
         });
     }
@@ -1046,17 +1082,28 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     };
     if background.dragged()
         && let (Some(start), Some(now)) = (start, background.interact_pointer_pos())
-        && let Some((_, from, to, line)) = range(start, now)
+        && let Some((name, from, to, line)) = range(start, now)
     {
         // Preview the range a drag along a segment covers.
         let covering = palette::range(t.accent);
-        polyline(&painter, &part(line, from.min(to), from.max(to)), Stroke::new(10.0, covering));
+        let mut range = (from.min(to), from.max(to));
+        if selecting
+            && let Some(s) = harness.segment(&name)
+            && let Some((_, start, end)) = translated_range(s, from, to)
+        {
+            range = (start as f32 / s.length.nominal_um as f32, end as f32 / s.length.nominal_um as f32);
+        }
+        polyline(&painter, &part(line, range.0, range.1), Stroke::new(10.0, covering));
     }
     if background.drag_stopped()
         && let (Some(start), Some(end)) = (start, super::camera::local(ui, ui.input(|input| input.pointer.latest_pos())))
         && let Some((name, from, to, _)) = range(start, end)
     {
-        action = Some(Action::Range(name, from, to));
+        action = Some(if selecting && let Some((id, start, end)) = harness.segment(&name).and_then(|s| translated_range(s, from, to)) {
+            Action::MoveCovering(id, start, end)
+        } else {
+            Action::Range(name, from, to)
+        });
     }
     if background.drag_stopped() {
         ui.data_mut(|data| data.remove::<Pos2>(key));
@@ -1065,6 +1112,14 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], 
     // Where each item is drawn, for Zoom to selection and the Browser: a node, the plug or splice
     // at it, a segment, and a routed wire as the segments it runs on.
     let mut drawn: Vec<(Uuid, Rect)> = lines.iter().map(|(id, line)| (*id, Rect::from_points(line))).collect();
+    for segment in &harness.segments {
+        if let Some(line) = lines.get(&segment.id) {
+            let len = segment.length.nominal_um.max(1) as f32;
+            for c in &segment.coverings {
+                drawn.push((c.id, Rect::from_points(&part(line, c.start_um as f32 / len, c.end_um as f32 / len)).expand(4.0)));
+            }
+        }
+    }
     for node in &harness.nodes {
         let spot = Rect::from_center_size(view.screen(node.position), Vec2::splat(6.0 * NODE));
         drawn.push((node.id, spot));

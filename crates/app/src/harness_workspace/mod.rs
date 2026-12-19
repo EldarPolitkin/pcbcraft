@@ -61,6 +61,8 @@ pub(super) enum Action {
     Segment(String, f32, [i64; 2]),
     /// A drag ran along a segment, by its name, between these fractions of it.
     Range(String, f32, f32),
+    /// Move a covering along its segment, preserving its length.
+    MoveCovering(Uuid, i64, i64),
     /// A check finding was clicked, by its index in the report: select and zoom to its items.
     Finding(usize),
     /// A drag from one cavity to another, by their `X1:6` endpoints: add a wire between them.
@@ -191,7 +193,7 @@ pub(super) struct State {
     tidy: bool,
     /// The view toggles of the canvases.
     view: section::Toggles,
-    /// The segment whose cross-section card shows at the bottom left, set by a segment click.
+    /// The active cross-section: a floating card, or the pinned card to bring to the front.
     section: Option<Uuid>,
     /// The segments whose cross-section cards are pinned beside their bundles on the layout.
     pinned: Vec<Uuid>,
@@ -1030,7 +1032,22 @@ impl PcbApp {
                 let kind = if state.tool == Tool::Diode { "diode" } else { "resistor" };
                 self.harness_command(id, ADD_INLINE, json!({"wire":item,"kind":kind}));
             }
-            Action::Select(item) => (state.selection, state.marked) = (item, Vec::new()),
+            Action::Select(item) => {
+                (state.selection, state.marked) = (item, Vec::new());
+                if shown.as_ref().is_some_and(|h| h.segments.iter().flat_map(|s| &s.coverings).any(|c| Some(c.id) == item)) {
+                    state.props_collapsed = false;
+                    state.section = None;
+                    self.properties_open = true;
+                } else if state.laying_out()
+                    && !state.pinned.is_empty()
+                    && let Some(wire) = shown.as_ref().and_then(|harness| harness.wires.iter().find(|wire| Some(wire.id) == item))
+                    && !state.section.is_some_and(|section| wire.path.contains(&section))
+                    && let Some(segment) = state.pinned.iter().rev().find(|segment| wire.path.contains(segment))
+                {
+                    // A wire can span several pinned bundles. Keep its active section when possible.
+                    state.section = Some(*segment);
+                }
+            }
             Action::Canvas(position) if state.tool == Tool::Note => {
                 self.harness_command(id, ADD_NOTE, json!({"text":"Note","position":snap(position)}));
             }
@@ -1185,17 +1202,44 @@ impl PcbApp {
                 if !state.pinned.contains(&segment) {
                     state.pinned.push(segment);
                 }
-                state.section = None;
+                state.section = Some(segment);
             }
-            Action::Unpin(segment) => state.pinned.retain(|pinned| *pinned != segment),
+            Action::Unpin(segment) => {
+                state.pinned.retain(|pinned| *pinned != segment);
+                if state.section == Some(segment) {
+                    state.section = None;
+                }
+            }
             Action::Range(segment, from, to) if state.tool == Tool::Covering => {
+                let harness = state.harness;
                 let (Some(start), Some(end)) = (self.segment_point(id, &segment, from.min(to)), self.segment_point(id, &segment, from.max(to)))
                 else {
                     return;
                 };
                 if start < end {
+                    let before = self.session.revision();
                     self.harness_command(id, DRESS, json!({"segment":segment,"covering":{"part":dress_part(0),"start_um":start,"end_um":end}}));
+                    if self.session.revision() != before
+                        && let Some(covering) =
+                            harness.and_then(|h| self.session.project()?.harness(h)?.segment(&segment)?.coverings.last()).map(|c| c.id)
+                        && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
+                    {
+                        state.selection = Some(covering);
+                        state.marked.clear();
+                        state.section = None;
+                        state.tool = Tool::Select;
+                        state.props_collapsed = false;
+                        self.properties_open = true;
+                    }
                 }
+            }
+            Action::MoveCovering(item, start, end) => {
+                state.selection = Some(item);
+                state.marked.clear();
+                state.section = None;
+                state.props_collapsed = false;
+                self.properties_open = true;
+                self.harness_command(id, SET_ITEM, json!({"item":item,"fields":{"start_um":start,"end_um":end}}));
             }
             Action::Range(..) => {}
         }
@@ -1346,9 +1390,11 @@ impl PcbApp {
             let params = json!({"harness": harness, "segment": segment.to_string(), "variant": variant});
             cache.get(key, format!("section {segment}"), || self.session.execute(CROSS_SECTION, &params).map_err(|error| error.to_string())).ok()
         };
-        let card = section.and_then(&mut cross_section);
-        let pinned_cards: Vec<(Uuid, serde_json::Value)> =
+        let card = section.filter(|segment| !pinned.contains(segment)).and_then(&mut cross_section);
+        let mut pinned_cards: Vec<(Uuid, serde_json::Value)> =
             pinned.iter().filter_map(|segment| cross_section(*segment).map(|reply| (*segment, reply))).collect();
+        // Draw the active pinned card last so its controls win where cards overlap.
+        pinned_cards.sort_by_key(|(segment, _)| Some(*segment) == section);
         let mut view_clicked = None;
         let mut picked_variant = None;
         // The board's connectors: for Plug from board, for a mate, and for the mate rows of a plug's Properties.
@@ -1361,7 +1407,14 @@ impl PcbApp {
         // The wire specs of the catalog, for the Type row of a wire's Properties.
         // shortcut: read each frame while a wire is selected (a few hundred parts); cache by library generation if a big catalog makes it slow.
         let wire_selected = properties_open && shown.as_ref().is_some_and(|harness| harness.wires.iter().any(|wire| Some(wire.id) == selection));
-        let wire_types = if wire_selected { wire_specs::specs(&mut self.session) } else { Vec::new() };
+        let covering_selected = shown.as_ref().is_some_and(|h| h.segments.iter().flat_map(|s| &s.coverings).any(|c| Some(c.id) == selection));
+        let wire_types = if wire_selected {
+            wire_specs::specs(&mut self.session)
+        } else if properties_open && covering_selected {
+            wire_specs::catalog_specs(&mut self.session, "covering")
+        } else {
+            Vec::new()
+        };
         let mut picked = None;
         let mut mate_picked = None;
         let preview = output.zip(selected).filter(|_| shown.is_some()).map(|(kind, harness)| {
@@ -1467,7 +1520,7 @@ impl PcbApp {
                 let key = egui::Id::unique(("harness_wires", id.0));
                 let mut picked = None;
                 let (rect, toggle) = panels[ROUTER].show_in_slot(ui, key, "Wires", canvas_rect, dock, table_collapsed, |ui| {
-                    picked = tables::show(ui, harness, &chosen);
+                    picked = tables::show(ui, harness, self.session.libraries(), &chosen);
                 });
                 (table_action, fold_table) = (picked, toggle);
                 rect
@@ -1600,7 +1653,7 @@ impl PcbApp {
             let mut canvas_ui = ui.new_child(egui::UiBuilder::new().layer_id(canvas_layer).max_rect(area).id_salt("harness_canvas_ui"));
             canvas_ui.set_clip_rect(to_global.inverse() * canvas_rect.intersect(ui.clip_rect()));
             let mut canvas_action = if laying_out {
-                layout::show(&mut canvas_ui, harness, area, &lit_items, pending.as_deref(), &overlay)
+                layout::show(&mut canvas_ui, harness, area, &lit_items, pending.as_deref(), &overlay, tool == Tool::Select)
             } else {
                 canvas::show(&mut canvas_ui, harness, area, &lit_items, pending.as_deref(), &overlay, tidy)
             };
@@ -1610,13 +1663,17 @@ impl PcbApp {
             }
             // The docked card keeps clear of the drawn nodes, plugs and captions of the layout.
             let items: Vec<egui::Rect> = if laying_out { layout::items(ui).into_iter().map(|item| to_global * item).collect() } else { Vec::new() };
-            // A pinned card stays beside its bundle, so it is drawn on the canvas layer.
+            // Only the anchor tracks the camera. Keeping the card on the overlay leaves its text
+            // readable and its title and Unpin button reachable at every canvas zoom.
             if laying_out {
                 for (segment, reply) in &pinned_cards {
                     if let Some((at, across)) = layout::anchor(ui.ctx(), harness, area, *segment) {
                         // Within the part of the canvas the cards leave clear, so no card hides it.
-                        let rect = section::beside(to_global.inverse() * content, reply, at, across);
-                        canvas_action = section::show_card(&mut canvas_ui, rect, reply, true).or(canvas_action);
+                        let natural = section::beside(content, reply, to_global * at, across);
+                        let drag = ui.scope_id().with(("pinned_section_drag", segment));
+                        let rect = section::placement(ui.ctx(), drag, natural, natural.min, content);
+                        let mut card_ui = over_canvas(ui, overlay_layer, rect, clip, &format!("harness_pinned_{segment}"));
+                        canvas_action = section::show_card(&mut card_ui, rect, reply, true, drag, Some(*segment) == section).or(canvas_action);
                     }
                 }
             }
@@ -1626,7 +1683,10 @@ impl PcbApp {
                     ui.data_mut(|data| data.insert_temp(strip_key, true));
                     ui.ctx().request_repaint();
                 }
-                canvas_action = section::show_card(&mut over_canvas(ui, overlay_layer, rect, clip, "harness_docked"), rect, reply, false).or(canvas_action);
+                let drag = ui.scope_id().with(("floating_section_drag", section));
+                let rect = section::placement(ui.ctx(), drag, rect, drawing.min, drawing);
+                let mut card_ui = over_canvas(ui, overlay_layer, rect, clip, "harness_docked");
+                canvas_action = section::show_card(&mut card_ui, rect, reply, false, drag, false).or(canvas_action);
             } else {
                 ui.data_mut(|data| data.remove::<bool>(strip_key));
             }
@@ -1773,6 +1833,10 @@ impl PcbApp {
         if let Some((items, frame)) = selected_rows
             && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
         {
+            if shown.as_ref().is_some_and(|h| h.segments.iter().flat_map(|s| &s.coverings).any(|c| Some(&c.id) == items.first())) {
+                state.props_collapsed = false;
+                self.properties_open = true;
+            }
             (state.selection, state.marked) = (items.first().copied(), items.iter().skip(1).copied().collect());
             (state.finding, state.focus, state.section) = (None, Vec::new(), None);
             state.navigate = items.first().map(|item| if frame { camera::Navigate::Selection } else { camera::Navigate::Reveal(*item) });

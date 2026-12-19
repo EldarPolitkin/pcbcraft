@@ -1,0 +1,51 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "harness-basics",
+  "id": "raychem-rnf100-quarter-black",
+  "revision": 1,
+  "name": "Raychem RNF-100 black 6.4 mm",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "TE Connectivity RNF-100-1/4-0-SP product specifications",
+    "locator": "https://www.te.com/en/product-5053094080.html"
+  },
+  "category": {
+    "definition": {
+      "library": "harness-basics",
+      "id": "covering",
+      "revision": 1
+    }
+  },
+  "fixed_parameters": {
+    "harness-basics:covering-kind": {
+      "type": "choice",
+      "value": "heat-shrink"
+    },
+    "harness-basics:inner-diameter-min": {
+      "type": "quantity",
+      "value": "0.0032",
+      "unit": "m"
+    },
+    "harness-basics:inner-diameter-max": {
+      "type": "quantity",
+      "value": "0.0064",
+      "unit": "m"
+    },
+    "harness-basics:wall": {
+      "type": "quantity",
+      "value": "0.00065",
+      "unit": "m"
+    }
+  },
+  "packages": {},
+  "description": "Black heat shrink, 6.4 mm supplied, 3.2 mm recovered, 2:1",
+  "keywords": [
+    "heat shrink",
+    "tube",
+    "covering",
+    "harness",
+    "Raychem",
+    "RNF-100"
+  ]
+}
