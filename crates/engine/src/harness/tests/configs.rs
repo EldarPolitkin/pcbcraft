@@ -144,10 +144,11 @@ fn cavity_loads_carries_the_part_drawing() {
     // A wired cavity names its wire and colour, for the pinout.
     let first = &plug["cavities"][0];
     assert_eq!((first["wire"].as_str(), first["color"].as_str()), (Some("W1"), Some("RD")));
-    // X2 has no part: no drawing.
+    assert_eq!(plug["source"], "part");
+    // X2 has no part: its face is a grid of its own cavities.
     let reply = apply(&mut s, CAVITY_LOADS, json!({})).unwrap();
     let x2 = reply["plugs"].as_array().unwrap().iter().find(|plug| plug["designator"] == "X2").unwrap().clone();
-    assert!(x2["drawing"].is_null(), "{x2}");
+    assert_eq!(x2["source"], "grid", "{x2}");
 }
 
 #[test]

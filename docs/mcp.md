@@ -790,8 +790,10 @@ equal wires pack as a hexagon three diameters across. It only reads.
 `harness.cavity_loads` reads what each plug loads by its part configuration
 (`harness.set_item` `config`): the once-per-plug accessories, each cavity's
 contact, seal and cavity plug with `auto` false when set by hand, the cavity's
-wire and colour, and the part's to-scale `drawing` (outline and mating-face
-cavities, null when the part has none). It only reads.
+wire and colour, and the plug's mating face in `drawing` (outline and
+cavities) with its `source`: `part` (the part's own drawing), `footprint`
+(the mated board header: pads as cavities, courtyard as outline, mirrored to
+the mating side) or `grid` (made from the plug's cavities). It only reads.
 
 `harness.bom` lists a harness BOM in WireViz columns and `harness.export`
 returns one output as a file: `bom`, `loading_tables`, `formboard` (1:1 A3

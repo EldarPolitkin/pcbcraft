@@ -1582,7 +1582,12 @@ impl Session {
                 .plugs
                 .iter()
                 .filter(|plug| wanted.is_none_or(|reference| harness.plug(reference).is_some_and(|found| found.id == plug.id)))
-                .map(|plug| super::config::plug_loads(&harness, &self.libraries, plug))
+                .map(|plug| {
+                    // The reply carries the picture of every plug, not only a part's own drawing.
+                    let (drawing, source) = super::face::of(project, &self.libraries, plug);
+                    let loads = super::config::plug_loads(&harness, &self.libraries, plug);
+                    super::config::PlugLoads { drawing: Some(drawing), source: source.name().to_owned(), ..loads }
+                })
                 .collect();
             return Ok(json!({"revision":self.revision(),"plugs":plugs}));
         }

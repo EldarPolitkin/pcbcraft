@@ -8,6 +8,7 @@ pub mod commands;
 pub mod config;
 pub mod drawing;
 pub(crate) mod edit;
+pub mod face;
 pub mod geometry;
 pub mod import;
 pub mod library;

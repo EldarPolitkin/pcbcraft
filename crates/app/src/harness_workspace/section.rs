@@ -41,21 +41,25 @@ pub(crate) struct Toggles {
     pub(crate) scale: bool,
     /// Draw a cable on the wiring canvas as one jacket line, its cores fanning out at the plugs.
     pub(crate) cables: bool,
+    /// Draw each plug's mating face on its card of the wiring canvas.
+    pub(crate) pictures: bool,
 }
 
 /// The Cables toggle's action; it has no key.
 pub(crate) const VIEW_CABLES: &str = "harness.view.cables";
+/// The Pictures toggle's action; it has no key.
+pub(crate) const VIEW_PICTURES: &str = "harness.view.pictures";
 
 impl Default for Toggles {
     fn default() -> Self {
-        Self { net: false, dash: true, parts: true, ids: true, warnings: true, inline: true, scale: false, cables: true }
+        Self { net: false, dash: true, parts: true, ids: true, warnings: true, inline: true, scale: false, cables: true, pictures: false }
     }
 }
 
 impl Toggles {
     /// The toggles for `app.inspect_editor`.
     pub(crate) fn inspect(&self) -> Value {
-        json!({"net":self.net,"dash":self.dash,"parts":self.parts,"ids":self.ids,"warnings":self.warnings,"inline":self.inline,"scale":self.scale,"cables":self.cables})
+        json!({"net":self.net,"dash":self.dash,"parts":self.parts,"ids":self.ids,"warnings":self.warnings,"inline":self.inline,"scale":self.scale,"cables":self.cables,"pictures":self.pictures})
     }
 
     /// Flip the toggle of key action `action`; false for an action that is not a toggle.
@@ -69,6 +73,7 @@ impl Toggles {
             HARNESS_VIEW_INLINE => &mut self.inline,
             HARNESS_VIEW_SCALE => &mut self.scale,
             VIEW_CABLES => &mut self.cables,
+            VIEW_PICTURES => &mut self.pictures,
             _ => return false,
         };
         *field = !*field;
@@ -291,7 +296,7 @@ pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool) ->
 }
 
 /// The view toggles, in order: the key action, the name, what it does and the ribbon icon.
-const TOGGLES: [(&str, &str, &str, &str); 9] = [
+const TOGGLES: [(&str, &str, &str, &str); 10] = [
     (HARNESS_VIEW_FIT, "Fit", "Fit the whole harness in view", "fit"),
     (HARNESS_VIEW_NET, "Net", "Light every wire on the selected wire's net", "view-net"),
     (HARNESS_VIEW_DASH, "Unrouted", "Mark the wires not yet routed on the layout", "view-unrouted"),
@@ -301,6 +306,7 @@ const TOGGLES: [(&str, &str, &str, &str); 9] = [
     (HARNESS_VIEW_INLINE, "Inline", "Show splices, clips and labels", "view-inline"),
     (HARNESS_VIEW_SCALE, "Scale", "Hatch segments drawn off their length, with a Fit button on each", "view-scale"),
     (VIEW_CABLES, "Cables", "Draw a cable as one jacket line, its cores fanning out at the plugs", "view-cables"),
+    (VIEW_PICTURES, "Pictures", "Draw each plug's mating face on its card", "view-pictures"),
 ];
 
 /// The room the toggle bar takes before its first paint, for [`show_toggles`]: one icon button
@@ -325,6 +331,7 @@ pub(super) fn show_toggles(ui: &mut Ui, view: &Toggles, keys: &crate::keymap::Ke
         HARNESS_VIEW_INLINE => view.inline,
         HARNESS_VIEW_SCALE => view.scale,
         VIEW_CABLES => view.cables,
+        VIEW_PICTURES => view.pictures,
         _ => false,
     };
     let t = pcbcraft_chrome::Tokens::get();
@@ -357,7 +364,7 @@ mod tests {
         }
         assert_eq!(
             view.inspect(),
-            json!({"net":true,"dash":false,"parts":false,"ids":false,"warnings":false,"inline":false,"scale":true,"cables":false})
+            json!({"net":true,"dash":false,"parts":false,"ids":false,"warnings":false,"inline":false,"scale":true,"cables":false,"pictures":true})
         );
     }
 }

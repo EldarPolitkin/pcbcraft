@@ -30,6 +30,7 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2, vec2};
 use pcbcraft_chrome::theme::harness::{CABLE, JACKET_WIDTH};
 use pcbcraft_engine::harness::{
     Harness,
+    config::{Drawing, PlugLoads},
     model::{End, Frame, GroupKind, InlineKind, Plug, PlugKind},
     wiring::{Signal, signals},
 };
@@ -61,6 +62,8 @@ const NOTE_WIDTH: f32 = 180.0;
 const PILL: f32 = 18.0;
 /// The width of the pinout card, in points.
 const PINOUT_WIDTH: f32 = 200.0;
+/// The most the face on the pinout card stands tall.
+const PINOUT_HEIGHT: f32 = 240.0;
 /// How many of a cable core's 24 steps it takes, from each plug, to join the cable's one line.
 const FAN: usize = 6;
 
@@ -115,24 +118,25 @@ impl Card {
     }
 }
 
-/// The mating-face pinout card of the chosen plug (or the plug a chosen wire ends on) whose part
-/// has a drawing: its outline to scale and a circle per cavity, ringed in the wire colour where a
+/// The mating-face pinout card of the chosen plug (or the plug a chosen wire ends on): its
+/// picture from `harness.cavity_loads`, the outline to scale and a circle per cavity, ringed in the wire colour where a
 /// wire ends and filled in it where the wire (or the whole plug) is chosen. It docks in the corner
 /// of `area` that covers least of `taken`.
 fn pinout(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], overlay: &Overlay, taken: &[Rect]) {
     let wires: Vec<&str> = harness.wires.iter().filter(|wire| chosen.contains(&wire.id)).map(|wire| wire.designator.as_str()).collect();
-    let Some((loads, drawing)) = overlay.loads.iter().find_map(|loads| {
-        let picked =
-            chosen.contains(&loads.plug) || loads.cavities.iter().any(|cavity| cavity.wire.as_deref().is_some_and(|wire| wires.contains(&wire)));
-        Some((loads, loads.drawing.as_ref().filter(|_| picked)?))
-    }) else {
+    // The chosen plug first; of the plugs a chosen wire ends on, one with its part's own drawing.
+    let picked = |loads: &&PlugLoads| {
+        chosen.contains(&loads.plug) || loads.cavities.iter().any(|cavity| cavity.wire.as_deref().is_some_and(|wire| wires.contains(&wire)))
+    };
+    let order = |loads: &&PlugLoads| (!chosen.contains(&loads.plug), loads.source != "part");
+    let Some((loads, drawing)) = overlay.loads.iter().filter(picked).min_by_key(order).and_then(|loads| Some((loads, loads.drawing.as_ref()?)))
+    else {
         return;
     };
     let t = pcbcraft_chrome::Tokens::get();
-    let (low_x, high_x) = drawing.outline_um.iter().fold((i64::MAX, i64::MIN), |(low, high), point| (low.min(point[0]), high.max(point[0])));
-    let (low_y, high_y) = drawing.outline_um.iter().fold((i64::MAX, i64::MIN), |(low, high), point| (low.min(point[1]), high.max(point[1])));
-    let scale = (PINOUT_WIDTH - 24.0) / (high_x - low_x).max(1) as f32;
-    let size = vec2(PINOUT_WIDTH, (high_y - low_y) as f32 * scale + 44.0);
+    // A tall face (a single-row header seen end on) is held to the card's most height.
+    let (scale, face) = face_fit(drawing, PINOUT_WIDTH - 24.0, PINOUT_HEIGHT);
+    let size = vec2(PINOUT_WIDTH, face.y + 44.0);
     // The low corners keep above the summary line and the view toggles, as the section card does.
     let low = area.bottom() - ROW - 12.0 - size.y;
     let (left, right) = (area.left() + 8.0, area.right() - 8.0 - size.x);
@@ -150,26 +154,73 @@ fn pinout(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], overlay: 
         super::style::body(),
         t.text,
     );
-    let origin = rect.left_top() + vec2(12.0, 32.0);
+    let whole = chosen.contains(&loads.plug);
+    paint_face(ui, &painter, rect.left_top() + vec2(12.0, 32.0), scale, loads, drawing, &wires, whole, "harness.pinout");
+}
+
+/// The most a card's picture stands tall, and the room under it for the cavity names.
+const PICTURE: f32 = 70.0;
+const PICTURE_NAMES: f32 = 16.0;
+
+/// The scale (points per micrometre) of `drawing` in a box `width` wide and at most `height` tall,
+/// and the size it then takes.
+fn face_fit(drawing: &Drawing, width: f32, height: f32) -> (f32, Vec2) {
+    let span = |axis: usize| {
+        let (low, high) = drawing.outline_um.iter().fold((i64::MAX, i64::MIN), |(low, high), point| (low.min(point[axis]), high.max(point[axis])));
+        (high - low).max(1) as f32
+    };
+    let scale = (width / span(0)).min(height / span(1));
+    (scale, vec2(span(0) * scale, span(1) * scale))
+}
+
+/// Paint the mating face `drawing` of the plug of `loads` with its top-left corner at `origin`:
+/// the outline and a circle per cavity, ringed in the wire colour where a wire ends and filled in
+/// it where that wire is one of `wires` or the `whole` plug is chosen. Each cavity publishes
+/// `<handle>.<plug>.<cavity>`.
+#[allow(clippy::too_many_arguments)]
+fn paint_face(
+    ui: &Ui,
+    painter: &egui::Painter,
+    origin: Pos2,
+    scale: f32,
+    loads: &PlugLoads,
+    drawing: &Drawing,
+    wires: &[&str],
+    whole: bool,
+    handle: &str,
+) {
+    let t = pcbcraft_chrome::Tokens::get();
+    let low = |axis: usize| drawing.outline_um.iter().map(|point| point[axis]).min().unwrap_or(0);
+    let (low_x, low_y) = (low(0), low(1));
     let at = |point: [i64; 2]| origin + vec2((point[0] - low_x) as f32 * scale, (point[1] - low_y) as f32 * scale);
     let outline: Vec<Pos2> = drawing.outline_um.iter().map(|point| at(*point)).collect();
     painter.add(egui::Shape::closed_line(outline, Stroke::new(1.5, t.text_dim)));
-    let whole = chosen.contains(&loads.plug);
+    // A dense face keeps its circles apart: no circle is wider than the gap to its neighbour.
+    let gap = drawing
+        .cavities
+        .iter()
+        .flat_map(|a| drawing.cavities.iter().filter(move |b| b.name != a.name).map(move |b| at(a.at_um).distance(at(b.at_um))))
+        .fold(f32::MAX, f32::min);
+    let named = gap >= 18.0;
     for face in &drawing.cavities {
         let center = at(face.at_um);
-        let radius = (face.d_um as f32 * scale / 2.0).max(6.0);
+        // Room is kept between two circles for the name under the upper one.
+        let room = if named { (gap - 11.0) / 2.0 } else { gap / 2.0 - 1.0 };
+        let radius = (face.d_um as f32 * scale / 2.0).max(6.0).min(room).max(2.0);
         let cavity = loads.cavities.iter().find(|cavity| cavity.cavity == face.name);
         let color = cavity.and_then(|cavity| cavity.color.as_deref()).map(wire_color);
         let lit = cavity.and_then(|cavity| cavity.wire.as_deref()).is_some_and(|wire| whole || wires.contains(&wire));
         let fill = if lit { color.unwrap_or(t.accent) } else { t.canvas };
         painter.circle(center, radius, fill, Stroke::new(if color.is_some() { 2.0 } else { 1.0 }, color.unwrap_or(t.text_dim)));
-        painter.text(center + vec2(0.0, radius + 1.0), egui::Align2::CENTER_TOP, &face.name, super::style::small(), t.text_dim);
+        if named {
+            painter.text(center + vec2(0.0, radius + 1.0), egui::Align2::CENTER_TOP, &face.name, super::style::small(), t.text_dim);
+        }
         let pin = ui.interact(
             Rect::from_center_size(center, Vec2::splat(radius * 2.0)),
-            ui.scope_id().with(("harness_pinout_pin", &face.name)),
+            ui.scope_id().with((handle, loads.plug, &face.name)),
             Sense::hover(),
         );
-        pcbcraft_chrome::automation::publish(ui, &pin, format!("harness.pinout.{}.{}", loads.designator, face.name));
+        pcbcraft_chrome::automation::publish(ui, &pin, format!("{handle}.{}.{}", loads.designator, face.name));
     }
 }
 
@@ -202,14 +253,15 @@ fn turned(out: Vec2, degrees: u16) -> Vec2 {
 
 /// The size of `plug`'s card: its own width (or the default), one row per cavity, or one cell
 /// per cavity across when `across`.
-/// A card that runs down also takes `pills` part pill rows under its cavities.
-fn card_size(plug: &Plug, across: bool, pills: usize) -> Vec2 {
+/// A card that runs down also takes `pills` part pill rows under its cavities and, under those,
+/// `picture` points for its mating face.
+fn card_size(plug: &Plug, across: bool, pills: usize, picture: f32) -> Vec2 {
     let width = plug.card_width.map_or(BOX_WIDTH, |width| width as f32);
     let count = plug.cavities.len() as f32;
     if across {
         vec2(width.max(CELL * count + 12.0), HEADER + 2.0 * ROW + 6.0)
     } else {
-        vec2(width, HEADER + ROW * count + 6.0 + PILL * pills as f32)
+        vec2(width, HEADER + ROW * count + 6.0 + PILL * pills as f32 + picture)
     }
 }
 
@@ -218,7 +270,7 @@ type Pill = (String, String, bool, u32);
 
 /// The part pills of a plug's loads: one per item description and pick (automatic or by hand),
 /// in load order, with the count it takes.
-fn pill_groups(loads: &pcbcraft_engine::harness::config::PlugLoads) -> Vec<Pill> {
+fn pill_groups(loads: &PlugLoads) -> Vec<Pill> {
     let mut groups: Vec<Pill> = Vec::new();
     for load in loads.accessories.iter().chain(loads.cavities.iter().flat_map(|cavity| cavity.loads.iter())) {
         match groups.iter_mut().find(|(text, _, auto, _)| *text == load.item.description && *auto == load.auto) {
@@ -237,7 +289,13 @@ fn pill_groups(loads: &pcbcraft_engine::harness::config::PlugLoads) -> Vec<Pill>
 /// A card dragged by hand stands where it was dropped (`Plug::position`, from the canvas corner);
 /// its place in the column stays free, so the other cards do not jump. `moving` is the card being
 /// dragged and how far, so its wires follow the pointer.
-fn layout(harness: &Harness, area: Rect, pills: &BTreeMap<Uuid, Vec<Pill>>, moving: Option<(Uuid, Vec2)>) -> BTreeMap<Uuid, Card> {
+fn layout(
+    harness: &Harness,
+    area: Rect,
+    pills: &BTreeMap<Uuid, Vec<Pill>>,
+    pictures: &BTreeMap<Uuid, f32>,
+    moving: Option<(Uuid, Vec2)>,
+) -> BTreeMap<Uuid, Card> {
     let right = pcbcraft_engine::harness::wiring::right_connectors(harness);
     let mut cards = BTreeMap::new();
     // Room above the first card for a frame's header bar.
@@ -249,7 +307,10 @@ fn layout(harness: &Harness, area: Rect, pills: &BTreeMap<Uuid, Vec<Pill>>, movi
         for plug in members {
             let out = turned(if column == 0 { vec2(1.0, 0.0) } else { vec2(-1.0, 0.0) }, plug.rotation);
             // shortcut: a card turned 90 or 270 degrees shows no pills (its wires leave past where they would sit); give it a side strip if wanted.
-            let size = card_size(plug, out.y != 0.0, if out.y != 0.0 { 0 } else { pills.get(&plug.id).map_or(0, Vec::len) });
+            // shortcut: a turned card shows no picture either, for the same reason.
+            let across = out.y != 0.0;
+            let picture = if across { 0.0 } else { pictures.get(&plug.id).copied().unwrap_or_default() };
+            let size = card_size(plug, across, if across { 0 } else { pills.get(&plug.id).map_or(0, Vec::len) }, picture);
             let x = if column == 0 { area.left() + MARGIN } else { (area.right() - MARGIN - size.x).max(area.left() + MARGIN + BOX_WIDTH + 120.0) };
             if y + size.y > area.bottom() - MARGIN && y > top {
                 y = top;
@@ -624,7 +685,17 @@ pub(super) fn show(
     // The plug card or splice dot being dragged, and how far: it and its wires follow the pointer.
     let move_key = ui.scope_id().with("harness_item_move");
     let moved_item = ui.data(|data| data.get_temp::<(Uuid, Vec2)>(move_key));
-    let boxes = layout(harness, area, &pills, moved_item);
+    // With Pictures on, each card keeps room under its pills for its mating face.
+    let face_width = |plug: Uuid| {
+        harness.plugs.iter().find(|item| item.id == plug).and_then(|plug| plug.card_width).map_or(BOX_WIDTH, |width| width as f32) - 16.0
+    };
+    let pictures: BTreeMap<Uuid, f32> = overlay
+        .loads
+        .iter()
+        .filter(|_| view.pictures)
+        .filter_map(|loads| Some((loads.plug, face_fit(loads.drawing.as_ref()?, face_width(loads.plug), PICTURE).1.y + PICTURE_NAMES + 6.0)))
+        .collect();
+    let boxes = layout(harness, area, &pills, &pictures, moved_item);
     let frames = frame_rects(harness, &boxes);
     // The plugs of a collapsed frame are hidden; their wires end on the frame's bar.
     let hidden: BTreeMap<Uuid, &Frame> =
@@ -1093,6 +1164,17 @@ pub(super) fn show(
                 action = Some(Action::Cavity(endpoint));
             }
         }
+    }
+    // The mating face at the foot of each card, its wired cavities ringed in their wire colour.
+    let picked_wires: Vec<&str> = harness.wires.iter().filter(|wire| chosen.contains(&wire.id)).map(|wire| wire.designator.as_str()).collect();
+    for loads in overlay.loads.iter().filter(|loads| pictures.contains_key(&loads.plug) && !hidden.contains_key(&loads.plug)) {
+        let (Some(card), Some(drawing)) = (boxes.get(&loads.plug), loads.drawing.as_ref()) else { continue };
+        if card.across() {
+            continue;
+        }
+        let (scale, size) = face_fit(drawing, card.rect.width() - 16.0, PICTURE);
+        let origin = Pos2::new(card.rect.center().x - size.x / 2.0, card.rect.bottom() - PICTURE_NAMES - 3.0 - size.y);
+        paint_face(ui, &painter, origin, scale, loads, drawing, &picked_wires, chosen.contains(&loads.plug), "harness.canvas.face");
     }
     // Part pills under each card's cavities: dashed when a rule picked the part, solid by hand.
     for plug in harness.plugs.iter().filter(|plug| !hidden.contains_key(&plug.id)) {

@@ -43,7 +43,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.follow_signal` | no | `harness`, one of `net`, `endpoint` (`X1:6`, `S1`), `wire` | `hops` (`kind`, `designator`, `id`, `parent`) |
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
 | `harness.cross_section` | no | `harness`, `segment` (`N1-N2` or UUID), `variant?` | `segment`, `id`, `count`, `diameter_um`, `bundle_um`, `wires` (`id`, `designator`, `color`, `stripe`, `od_um`, `conductor_um`, `at_um`), `coverings` (`id`, `kind`, `description`, `inner_d_um`, `fill`, `ok`), `clips` (`id`, `designator`, `range_um`, `ok`) |
-| `harness.cavity_loads` | no | `harness`, `plug?` (designator or UUID), `variant?` | `revision`, `plugs` (`plug`, `designator`, `config`, `configurations`, `accessories`, `cavities` (`cavity`, `wire`, `color`, `loads`), `drawing`); each load has `kind`, `item`, `qty` and `auto` (false when set by hand) |
+| `harness.cavity_loads` | no | `harness`, `plug?` (designator or UUID), `variant?` | `revision`, `plugs` (`plug`, `designator`, `config`, `configurations`, `accessories`, `cavities` (`cavity`, `wire`, `color`, `loads`), `drawing`, `source`); each load has `kind`, `item`, `qty` and `auto` (false when set by hand) |
 | `harness.catalog` | no | `query?`, `kind?` (`housing`, `contact`, `wire`), `filter?`, `part?`, `limit?`, `offset?` | `total`, `rows` (`part`, `kind`, `name`, `description`, `library`, `family`, `cavities`, `rows`, `pitch_um`, `gender`, `sealing`, `options`, `configurations`, `mates`, `lifecycle`); with `part`: `part` (the row plus `face`) |
 | `harness.mating_parts` | no | one of `plug` (with `harness`), `footprint`, `part`, `mpn` | `mates` |
 | `harness.sync_boards` | yes | `harness` | `revision` |
@@ -632,6 +632,23 @@ line: its cores fan out only near the plugs, each with its label there, and a pa
 cable shows its twist where its cores fan out. With it off every core keeps its own curve under a
 band. A click on a jacket, a twist or a group name selects the group
 (`harness.canvas.group.<designator>`).
+
+### Connector picture
+
+Every plug has a mating face: the housing outline and its cavities by name. `harness.cavity_loads`
+returns it in `drawing` and says where it comes from in `source`:
+
+| `source` | The face is |
+|---|---|
+| `part` | the drawing kept with the plug's catalog part |
+| `footprint` | made from the mated board header: each mapped pad is a cavity (at its drill size), the courtyard is the outline (the pads' box when there is none), and x is mirrored, because the plug is seen from its mating side |
+| `grid` | made from the plug's cavities, with the rows and pitch of its part when it has one |
+
+A selected plug, or the plug a selected wire ends on, shows the face on the pinout card
+(`harness.pinout.<plug>.<cavity>`). With **Pictures** on in the top bar (`harness.view.pictures`,
+off by default) each card of the wiring canvas shows its face under its cavities
+(`harness.canvas.face.<plug>.<cavity>`). A wired cavity is ringed in its wire's colour, and the
+selected wire's cavity is filled in it.
 
 The Layout view of a harness with no nodes lays itself out once from the wiring
 (`harness.auto_layout`: one undo step). **Layout > Topology > Auto layout** runs it again for

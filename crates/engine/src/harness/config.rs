@@ -160,6 +160,9 @@ pub struct PlugLoads {
     pub cavities: Vec<CavityLoad>,
     #[serde(default)]
     pub drawing: Option<Drawing>,
+    /// Where the drawing comes from: `part`, `footprint` or `grid`; empty with no drawing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 /// Every bundled sidecar that reads; one that does not is skipped (a test reads them all).
@@ -268,5 +271,6 @@ pub fn plug_loads(harness: &Harness, libraries: &Catalog, plug: &Plug) -> PlugLo
         accessories,
         cavities,
         drawing: sidecar.and_then(|sidecar| sidecar.drawing.clone()),
+        source: String::new(),
     }
 }

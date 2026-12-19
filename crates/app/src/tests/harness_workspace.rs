@@ -1249,11 +1249,15 @@ fn view_toggles_run_from_their_buttons_and_keys() {
             "harness.view.warnings",
             "harness.view.inline",
             "harness.view.scale",
-            "harness.view.cables"
+            "harness.view.cables",
+            "harness.view.pictures"
         ]
     );
     let view = |h: &mut Harness<'_, PcbApp>| pane_state(&crate::window_commands::inspect_editor(h.state()))["view"].clone();
-    assert_eq!(view(&mut h), json!({"net":false,"dash":true,"parts":true,"ids":true,"warnings":true,"inline":true,"scale":false,"cables":true}));
+    assert_eq!(
+        view(&mut h),
+        json!({"net":false,"dash":true,"parts":true,"ids":true,"warnings":true,"inline":true,"scale":false,"cables":true,"pictures":false})
+    );
     live_click(&mut h, "harness.view.ids");
     assert_eq!(view(&mut h)["ids"], false);
     // The I key turns IDs back on; each toggle has its own key.
@@ -1513,6 +1517,43 @@ fn pinout_pin_lights_in_wire_color_on_selection() {
     assert!(circles_in(&h, lit).contains(&orange), "the selected wire's pin fills in its colour");
     let other = rect_of(&mut h, "harness.pinout.X3.2");
     assert!(!circles_in(&h, other).contains(&crate::harness_workspace::canvas::wire_color("GY")), "an unselected pin stays unlit");
+}
+
+/// The number of cavities of plug `designator` of `Cable A`.
+fn cavity_count(h: &mut Harness<'_, PcbApp>, designator: &str) -> usize {
+    let plugs = inspected(h)["plugs"].clone();
+    plugs.as_array().unwrap().iter().find(|plug| plug["designator"] == designator).unwrap()["cavities"].as_array().unwrap().len()
+}
+
+#[test]
+fn pictures_toggle_draws_each_plug_face_on_its_card() {
+    let mut h = lookalike_wiring();
+    h.set_size(egui::vec2(1400.0, 1700.0));
+    h.run();
+    assert!(handles(&mut h, "harness.canvas.face.").is_empty(), "no picture until Pictures is on");
+    live_click(&mut h, "harness.view.pictures");
+    // X3 has a part drawing; X1 has no part, so its face is a grid of its own cavities.
+    assert_eq!(handles(&mut h, "harness.canvas.face.X3.").len(), 4);
+    let count = cavity_count(&mut h, "X1");
+    assert_eq!(handles(&mut h, "harness.canvas.face.X1.").len(), count);
+    live_click(&mut h, "harness.table.row.W8");
+    let orange = crate::harness_workspace::canvas::wire_color("OG");
+    let lit = rect_of(&mut h, "harness.canvas.face.X3.1");
+    assert!(circles_in(&h, lit).contains(&orange), "the selected wire's cavity fills in its colour on the card");
+    let other = rect_of(&mut h, "harness.canvas.face.X3.2");
+    assert!(!circles_in(&h, other).contains(&crate::harness_workspace::canvas::wire_color("GY")), "an unselected cavity stays unlit");
+    live_click(&mut h, "harness.view.pictures");
+    assert!(handles(&mut h, "harness.canvas.face.").is_empty(), "the toggle takes the pictures away again");
+}
+
+#[test]
+fn pinout_card_shows_for_a_plug_with_no_part_drawing() {
+    let mut h = lookalike_wiring();
+    h.set_size(egui::vec2(1400.0, 1700.0));
+    h.run();
+    live_click(&mut h, "harness.canvas.card.X1");
+    let count = cavity_count(&mut h, "X1");
+    assert_eq!(handles(&mut h, "harness.pinout.X1.").len(), count, "a plug with no part still shows its mating face");
 }
 
 #[test]
@@ -2270,7 +2311,7 @@ fn view_toggles_are_icon_buttons_in_the_bottom_bar() {
     }
     assert!(h.query_by_label("Show").is_none(), "the Show row is gone from the top bar");
     let icons = tool_textures(&mut h, "harness.view.");
-    assert!(icons.len() == 8 && icons.iter().all(|(_, textures)| !textures.is_empty()), "each toggle paints an icon: {icons:?}");
+    assert!(icons.len() == 9 && icons.iter().all(|(_, textures)| !textures.is_empty()), "each toggle paints an icon: {icons:?}");
 }
 
 #[test]

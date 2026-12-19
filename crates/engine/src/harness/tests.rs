@@ -6,6 +6,7 @@ mod check;
 mod configs;
 mod drawing;
 mod dress;
+mod face;
 mod groups;
 mod import;
 mod moves;

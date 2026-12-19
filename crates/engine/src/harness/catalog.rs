@@ -40,7 +40,7 @@ pub const MATES: &str = "harness-basics:mates";
 /// The internal part number (PPN) of an orderable option, a manufacturer part specification.
 pub const PPN: &str = "harness-basics:ppn";
 /// The pitch a generated face uses when the part states none.
-const DEFAULT_PITCH_UM: Um = 2540;
+pub(crate) const DEFAULT_PITCH_UM: Um = 2540;
 /// The most rows `harness.catalog` returns in one reply.
 const MAX_ROWS: usize = 1000;
 
@@ -126,19 +126,16 @@ pub enum FaceSource {
     Part,
     /// The mated board footprint: pads and courtyard, mirrored to the mating side.
     Footprint,
-    /// The bounds of the footprint's 3D model, with the pads as cavities.
-    Model,
     /// Made from the cavity count, rows and pitch.
     Grid,
 }
 
 impl FaceSource {
-    /// `part`, `footprint`, `model` or `grid`.
+    /// `part`, `footprint` or `grid`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Part => "part",
             Self::Footprint => "footprint",
-            Self::Model => "model",
             Self::Grid => "grid",
         }
     }
