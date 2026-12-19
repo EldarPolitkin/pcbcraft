@@ -44,7 +44,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
 | `harness.cross_section` | no | `harness`, `segment` (`N1-N2` or UUID), `variant?` | `segment`, `id`, `count`, `diameter_um`, `bundle_um`, `wires` (`id`, `designator`, `color`, `stripe`, `od_um`, `conductor_um`, `at_um`), `coverings` (`id`, `kind`, `description`, `mpn`, `inner_d_um`, `fill`, `limits`, `ok`), `clips` (`id`, `designator`, `range_um`, `ok`) |
 | `harness.cavity_loads` | no | `harness`, `plug?` (designator or UUID), `variant?` | `revision`, `plugs` (`plug`, `designator`, `config`, `configurations`, `accessories`, `cavities` (`cavity`, `wire`, `color`, `loads`), `drawing`, `source`); each load has `kind`, `item`, `qty` and `auto` (false when set by hand) |
-| `harness.catalog` | no | `query?`, `kind?` (`housing`, `contact`, `wire`, `covering`), `filter?`, `part?`, `limit?`, `offset?` | `total`, `rows` (`part`, `kind`, `name`, `description`, `library`, `family`, `cavities`, `rows`, `pitch_um`, `gender`, `sealing`, `options`, `configurations`, `mates`, `lifecycle`; a `wire` row has `gauge_awg`, `cross_section_milli`, `od_um`, `insulation`, `temperature_c`, `colors`, `price_per_m` in place of the cavity columns); with `part`: `part` (the row, plus `face` for housings and contacts) |
+| `harness.catalog` | no | `query?`, `kind?` (`housing`, `contact`, `wire`, `covering`, `clip`, `label`, `accessory`), `filter?`, `part?`, `limit?`, `offset?` | `total`, `rows` (`part`, `kind`, `name`, `description`, `library`, `family`, `cavities`, `rows`, `pitch_um`, `gender`, `sealing`, `options`, `configurations`, `mates`, `lifecycle`; a `wire` row has `gauge_awg`, `cross_section_milli`, `od_um`, `insulation`, `temperature_c`, `colors`, `price_per_m` in place of the cavity columns; every row has `price`, a housing or contact row `contacts`, `stud_size` and its cross-section range, a covering row `covering_kind`, `inner_d_max_um`, `wall_um`, a clip or label row its bundle range, an accessory row `accessory_kind`); with `part`: `part` (the row, plus `face` for housings and contacts) |
 | `harness.mating_parts` | no | one of `plug` (with `harness`), `footprint`, `part`, `mpn` | `mates` |
 | `harness.sync_boards` | yes | `harness` | `revision` |
 | `harness.add_variant` | yes | `harness`, `name`, `omit?` (items), `replace?` (item to part) | `revision` |
@@ -367,11 +367,11 @@ TE DEUTSCH DT housings with their contacts; its README lists what is assumed.
 
 A wire spec is a native part of the `harness-basics` wire category: gauge in AWG, cross-section,
 outer diameter, insulation, highest temperature, allowed colours and price per meter. A spec that
-names a maker has a manufacturer part record with the manufacturer and MPN. `harness.catalog` with
+names a maker has a manufacturer part record with the manufacturer, MPN, PPN and datasheet link. `harness.catalog` with
 `kind: "wire"` lists every spec of the loaded libraries: the bundled ones and your own.
 
-**Libraries > Wire specs** in the Harness ribbon opens the Wire specs window. Its list shows every
-spec; **Add**, **Duplicate** and **Delete** work on it and the form changes the chosen spec. A
+A wire spec is one kind of component: the **Wires** tab of **Libraries > Components** (see
+[Components](#components)) lists every spec; **Add**, **Duplicate** and **Delete** work on it and the form changes the chosen spec. A
 bundled spec only reads: **Duplicate** makes your own copy. Own specs live in the library
 `harness-parts`, a folder in the user data folder (`libraries/harness-parts`) that the first save
 makes and registers.
@@ -380,14 +380,16 @@ makes and registers.
 |---|---|---|
 | Spec row | `dialog:harness_wire_specs:row:<library>/<id>` | none |
 | Add, Duplicate | `dialog:harness_wire_specs:add`, `:duplicate` | none (they fill the form) |
-| Save | `dialog:harness_wire_specs:save` | `app.wire_spec_save` |
-| Delete (press twice) | `dialog:harness_wire_specs:delete` | `app.wire_spec_delete` |
+| Wires tab | `dialog:harness_wire_specs:kind:wire` | none |
+| Save | `dialog:harness_wire_specs:save` | `app.component_save` with `kind: "wire"` |
+| Delete (press twice) | `dialog:harness_wire_specs:delete` | `app.component_delete` |
 | Colour swatch | `dialog:harness_wire_specs:color:<code>` | none |
 | Close | `dialog:harness_wire_specs:close` | none |
 
 `app.wire_spec_save` takes `name` and `gauge_awg`, `cross_section_milli` or both, and optionally
 `od_um`, `insulation`, `temperature_c`, `colors` (codes, comma separated), `price_per_m`,
-`manufacturer` with `mpn`, and `description`. Without `id` it adds a spec; with `id` it publishes
+`manufacturer` with `mpn`, `ppn`, `datasheet` (an http or https link), `datasheet_file`,
+`photo_file` and `description`. It is `app.component_save` with `kind: "wire"`. Without `id` it adds a spec; with `id` it publishes
 the next revision of that own spec and keeps the older one as `<id>.r<N>.json`, so a wire that
 took it before still resolves it. `app.wire_spec_delete` takes `id` and removes every revision. A
 bundled spec is refused. Both commands write library files, not project data, so they are no undo
@@ -396,6 +398,36 @@ step.
 The **Type** row of a wire's Properties lists every spec. A pick runs `harness.set_item` with
 `spec` in one undo step: the wire takes the spec's gauge, outer diameter, description,
 manufacturer and MPN. So the BOM lists the spec and Fit uses its diameter.
+
+## Components
+
+**Libraries > Components**, the one button of the Libraries group, opens the Components window on
+your connectors. A tab per kind (`dialog:harness_wire_specs:kind:<kind>`) changes the list:
+Connectors (`housing`), Terminals (`contact`), Seals (`accessory`), Coverings (`covering`), Clips
+(`clip`), Labels (`label`) and Wires (`wire`). Every kind has the name, manufacturer, MPN, PPN,
+description, price, datasheet link, datasheet file and photo fields. **Add**, **Duplicate**, **Delete**, **Save** and **Close** keep
+their handles; the form fields are `dialog:harness_wire_specs:<parameter>`. A bundled part only
+reads: **Duplicate** makes your own copy in `harness-parts`.
+
+`app.component_save` takes `kind`, `name` and optionally `manufacturer` with `mpn`, `ppn`,
+`description`, `price`, `datasheet` (an http or https link), `datasheet_file` and `photo_file`
+(absolute paths). By kind it also takes:
+
+| Kind | Fields |
+|---|---|
+| `housing` | `family`, `cavities`, `rows`, `pitch_um`, `gender`, `sealing`, `mates`, `contacts` (terminal MPNs) |
+| `contact` | `family`, `stud_size`, `cross_section_min_milli`, `cross_section_max_milli` |
+| `accessory` | `accessory_kind` (default `seal`) |
+| `covering` | `covering_kind`, `inner_d_max_um`, `wall_um` |
+| `clip` | `bundle_min_um`, `bundle_max_um` |
+| `label` | `max_characters`, `bundle_max_um` |
+| `wire` | `gauge_awg`, `cross_section_milli`, `od_um`, `insulation`, `temperature_c`, `colors`, `price_per_m` (in place of `price`) |
+
+`harness.catalog` lists each kind with these fields. Without `id` the command adds a component;
+with `id` it publishes the next revision and keeps the older one, as a wire spec does. The photo
+is kept as `media/<id>.png` and the datasheet file as `datasheets/<id>.<type>` in the library
+folder; the window shows both. `app.component_delete` takes `id` and removes every revision and
+both files; a wire spec is a component too. A bundled part is refused. Neither command is an undo step.
 
 ## Board headers
 

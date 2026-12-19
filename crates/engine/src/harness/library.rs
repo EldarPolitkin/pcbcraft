@@ -66,11 +66,12 @@ pub const PRICE_PER_METRE: &str = "harness-basics:price-per-metre";
 /// The insulation materials of the wire category, revision 2.
 pub const INSULATIONS: [&str; 9] = ["pvc", "xlpe", "ptfe", "silicone", "fep", "etfe", "pe", "tpe", "pur"];
 
-/// The library documents (path and text) of one own wire spec, from the fields of the Wire specs
+/// The library documents (path and text) of one own wire spec, from the fields of the Components
 /// form: `name`, `gauge_awg` and/or `cross_section_milli`, and optionally `od_um`, `insulation`,
-/// `temperature_c`, `colors`, `price_per_m`, `description`, and `manufacturer` with `mpn`. The
-/// part is `parts/<id>.json` of the wire category; a spec that names a maker also gets the
-/// manufacturer part record `manufacturer-parts/<id>-option.json`, with no package.
+/// `temperature_c`, `colors`, `price_per_m`, `description`, and `manufacturer` with `mpn`, `ppn`
+/// and `datasheet` (an http or https link). The part is `parts/<id>.json` of the wire category; a
+/// spec that names a maker also gets the manufacturer part record
+/// `manufacturer-parts/<id>-option.json`, with no package, which carries the PPN.
 pub fn wire_spec_documents(library: &str, id: &str, revision: u32, form: &serde_json::Value) -> Result<Vec<(String, String)>, String> {
     use serde_json::json;
     let text = |field: &str| form[field].as_str().unwrap_or_default().trim().to_owned();
@@ -103,10 +104,6 @@ pub fn wire_spec_documents(library: &str, id: &str, revision: u32, form: &serde_
     if !price.is_empty() && (price.len() > 16 || price.parse::<f64>().map_or(true, |value| !value.is_finite() || value < 0.0)) {
         return Err("The price per meter is a number, such as 0.42.".into());
     }
-    let (manufacturer, mpn) = (text("manufacturer"), text("mpn"));
-    if manufacturer.is_empty() != mpn.is_empty() {
-        return Err("Give both the manufacturer and the MPN, or neither.".into());
-    }
     let mut fields = serde_json::Map::new();
     if let Some(awg) = awg {
         fields.insert(GAUGE_AWG.into(), json!({"type":"integer","value":awg}));
@@ -132,22 +129,185 @@ pub fn wire_spec_documents(library: &str, id: &str, revision: u32, form: &serde_
     if !price.is_empty() {
         fields.insert(PRICE_PER_METRE.into(), json!({"type":"text","value":price}));
     }
-    let source = json!({"kind":"original","reference":"Wire specs","locator":"PCBCraft Harness, Libraries > Wire specs"});
+    let source = json!({"kind":"original","reference":"Wire specs","locator":"PCBCraft Harness, Libraries > Components"});
     let description = Some(text("description")).filter(|description| !description.is_empty()).unwrap_or_else(|| name.clone());
     let part = json!({
         "format":"pcbcraft-part/5","library":library,"id":id,"revision":revision,"name":name,"license":"MIT OR Apache-2.0","source":source,
-        "category":{"definition":{"library":"harness-basics","id":"harness-wire","revision":2}},
+        "category":{"definition":{"library":"harness-basics","id":"harness-wire","revision":3}},
         "fixed_parameters":fields,"packages":{},"description":description,"keywords":["wire","harness"]
     });
     let mut documents = vec![(format!("parts/{id}.json"), format!("{part:#}\n"))];
-    if !mpn.is_empty() {
-        let option = json!({
-            "format":"pcbcraft-manufacturer-part/1","library":library,"id":format!("{id}-option"),"revision":revision,
-            "name":format!("{manufacturer} {mpn}"),"license":"MIT OR Apache-2.0","source":source,
-            "manufacturer":manufacturer,"mpn":mpn,"part":{"library":library,"id":id,"revision":revision}
-        });
-        documents.push((format!("manufacturer-parts/{id}-option.json"), format!("{option:#}\n")));
+    documents.extend(option_document(library, id, revision, &source, form)?);
+    Ok(documents)
+}
+
+/// The manufacturer part record of an own wire spec or component,
+/// `manufacturer-parts/<id>-option.json`, from the form's `manufacturer` with `mpn`, and
+/// optionally `ppn` and `datasheet` (an http or https link); `None` when the form names no maker.
+/// A maker with no MPN, or a PPN or a link with no maker, is refused.
+fn option_document(
+    library: &str,
+    id: &str,
+    revision: u32,
+    source: &serde_json::Value,
+    form: &serde_json::Value,
+) -> Result<Option<(String, String)>, String> {
+    use serde_json::json;
+    let text = |field: &str| form[field].as_str().unwrap_or_default().trim().to_owned();
+    let (manufacturer, mpn, ppn, datasheet) = (text("manufacturer"), text("mpn"), text("ppn"), text("datasheet"));
+    if manufacturer.is_empty() != mpn.is_empty() {
+        return Err("Give both the manufacturer and the MPN, or neither.".into());
     }
+    if mpn.is_empty() && (!ppn.is_empty() || !datasheet.is_empty()) {
+        return Err("A PPN or a datasheet link needs the manufacturer and the MPN.".into());
+    }
+    if ppn.len() > 128 || manufacturer.len() > 128 || mpn.len() > 128 {
+        return Err("The manufacturer, the MPN and the PPN take at most 128 characters each.".into());
+    }
+    if !datasheet.is_empty() && !(datasheet.starts_with("https://") || datasheet.starts_with("http://")) {
+        return Err("The datasheet link starts with http:// or https://. Attach a local file with Choose file.".into());
+    }
+    if mpn.is_empty() {
+        return Ok(None);
+    }
+    let mut option = json!({
+        "format":"pcbcraft-manufacturer-part/1","library":library,"id":format!("{id}-option"),"revision":revision,
+        "name":format!("{manufacturer} {mpn}"),"license":"MIT OR Apache-2.0","source":source,
+        "manufacturer":manufacturer,"mpn":mpn,"part":{"library":library,"id":id,"revision":revision}
+    });
+    if !datasheet.is_empty() {
+        option["datasheet"] = json!(datasheet);
+    }
+    if !ppn.is_empty() {
+        option["specifications"] = json!({super::catalog::PPN: {"type":"text","value":ppn}});
+    }
+    Ok(Some((format!("manufacturer-parts/{id}-option.json"), format!("{option:#}\n"))))
+}
+
+/// The library documents (path and text) of one own harness component, from the fields of the
+/// Libraries window: `kind` (`housing`, `contact`, `covering`, `clip`, `label` or `accessory`),
+/// `name`, and optionally `description`, `price`, `manufacturer` with `mpn`, `ppn` and
+/// `datasheet` (an http or https link). By kind: a housing takes `cavities`, `rows`, `pitch_um`,
+/// `family`, `gender`, `sealing`, `mates` and `contacts` (comma separated MPNs); a contact
+/// `family`, `stud_size`, `cross_section_min_milli` and `cross_section_max_milli`; a covering
+/// `covering_kind`, `inner_d_max_um` and `wall_um`; a clip `bundle_min_um` and `bundle_max_um`;
+/// a label `max_characters` and `bundle_max_um`; an accessory `accessory_kind` (a seal is one).
+/// The part is `parts/<id>.json` of the kind's category; with a maker it also gets the
+/// manufacturer part record `manufacturer-parts/<id>-option.json`, which carries the PPN.
+pub fn component_documents(library: &str, id: &str, revision: u32, form: &serde_json::Value) -> Result<Vec<(String, String)>, String> {
+    use super::catalog::{self, PartKind};
+    use serde_json::json;
+    let text = |field: &str| form[field].as_str().unwrap_or_default().trim().to_owned();
+    let kind = PartKind::parse(&text("kind"))
+        .filter(|kind| *kind != PartKind::Wire)
+        .ok_or("Choose what the component is: a connector, a terminal, a seal, a covering, a clip or a label.")?;
+    let name = text("name");
+    if name.is_empty() || name.len() > 120 {
+        return Err("Give the component a name of at most 120 characters.".into());
+    }
+    let whole = |field: &str, what: &str, range: std::ops::RangeInclusive<i64>| match &form[field] {
+        serde_json::Value::Null => Ok(None),
+        value => value.as_i64().filter(|value| range.contains(value)).map(Some).ok_or_else(|| what.to_owned()),
+    };
+    let mut fields = serde_json::Map::new();
+    let mut short = |field: &str, key: &str, what: &str| -> Result<(), String> {
+        let value = text(field);
+        if value.len() > 128 {
+            return Err(format!("{what} takes at most 128 characters."));
+        }
+        if !value.is_empty() {
+            fields.insert(key.into(), json!({"type":"text","value":value}));
+        }
+        Ok(())
+    };
+    let price = text("price");
+    if !price.is_empty() && (price.len() > 16 || price.parse::<f64>().map_or(true, |value| !value.is_finite() || value < 0.0)) {
+        return Err("The price is a number, such as 0.42.".into());
+    }
+    short("price", catalog::PRICE, "The price")?;
+    // Stored quantities are canonical decimals: no trailing zeros.
+    let metres = |um: i64| {
+        let metres = format!("{}.{:06}", um / 1_000_000, um % 1_000_000);
+        json!({"type":"quantity","value":metres.trim_end_matches('0').trim_end_matches('.'),"unit":"m"})
+    };
+    let length = |field: &str, what: &str| whole(field, what, 1..=10_000_000).map(|um| um.map(metres));
+    let choice = |field: &str, choices: &[&str], what: &str| -> Result<Option<serde_json::Value>, String> {
+        let value = text(field);
+        if value.is_empty() {
+            return Ok(None);
+        }
+        if !choices.contains(&value.as_str()) {
+            return Err(format!("{what} is one of {}.", choices.join(", ")));
+        }
+        Ok(Some(json!({"type":"choice","value":value})))
+    };
+    let mut typed: Vec<(&str, Option<serde_json::Value>)> = Vec::new();
+    let integer = |value: Option<i64>| value.map(|value| json!({"type":"integer","value":value}));
+    let keywords: &[&str] = match kind {
+        PartKind::Housing => {
+            short("family", catalog::FAMILY, "The family")?;
+            short("mates", catalog::MATES, "The mating part list")?;
+            short("contacts", catalog::CONTACTS, "The terminal list")?;
+            typed.push((catalog::CAVITY_COUNT, integer(whole("cavities", "A connector has 1 to 256 cavities.", 1..=256)?)));
+            typed.push((catalog::ROWS, integer(whole("rows", "A connector has 1 to 16 rows.", 1..=16)?)));
+            typed.push((catalog::PITCH, length("pitch_um", "The pitch is from 0.001 to 10000 mm.")?));
+            typed.push((catalog::GENDER, choice("gender", &["pin", "socket"], "The gender")?));
+            typed.push((catalog::SEALING, choice("sealing", &["unsealed", "sealed"], "The sealing")?));
+            &["housing", "harness", "connector"]
+        }
+        PartKind::Contact => {
+            short("family", catalog::FAMILY, "The family")?;
+            short("stud_size", catalog::STUD_SIZE, "The stud size")?;
+            let range = "The wire cross-section is from 0.001 to 100 mm2.";
+            typed.push((catalog::CROSS_SECTION_MIN, integer(whole("cross_section_min_milli", range, 1..=100_000)?)));
+            typed.push((catalog::CROSS_SECTION_MAX, integer(whole("cross_section_max_milli", range, 1..=100_000)?)));
+            &["contact", "terminal", "harness"]
+        }
+        PartKind::Covering => {
+            let kinds = ["heat-shrink", "tape", "corrugated", "spiral", "tubing", "braid", "other"];
+            typed.push((COVERING_KIND, choice("covering_kind", &kinds, "The covering kind")?));
+            typed.push((INNER_DIAMETER_MAX, length("inner_d_max_um", "The inner diameter is from 0.001 to 10000 mm.")?));
+            typed.push((WALL, length("wall_um", "The wall is from 0.001 to 10000 mm.")?));
+            &["covering", "harness"]
+        }
+        PartKind::Clip => {
+            typed.push((BUNDLE_MIN, length("bundle_min_um", "The smallest bundle is from 0.001 to 10000 mm.")?));
+            typed.push((BUNDLE_MAX, length("bundle_max_um", "The largest bundle is from 0.001 to 10000 mm.")?));
+            &["clip", "harness"]
+        }
+        PartKind::Label => {
+            typed.push((catalog::MAX_CHARACTERS, integer(whole("max_characters", "A label takes 1 to 128 characters.", 1..=128)?)));
+            typed.push((BUNDLE_MAX, length("bundle_max_um", "The largest bundle is from 0.001 to 10000 mm.")?));
+            &["label", "harness"]
+        }
+        PartKind::Accessory | PartKind::Wire => {
+            let kinds = ["backshell", "seal", "boot", "strain-relief", "other"];
+            typed.push((
+                catalog::ACCESSORY_KIND,
+                choice("accessory_kind", &kinds, "The accessory kind")?.or(Some(json!({"type":"choice","value":"seal"}))),
+            ));
+            &["seal", "accessory", "harness"]
+        }
+    };
+    for (key, value) in typed {
+        if let Some(value) = value {
+            fields.insert(key.into(), value);
+        }
+    }
+    // The newest category revision: the one with the price field.
+    let category_revision = match kind {
+        PartKind::Housing | PartKind::Contact => 3,
+        _ => 2,
+    };
+    let source = json!({"kind":"original","reference":"Component library","locator":"PCBCraft Harness, Libraries > Components"});
+    let description = Some(text("description")).filter(|description| !description.is_empty()).unwrap_or_else(|| name.clone());
+    let part = json!({
+        "format":"pcbcraft-part/5","library":library,"id":id,"revision":revision,"name":name,"license":"MIT OR Apache-2.0","source":source,
+        "category":{"definition":{"library":"harness-basics","id":kind.category(),"revision":category_revision}},
+        "fixed_parameters":fields,"packages":{},"description":description,"keywords":keywords
+    });
+    let mut documents = vec![(format!("parts/{id}.json"), format!("{part:#}\n"))];
+    documents.extend(option_document(library, id, revision, &source, form)?);
     Ok(documents)
 }
 

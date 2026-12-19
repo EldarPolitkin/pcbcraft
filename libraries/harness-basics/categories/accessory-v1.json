@@ -1,0 +1,11 @@
+{
+  "format": "pcbcraft-category/1",
+  "library": "harness-basics",
+  "id": "accessory",
+  "revision": 1,
+  "name": "Plug accessory",
+  "license": "MIT OR Apache-2.0",
+  "fields": {
+    "harness-basics:accessory-kind": {"name": "Accessory kind", "value_type": {"type": "choice", "choices": ["backshell", "seal", "boot", "strain-relief", "other"]}}
+  }
+}

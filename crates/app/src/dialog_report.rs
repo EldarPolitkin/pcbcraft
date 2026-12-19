@@ -171,7 +171,7 @@ fn describe(dialog: &Dialog) -> Option<Description> {
             ("harness_board_changes", Some("Board change review"), fixed(dialog_target!("harness_board_changes", "close")))
         }
         Dialog::HarnessRelease(_) => ("harness_release", Some("Release revision"), fixed(dialog_target!("harness_release", "close"))),
-        Dialog::HarnessWireSpecs(_) => ("harness_wire_specs", Some("Wire specs"), fixed(dialog_target!("harness_wire_specs", "close"))),
+        Dialog::HarnessWireSpecs(window) => ("harness_wire_specs", Some(window.title()), fixed(dialog_target!("harness_wire_specs", "close"))),
         Dialog::AddLibrary(_) => (ADD_LIBRARY, None, None),
         Dialog::ViaZoneNet(_) => (VIA_ZONE_NET, None, None),
         Dialog::CommandSearch(_) => (COMMAND_SEARCH, Some("Search commands"), None),

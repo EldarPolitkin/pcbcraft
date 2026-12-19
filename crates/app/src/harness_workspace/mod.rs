@@ -595,9 +595,9 @@ impl PcbApp {
             [tool(ToolIcon::Harness("release"), "Release revision", "Check the harness and release its revision with the full output set", can_edit)];
         let variant = [tool(ToolIcon::Harness("variant"), "New variant", "Add a variant of the harness that omits the selected items", can_edit)];
         let libraries = [tool(
-            ToolIcon::Harness("wire-specs"),
-            "Wire specs",
-            "Add, change, duplicate and delete your own wire specs: gauge, diameter, insulation, colors, price and part number",
+            ToolIcon::Harness("components"),
+            "Components",
+            "Add, change, duplicate and delete your own connectors, terminals, seals, coverings, clips, labels and wires",
             !crate::IN_BROWSER,
         )];
         let layout = [
@@ -721,7 +721,7 @@ impl PcbApp {
             self.dialog = crate::Dialog::Bom(Box::new(crate::assembly_export::Table::for_harness_output(harness, variant, kind)));
         }
         if libraries_action == Some(0) {
-            self.dialog = crate::Dialog::HarnessWireSpecs(Box::new(wire_specs::Window::new()));
+            self.dialog = crate::Dialog::HarnessWireSpecs(Box::new(wire_specs::Window::components()));
         }
         match capture_action {
             Some(0) => self.new_harness(id),

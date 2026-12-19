@@ -80,6 +80,7 @@ pub(crate) const HARNESS: &[(&str, &str)] = &[
     ("wire", include_str!("../assets/harness/wire.svg")),
     ("wire-list", include_str!("../assets/harness/wire-list.svg")),
     ("wire-specs", include_str!("../assets/harness/wire-specs.svg")),
+    ("components", include_str!("../assets/harness/components.svg")),
     ("wires-table", include_str!("../assets/harness/wires-table.svg")),
     ("wiring", include_str!("../assets/harness/wiring.svg")),
 ];

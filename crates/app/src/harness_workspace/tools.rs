@@ -242,7 +242,7 @@ pub(crate) mod ribbon {
         ("toolbar:Release:Release revision", RELEASE),
         ("toolbar:Import:WireViz", IMPORT_WIREVIZ),
         ("toolbar:Import:From-to sheet", IMPORT_FROMTO),
-        ("toolbar:Libraries:Wire specs", "app.wire_spec_save"),
+        ("toolbar:Libraries:Components", "app.component_save"),
         ("toolbar:Display:Grid", "app.set_preferences"),
         ("toolbar:Display:Dot grid", "app.set_preferences"),
         ("toolbar:Display:Line grid", "app.set_preferences"),

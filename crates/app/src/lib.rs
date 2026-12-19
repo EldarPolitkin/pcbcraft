@@ -372,7 +372,7 @@ enum Dialog {
     HarnessBoardChanges(Box<harness_workspace::dialogs::BoardChanges>),
     /// The harness Release revision dialog: the check result, a note and Release.
     HarnessRelease(Box<harness_workspace::dialogs::Release>),
-    /// The harness Wire specs window: own wire specs with Add, Duplicate, Delete and Save.
+    /// The harness Components window: own components and wire specs, a tab per kind, with Add, Duplicate, Delete and Save.
     HarnessWireSpecs(Box<harness_workspace::wire_specs::Window>),
     AddLibrary(Option<String>),
     DeleteLibrary(native_sources::lifecycle::DeleteDraft),

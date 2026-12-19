@@ -73,6 +73,8 @@ mod label_pins;
 #[cfg(not(target_arch = "wasm32"))]
 mod harness_catalog;
 #[cfg(not(target_arch = "wasm32"))]
+mod harness_components;
+#[cfg(not(target_arch = "wasm32"))]
 mod harness_data_windows;
 #[cfg(not(target_arch = "wasm32"))]
 mod harness_output_previews;

@@ -1196,7 +1196,10 @@
               "housing",
               "contact",
               "wire",
-              "covering"
+              "covering",
+              "clip",
+              "label",
+              "accessory"
             ],
             "type": "string"
           },
@@ -37192,6 +37195,262 @@
       },
       "scope": "window"
     },
+    "app.component_delete": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "scope": "window"
+    },
+    "app.component_save": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "accessory_kind": {
+            "enum": [
+              "seal",
+              "backshell",
+              "boot",
+              "strain-relief",
+              "other"
+            ],
+            "type": "string"
+          },
+          "bundle_max_um": {
+            "maximum": 10000000,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "bundle_min_um": {
+            "maximum": 10000000,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "cavities": {
+            "maximum": 256,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "colors": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "contacts": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "covering_kind": {
+            "enum": [
+              "heat-shrink",
+              "tape",
+              "corrugated",
+              "spiral",
+              "tubing",
+              "braid",
+              "other"
+            ],
+            "type": "string"
+          },
+          "cross_section_max_milli": {
+            "maximum": 100000,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "cross_section_milli": {
+            "maximum": 1000000,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "cross_section_min_milli": {
+            "maximum": 100000,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "datasheet": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "datasheet_file": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "family": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "gauge_awg": {
+            "maximum": 50,
+            "minimum": 0,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "gender": {
+            "enum": [
+              "pin",
+              "socket"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "inner_d_max_um": {
+            "maximum": 10000000,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "insulation": {
+            "enum": [
+              "pvc",
+              "xlpe",
+              "ptfe",
+              "silicone",
+              "fep",
+              "etfe",
+              "pe",
+              "tpe",
+              "pur"
+            ],
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "housing",
+              "contact",
+              "accessory",
+              "covering",
+              "clip",
+              "label",
+              "wire"
+            ],
+            "type": "string"
+          },
+          "manufacturer": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "mates": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "max_characters": {
+            "maximum": 128,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "mpn": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "od_um": {
+            "maximum": 100000,
+            "minimum": 10,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "photo_file": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "pitch_um": {
+            "maximum": 10000000,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "ppn": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "price": {
+            "maxLength": 16,
+            "minLength": 1,
+            "type": "string"
+          },
+          "price_per_m": {
+            "maxLength": 16,
+            "minLength": 1,
+            "type": "string"
+          },
+          "rows": {
+            "maximum": 16,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "sealing": {
+            "enum": [
+              "unsealed",
+              "sealed"
+            ],
+            "type": "string"
+          },
+          "stud_size": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "temperature_c": {
+            "maximum": 1000,
+            "minimum": -100,
+            "multipleOf": 1,
+            "type": "integer"
+          },
+          "wall_um": {
+            "maximum": 10000000,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      },
+      "scope": "window"
+    },
     "app.library_browse": {
       "params": {
         "additionalProperties": false,
@@ -38840,6 +39099,16 @@
             "multipleOf": 1,
             "type": "integer"
           },
+          "datasheet": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "datasheet_file": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
           "description": {
             "maxLength": 200,
             "minLength": 1,
@@ -38890,6 +39159,16 @@
             "minimum": 10,
             "multipleOf": 1,
             "type": "integer"
+          },
+          "photo_file": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ppn": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
           },
           "price_per_m": {
             "maxLength": 16,

@@ -66,6 +66,26 @@ fn wire_spec_documents_build_a_part_the_catalog_lists() {
 }
 
 #[test]
+fn a_wire_spec_carries_its_ppn_and_datasheet_link_like_a_component() {
+    let mut full = form();
+    full["ppn"] = json!("PPN-W0001");
+    full["datasheet"] = json!("https://example.com/hu-26.pdf");
+    let mut s = session(&full);
+    let rows = apply(&mut s, CATALOG, json!({"kind":"wire","query":"PPN-W0001"})).unwrap()["rows"].clone();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "a wire spec is found by its PPN: {rows}");
+    assert_eq!(rows[0]["options"], json!([{"manufacturer":"Acme Wire","mpn":"HU-26","ppn":"PPN-W0001","datasheet":"https://example.com/hu-26.pdf"}]));
+    let refused = |change: Value| {
+        let mut bad = full.clone();
+        for (name, value) in change.as_object().unwrap() {
+            bad[name] = value.clone();
+        }
+        wire_spec_documents("mine", "wire-x", 1, &bad).unwrap_err()
+    };
+    assert!(refused(json!({"datasheet":"C:/sheets/hu-26.pdf"})).contains("http"));
+    assert!(refused(json!({"manufacturer":"","mpn":""})).contains("PPN"), "a PPN needs the maker and the MPN");
+}
+
+#[test]
 fn catalog_lists_bundled_and_own_wire_specs() {
     let mut s = session(&form());
     let rows = apply(&mut s, CATALOG, json!({"kind":"wire"})).unwrap()["rows"].clone();

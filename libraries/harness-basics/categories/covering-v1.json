@@ -1,0 +1,15 @@
+{
+  "format": "pcbcraft-category/1",
+  "library": "harness-basics",
+  "id": "covering",
+  "revision": 1,
+  "name": "Covering",
+  "license": "MIT OR Apache-2.0",
+  "fields": {
+    "harness-basics:inner-diameter-min": {"name": "Inner diameter min", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}},
+    "harness-basics:inner-diameter-max": {"name": "Inner diameter max", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}},
+    "harness-basics:wall": {"name": "Wall thickness", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}},
+    "harness-basics:bend-radius-min": {"name": "Minimum bend radius", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}},
+    "harness-basics:covering-kind": {"name": "Covering kind", "value_type": {"type": "choice", "choices": ["heat-shrink", "tape", "corrugated", "spiral", "tubing", "braid", "other"]}}
+  }
+}

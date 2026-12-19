@@ -1,14 +1,19 @@
-//! Libraries > Wire specs: a person's own wire specs. A spec is a native part of the harness wire
-//! category (plus a manufacturer part record when it names a maker) in the writable library
-//! `harness-parts`, a folder in the user data folder that this window makes on the first save.
-//! Save and Delete run the live commands `app.wire_spec_save` and `app.wire_spec_delete`; the
-//! list is `harness.catalog` with `kind: wire`, so it shows the bundled specs too (read only:
-//! Duplicate makes an own copy). An edit publishes the next revision and keeps the older file (`<id>.r<N>.json`), so
-//! a wire that took the spec before still resolves it.
+//! Libraries > Components: a person's own harness components, a tab per kind: connectors,
+//! terminals, seals, coverings, clips, labels and wires. A part is a native part of its harness
+//! category (plus a manufacturer part record, with the PPN and the datasheet link, when it names
+//! a maker) in the writable library `harness-parts`, a folder in the user data folder that this
+//! window makes on the first save. Save and Delete run the live commands `app.component_save`
+//! and `app.component_delete` (`app.wire_spec_save` and `app.wire_spec_delete` are the wire kind
+//! of them); the list is `harness.catalog` of the kind, so it shows the bundled parts too (read
+//! only: Duplicate makes an own copy). An edit publishes the next revision and keeps the older
+//! file (`<id>.r<N>.json`), so an item that took the part before still resolves it. A photo and a
+//! local datasheet file of an own part are files beside its records: `media/<id>.png` and
+//! `datasheets/<id>.<ext>`.
 use crate::{Dialog, PcbApp};
 use pcbcraft_chrome::{controls, properties, shell};
 use pcbcraft_engine::harness::{commands::CATALOG, library};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
@@ -18,6 +23,64 @@ pub(crate) const SOURCE: &str = "harness-parts";
 const MANIFEST: &str = r#"{"format":"pcbcraft-library/1","id":"harness-parts","name":"My harness parts","license":"MIT OR Apache-2.0"}"#;
 /// The gauges the dropdown offers, in AWG; `mm2` takes the cross-section field instead.
 const GAUGES: [&str; 12] = ["10", "12", "14", "16", "18", "20", "22", "24", "26", "28", "30", "32"];
+
+/// How a component field reads in the form and goes into the command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unit {
+    Text,
+    Whole,
+    /// A decimal the command takes in thousandths: millimetres as micrometres, mm² as 0.001 mm².
+    Thousandths,
+    Choice(&'static [&'static str]),
+}
+
+/// One field of a component kind: the command parameter (and catalog row field), the label, the unit.
+type Field = (&'static str, &'static str, Unit);
+
+/// The component tabs before Wires: the catalog kind, the title and the fields of the kind.
+const COMPONENTS: [(&str, &str, &[Field]); 6] = [
+    (
+        "housing",
+        "Connectors",
+        &[
+            ("family", "Family", Unit::Text),
+            ("cavities", "Cavities", Unit::Whole),
+            ("rows", "Rows", Unit::Whole),
+            ("pitch_um", "Pitch (mm)", Unit::Thousandths),
+            ("gender", "Gender", Unit::Choice(&["pin", "socket"])),
+            ("sealing", "Sealing", Unit::Choice(&["unsealed", "sealed"])),
+            ("mates", "Mating parts", Unit::Text),
+            ("contacts", "Terminals", Unit::Text),
+        ],
+    ),
+    (
+        "contact",
+        "Terminals",
+        &[
+            ("family", "Family", Unit::Text),
+            ("stud_size", "Stud size", Unit::Text),
+            ("cross_section_min_milli", "Wire from (mm²)", Unit::Thousandths),
+            ("cross_section_max_milli", "Wire to (mm²)", Unit::Thousandths),
+        ],
+    ),
+    ("accessory", "Seals", &[("accessory_kind", "Kind", Unit::Choice(&["seal", "backshell", "boot", "strain-relief", "other"]))]),
+    (
+        "covering",
+        "Coverings",
+        &[
+            ("covering_kind", "Kind", Unit::Choice(&["heat-shrink", "tape", "corrugated", "spiral", "tubing", "braid", "other"])),
+            ("inner_d_max_um", "Inner Ø (mm)", Unit::Thousandths),
+            ("wall_um", "Wall (mm)", Unit::Thousandths),
+        ],
+    ),
+    ("clip", "Clips", &[("bundle_min_um", "Bundle from (mm)", Unit::Thousandths), ("bundle_max_um", "Bundle to (mm)", Unit::Thousandths)]),
+    ("label", "Labels", &[("max_characters", "Characters", Unit::Whole), ("bundle_max_um", "Bundle to (mm)", Unit::Thousandths)]),
+];
+
+/// The fields of component kind `kind`; none for a wire spec.
+fn fields(kind: &str) -> &'static [Field] {
+    COMPONENTS.iter().find(|(name, ..)| *name == kind).map_or(&[], |(.., fields)| fields)
+}
 
 /// One wire spec as `harness.catalog` lists it.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,7 +101,7 @@ impl Spec {
         self.row["options"].as_array().map(Vec::as_slice).unwrap_or_default()
     }
 
-    /// Whether the Wire specs window may change or delete it.
+    /// Whether the Components window may change or delete it.
     fn own(&self) -> bool {
         self.part["library"] == SOURCE
     }
@@ -81,6 +144,17 @@ struct Draft {
     manufacturer: String,
     mpn: String,
     description: String,
+    /// `wire`, or the component kind of [`COMPONENTS`].
+    kind: String,
+    ppn: String,
+    /// An http or https link.
+    datasheet: String,
+    /// A local file to copy beside the records at Save.
+    datasheet_file: String,
+    /// A PNG or JPEG to copy beside the records at Save.
+    photo_file: String,
+    /// The fields of the component kind, by command parameter.
+    fields: BTreeMap<&'static str, String>,
 }
 
 /// A decimal with at most three places as thousandths: `1.1` is 1100.
@@ -96,13 +170,80 @@ fn decimal(thousandths: i64) -> String {
 }
 
 impl Draft {
-    /// A new spec with the commonest gauge chosen.
-    fn new() -> Self {
-        Self { gauge: "22".into(), ..Self::default() }
+    /// A new part of `kind`, a wire with the commonest gauge chosen.
+    fn blank(kind: &str) -> Self {
+        Self { gauge: "22".into(), kind: kind.to_owned(), ..Self::default() }
+    }
+
+    /// The form of the component `spec` of `kind`.
+    fn of_component(spec: &Spec, kind: &str) -> Self {
+        let row = &spec.row;
+        let option = &row["options"][0];
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let read = |(name, _, unit): &Field| {
+            let value = &row[*name];
+            let shown = match unit {
+                Unit::Thousandths => value.as_i64().map(decimal).unwrap_or_default(),
+                Unit::Whole => value.as_i64().map(|whole| whole.to_string()).unwrap_or_default(),
+                // A list field, such as the mating parts, reads back as its comma separated text.
+                _ => value.as_array().map_or_else(|| text(value), |list| list.iter().map(text).collect::<Vec<_>>().join(", ")),
+            };
+            (*name, shown)
+        };
+        Self {
+            id: spec.own().then(|| text(&spec.part["id"])),
+            name: spec.name.clone(),
+            price: text(&row["price"]),
+            manufacturer: text(&option["manufacturer"]),
+            mpn: text(&option["mpn"]),
+            ppn: text(&option["ppn"]),
+            datasheet: text(&option["datasheet"]),
+            description: text(&row["description"]),
+            fields: fields(kind).iter().map(read).filter(|(_, shown)| !shown.is_empty()).collect(),
+            ..Self::blank(kind)
+        }
+    }
+
+    /// The parameters of `app.component_save`, or which field does not read.
+    fn component_params(&self) -> Result<Value, String> {
+        let mut params = json!({"kind": self.kind, "name": self.name.trim()});
+        if let Some(id) = &self.id {
+            params["id"] = json!(id);
+        }
+        let common = [
+            ("price", &self.price),
+            ("manufacturer", &self.manufacturer),
+            ("mpn", &self.mpn),
+            ("ppn", &self.ppn),
+            ("datasheet", &self.datasheet),
+            ("datasheet_file", &self.datasheet_file),
+            ("photo_file", &self.photo_file),
+            ("description", &self.description),
+        ];
+        for (name, text) in common {
+            if !text.trim().is_empty() {
+                params[name] = json!(text.trim());
+            }
+        }
+        for (name, label, unit) in fields(&self.kind) {
+            let text = self.fields.get(name).map(|text| text.trim()).unwrap_or_default();
+            if text.is_empty() {
+                continue;
+            }
+            params[*name] = match unit {
+                Unit::Whole => json!(text.parse::<i64>().map_err(|_| format!("{label} is a whole number."))?),
+                Unit::Thousandths => json!(thousandths(text).ok_or_else(|| format!("{label} is a number, such as 2.54."))?),
+                _ => json!(text),
+            };
+        }
+        Ok(params)
     }
 
     /// The form of `spec`; an own spec keeps its ID, so Save publishes its next revision.
     fn of(spec: &Spec) -> Self {
+        if spec.row["kind"] != "wire" {
+            return Self::of_component(spec, spec.row["kind"].as_str().unwrap_or_default());
+        }
         let row = &spec.row;
         let text = |field: &str| row[field].as_str().unwrap_or_default().to_owned();
         let option = &row["options"][0];
@@ -118,13 +259,19 @@ impl Draft {
             price: text("price_per_m"),
             manufacturer: option["manufacturer"].as_str().unwrap_or_default().to_owned(),
             mpn: option["mpn"].as_str().unwrap_or_default().to_owned(),
+            ppn: option["ppn"].as_str().unwrap_or_default().to_owned(),
+            datasheet: option["datasheet"].as_str().unwrap_or_default().to_owned(),
             description: text("description"),
+            ..Self::blank("wire")
         }
     }
 
     /// The parameters of `app.wire_spec_save`, or which field does not read.
     fn params(&self) -> Result<Value, String> {
-        let mut params = json!({"name": self.name.trim()});
+        if self.kind != "wire" {
+            return self.component_params();
+        }
+        let mut params = json!({"kind": "wire", "name": self.name.trim()});
         let mut set = |name: &str, value: Value| params[name] = value;
         if let Some(id) = &self.id {
             set("id", json!(id));
@@ -149,9 +296,17 @@ impl Draft {
         if !self.colors.is_empty() {
             set("colors", json!(self.colors.join(",")));
         }
-        for (name, text) in
-            [("price_per_m", &self.price), ("manufacturer", &self.manufacturer), ("mpn", &self.mpn), ("description", &self.description)]
-        {
+        let texts = [
+            ("price_per_m", &self.price),
+            ("manufacturer", &self.manufacturer),
+            ("mpn", &self.mpn),
+            ("ppn", &self.ppn),
+            ("datasheet", &self.datasheet),
+            ("datasheet_file", &self.datasheet_file),
+            ("photo_file", &self.photo_file),
+            ("description", &self.description),
+        ];
+        for (name, text) in texts {
             if !text.trim().is_empty() {
                 set(name, json!(text.trim()));
             }
@@ -160,7 +315,7 @@ impl Draft {
     }
 }
 
-/// The Wire specs window: the chosen row, the form and the last refusal.
+/// The Components window: the chosen kind's tab, the chosen row, the form and the last refusal.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Window {
     selected: Option<String>,
@@ -171,9 +326,19 @@ pub(crate) struct Window {
 }
 
 impl Window {
-    /// The window with a new spec in the form.
-    pub(crate) fn new() -> Self {
-        Self { selected: None, draft: Draft::new(), error: None, armed: false }
+    /// The window on the connectors, with a new one in the form.
+    pub(crate) fn components() -> Self {
+        Self::of(COMPONENTS[0].0)
+    }
+
+    /// The window on the list of `kind`, with a new part in the form.
+    fn of(kind: &str) -> Self {
+        Self { selected: None, draft: Draft::blank(kind), error: None, armed: false }
+    }
+
+    /// The window title: wires are one kind of component.
+    pub(crate) fn title(&self) -> &'static str {
+        "Components"
     }
 }
 
@@ -182,6 +347,10 @@ impl Window {
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
+
+/// Makes the library records of one own part: (source, id, revision, form) to (path, text) pairs.
+#[cfg(not(target_arch = "wasm32"))]
+type BuildRecords = fn(&str, &str, u32, &Value) -> Result<Vec<(String, String)>, String>;
 
 /// The revision the record file at `path` states; `None` when there is no such file.
 #[cfg(not(target_arch = "wasm32"))]
@@ -202,6 +371,56 @@ fn files(root: &Path, id: &str) -> Vec<PathBuf> {
         })
     };
     of("parts", id.to_owned()).chain(of("manufacturer-parts", format!("{id}-option"))).collect()
+}
+
+/// The category the own part record `id` under `root` is of; `None` when there is no such part.
+#[cfg(not(target_arch = "wasm32"))]
+fn category(root: &Path, id: &str) -> Option<String> {
+    let record: Value = serde_json::from_str(&std::fs::read_to_string(root.join("parts").join(format!("{id}.json"))).ok()?).ok()?;
+    record["category"]["definition"]["id"].as_str().map(str::to_owned)
+}
+
+/// The photo and the datasheet file kept beside the records of own component `id`.
+#[cfg(not(target_arch = "wasm32"))]
+fn attached(root: &Path, id: &str) -> Vec<PathBuf> {
+    let named = |folder: &str| {
+        std::fs::read_dir(root.join(folder))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.file_stem().and_then(|stem| stem.to_str()) == Some(id))
+    };
+    named("media").chain(named("datasheets")).collect()
+}
+
+/// A local datasheet file: its lowercase extension and its bytes.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_datasheet(path: &Path) -> Result<(String, Vec<u8>), String> {
+    const MAX_FILE: u64 = 64 * 1024 * 1024;
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default().to_lowercase();
+    if !["pdf", "png", "jpg", "jpeg"].contains(&extension.as_str()) {
+        return Err("A datasheet file is a PDF, PNG or JPEG.".into());
+    }
+    let metadata = std::fs::metadata(path).map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    if !metadata.is_file() || metadata.len() > MAX_FILE {
+        return Err("A datasheet file is at most 64 MiB.".into());
+    }
+    std::fs::read(path).map(|bytes| (extension, bytes)).map_err(|error| format!("Could not read {}: {error}", path.display()))
+}
+
+/// The texture of the PNG at `path`, decoded once per file change and kept in egui memory.
+fn photo(ctx: &egui::Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
+    let changed = std::fs::metadata(path).ok()?.modified().ok()?;
+    let key = egui::Id::unique(("harness_component_photo", path, changed));
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(key)) {
+        return Some(texture);
+    }
+    let image = image::load_from_memory_with_format(&std::fs::read(path).ok()?, image::ImageFormat::Png).ok()?.to_rgba8();
+    let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
+    let texture = ctx.load_texture(format!("harness-component-{}", path.display()), pixels, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|data| data.insert_temp(key, texture.clone()));
+    Some(texture)
 }
 
 impl PcbApp {
@@ -230,34 +449,117 @@ impl PcbApp {
         Err("Own wire specs need the desktop app.".into())
     }
 
-    /// The desktop `app.wire_spec_save`.
+    /// `app.component_save` in the browser.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn component_save(&mut self, _params: &Value) -> Result<Value, String> {
+        Err("Own components need the desktop app.".into())
+    }
+
+    /// `app.component_delete` in the browser.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn component_delete(&mut self, _params: &Value) -> Result<(), String> {
+        Err("Own components need the desktop app.".into())
+    }
+
+    /// The desktop `app.wire_spec_save`: `app.component_save` of the wire kind.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wire_spec_save(&mut self, params: &Value) -> Result<Value, String> {
+        let mut form = params.clone();
+        form["kind"] = json!("wire");
+        self.component_save(&form)
+    }
+
+    /// `app.component_save`: write an own connector, terminal, seal, covering, clip, label or wire
+    /// spec and load it. `photo_file` (a PNG or JPEG) and `datasheet_file` (a PDF, PNG or JPEG)
+    /// are copied beside the records.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn component_save(&mut self, params: &Value) -> Result<Value, String> {
+        use base64::Engine as _;
+        use pcbcraft_engine::harness::catalog::PartKind;
+        let kind = params["kind"].as_str().and_then(PartKind::parse);
+        let kind = kind.ok_or("Choose what the component is: housing, contact, accessory, covering, clip, label or wire.")?;
+        // Read both files before any record is written, so a refused file changes nothing.
+        let file = |name: &str| params[name].as_str().filter(|path| !path.is_empty()).map(Path::new);
+        let picture = file("photo_file")
+            .map(|path| {
+                let png = super::photo_file::read_photo(path)?;
+                base64::engine::general_purpose::STANDARD.decode(png).map_err(|error| error.to_string())
+            })
+            .transpose()?;
+        let datasheet = file("datasheet_file").map(read_datasheet).transpose()?;
+        let part = if kind == PartKind::Wire {
+            let mut form = params.clone();
+            // The live command takes the colours as one text, `RD,BK`; the record builder takes a list.
+            if let Some(text) = params["colors"].as_str() {
+                form["colors"] = json!(text.split(',').map(str::trim).filter(|code| !code.is_empty()).collect::<Vec<_>>());
+            }
+            self.own_part_save(&form, "wire", kind.category(), "wire spec", library::wire_spec_documents, |app, part| {
+                let reference = serde_json::from_value(part.clone()).map_err(|error| error.to_string())?;
+                library::wire_spec(app.session.libraries(), &reference).map(|_| ())
+            })?
+        } else {
+            self.own_part_save(params, kind.name(), kind.category(), "component", library::component_documents, |app, part| {
+                let listed =
+                    app.session.execute(CATALOG, &json!({"kind":kind.name(),"query":part["id"],"limit":1000})).map_err(|error| error.to_string())?;
+                let found = listed["rows"].as_array().is_some_and(|rows| rows.iter().any(|row| row["part"] == *part));
+                found.then_some(()).ok_or_else(|| "The library did not load the component.".to_owned())
+            })?
+        };
+        let (root, id) = (self.wire_spec_root()?, part["id"].as_str().unwrap_or_default().to_owned());
+        let keep = |folder: &str, extension: &str, bytes: &[u8]| -> Result<(), String> {
+            let folder = root.join(folder);
+            std::fs::create_dir_all(&folder).map_err(|error| format!("Could not make {}: {error}", folder.display()))?;
+            // One file per component: a new datasheet replaces the old one of another type.
+            for older in attached(&root, &id).into_iter().filter(|path| path.parent() == Some(folder.as_path())) {
+                let _ = std::fs::remove_file(older);
+            }
+            let path = folder.join(format!("{id}.{extension}"));
+            std::fs::write(&path, bytes).map_err(|error| format!("Could not write {}: {error}", path.display()))
+        };
+        if let Some(png) = picture {
+            keep("media", "png", &png)?;
+        }
+        if let Some((extension, bytes)) = datasheet {
+            keep("datasheets", &extension, &bytes)?;
+        }
+        Ok(part)
+    }
+
+    /// Write the own part the form `form` describes and load it: the shared work of
+    /// `app.wire_spec_save` and `app.component_save`. `prefix` starts a new ID, `category` is the
+    /// one an `id` to change must be of, `build` makes the records and `check` says whether the
+    /// loaded library reads the part.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn own_part_save(
+        &mut self,
+        form: &Value,
+        prefix: &str,
+        category_id: &str,
+        noun: &str,
+        build: BuildRecords,
+        check: impl Fn(&mut Self, &Value) -> Result<(), String>,
+    ) -> Result<Value, String> {
         if self.library_sources.busy() || self.library_mutation_busy() {
             return Err("Finish the current library operation first.".into());
         }
         let root = self.wire_spec_root()?;
-        let mut form = params.clone();
-        // The live command takes the colours as one text, `RD,BK`; the record builder takes a list.
-        if let Some(text) = params["colors"].as_str() {
-            form["colors"] = json!(text.split(',').map(str::trim).filter(|code| !code.is_empty()).collect::<Vec<_>>());
-        }
-        let (id, next) = match params["id"].as_str() {
+        let (id, next) = match form["id"].as_str() {
             Some(id) => {
-                let current = Some(id).filter(|id| valid_id(id)).and_then(|id| revision(&root.join("parts").join(format!("{id}.json"))));
-                (id.to_owned(), current.ok_or_else(|| format!("There is no own wire spec {id}."))? + 1)
+                let known = valid_id(id) && category(&root, id).as_deref() == Some(category_id);
+                let current = if known { revision(&root.join("parts").join(format!("{id}.json"))) } else { None };
+                (id.to_owned(), current.ok_or_else(|| format!("There is no own {noun} {id}."))? + 1)
             }
             None => {
                 let name = form["name"].as_str().unwrap_or_default().to_lowercase();
                 let mut slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
                 slug = slug.split('-').filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-");
                 slug.truncate(48);
-                let base = format!("wire-{}", if slug.is_empty() { "spec" } else { &slug });
+                let base = format!("{prefix}-{}", if slug.is_empty() { "spec" } else { &slug });
                 let free = |id: &String| files(&root, id).is_empty();
                 (std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(free).unwrap_or(base), 1)
             }
         };
-        let documents = library::wire_spec_documents(SOURCE, &id, next, &form)?;
+        let documents = build(SOURCE, &id, next, form)?;
         if !root.join("library.json").is_file() {
             if let Some(parent) = root.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| format!("Could not make {}: {error}", parent.display()))?;
@@ -285,10 +587,10 @@ impl PcbApp {
             Ok(())
         };
         let part = json!({"library":SOURCE,"id":id,"revision":next});
-        let loaded = write().and_then(|()| self.library_sources.adopt_folder(&mut self.session, SOURCE, &root)).and_then(|()| {
-            let reference = serde_json::from_value(part.clone()).map_err(|error| error.to_string())?;
-            library::wire_spec(self.session.libraries(), &reference).map(|_| ())
-        });
+        let mut loaded = write().and_then(|()| self.library_sources.adopt_folder(&mut self.session, SOURCE, &root));
+        if loaded.is_ok() {
+            loaded = check(self, &part);
+        }
         if let Err(error) = loaded {
             // Put the library back as it was, so a refused spec leaves no half-written record.
             for path in &written {
@@ -307,38 +609,76 @@ impl PcbApp {
     /// library. A wire that took the spec keeps the gauge, diameter, maker and MPN it copied.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wire_spec_delete(&mut self, params: &Value) -> Result<(), String> {
+        self.own_part_delete(params, Some(true), "wire spec")
+    }
+
+    /// `app.component_delete`: remove every revision of the own component `id` (a wire spec is
+    /// one), its photo and its datasheet file, and reload the library. An item that took the part
+    /// keeps what it copied.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn component_delete(&mut self, params: &Value) -> Result<(), String> {
+        self.own_part_delete(params, None, "component")
+    }
+
+    /// Delete the own part `id`: only a wire spec when `wire` is `Some(true)`, any own part when `None`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn own_part_delete(&mut self, params: &Value, wire: Option<bool>, noun: &str) -> Result<(), String> {
         if self.library_sources.busy() || self.library_mutation_busy() {
             return Err("Finish the current library operation first.".into());
         }
         let root = self.wire_spec_root()?;
         let id = params["id"].as_str().filter(|id| valid_id(id)).unwrap_or_default();
         let found = files(&root, id);
-        if id.is_empty() || found.is_empty() {
-            return Err(format!("There is no own wire spec {}.", params["id"].as_str().unwrap_or_default()));
+        if id.is_empty()
+            || found.is_empty()
+            || category(&root, id).is_some_and(|category| wire.is_some_and(|wire| (category == "harness-wire") != wire))
+        {
+            return Err(format!("There is no own {noun} {}.", params["id"].as_str().unwrap_or_default()));
         }
-        for path in found {
+        for path in found.into_iter().chain(attached(&root, id)) {
             std::fs::remove_file(&path).map_err(|error| format!("Could not delete {}: {error}", path.display()))?;
         }
         self.library_sources.adopt_folder(&mut self.session, SOURCE, &root)
     }
 
-    /// The Wire specs window: the spec list with Add, Duplicate and Delete on the left, the form
-    /// of the chosen spec on the right, Save and Close under them.
+    /// The Components window: a tab per kind (connectors, terminals, seals, coverings, clips,
+    /// labels and wires, `dialog:harness_wire_specs:kind:<kind>`), the list of the chosen kind
+    /// with Add, Duplicate and Delete on the left, the form of the chosen part on the right, Save
+    /// and Close under them.
     pub(crate) fn wire_specs_dialog(&mut self, ctx: &egui::Context, mut window: Box<Window>) {
-        let specs = specs(&mut self.session);
+        let kind = window.draft.kind.clone();
+        let specs = catalog_specs(&mut self.session, &kind);
         let chosen = window.selected.as_ref().and_then(|key| specs.iter().find(|spec| spec.key() == *key)).cloned();
         // A bundled spec only reads; an own spec, or a new one, takes edits.
         let editable = chosen.as_ref().is_none_or(Spec::own);
+        #[cfg(not(target_arch = "wasm32"))]
+        let files = match (&chosen, self.wire_spec_root()) {
+            (Some(spec), Ok(root)) if spec.own() => attached(&root, spec.part["id"].as_str().unwrap_or_default()),
+            _ => Vec::new(),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let files: Vec<std::path::PathBuf> = Vec::new();
         let (mut save, mut delete, mut close) = (false, false, false);
+        let mut show = kind.clone();
         let t = pcbcraft_chrome::Tokens::get();
         // Save and Close stay in the footer, in view however long the list and the form are.
         let body = |ui: &mut egui::Ui, window: &mut Box<Window>| {
+            ui.horizontal_wrapped(|ui| {
+                for (tab, title) in COMPONENTS.iter().map(|(kind, title, _)| (*kind, *title)).chain([("wire", "Wires")]) {
+                    let response = ui.selectable_label(show == tab, title);
+                    pcbcraft_chrome::automation::publish(ui, &response, format!("dialog:harness_wire_specs:kind:{tab}"));
+                    if response.clicked() {
+                        show = tab.to_owned();
+                    }
+                }
+            });
+            ui.separator();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(300.);
                     ui.horizontal(|ui| {
                         if controls::named_button(ui, true, "Add", crate::dialog_target!("harness_wire_specs", "add")).clicked() {
-                            **window = Window::new();
+                            **window = Window::of(&kind);
                         }
                         if controls::named_button(ui, chosen.is_some(), "Duplicate", crate::dialog_target!("harness_wire_specs", "duplicate"))
                             .clicked()
@@ -357,13 +697,13 @@ impl PcbApp {
                     egui::ScrollArea::vertical().id_salt("harness_wire_specs_list").max_height(420.).show(ui, |ui| {
                         for spec in &specs {
                             let key = spec.key();
-                            let gauge = match (spec.row["gauge_awg"].as_i64(), spec.row["cross_section_milli"].as_i64()) {
+                            let detail = match (spec.row["gauge_awg"].as_i64(), spec.row["cross_section_milli"].as_i64()) {
                                 (Some(awg), _) => format!("{awg} AWG"),
                                 (None, Some(area)) => format!("{} mm²", decimal(area)),
-                                _ => String::new(),
+                                _ => spec.row["options"][0]["mpn"].as_str().unwrap_or_default().to_owned(),
                             };
                             let place = if spec.own() { "own" } else { spec.part["library"].as_str().unwrap_or_default() };
-                            let text = format!("{}  ·  {gauge}  ·  {place}", spec.name);
+                            let text = format!("{}  ·  {detail}  ·  {place}", spec.name);
                             let row = ui.selectable_label(window.selected.as_deref() == Some(key.as_str()), text);
                             pcbcraft_chrome::automation::publish(ui, &row, format!("dialog:harness_wire_specs:row:{key}"));
                             if row.clicked() {
@@ -374,9 +714,10 @@ impl PcbApp {
                 });
                 ui.separator();
                 ui.vertical(|ui| {
-                    ui.add_enabled_ui(editable, |ui| form(ui, &mut window.draft));
+                    ui.add_enabled_ui(editable, |ui| component_form(ui, &mut window.draft, &files));
                     if !editable {
-                        ui.label(egui::RichText::new("A bundled spec only reads. Duplicate it to make your own.").color(t.text_dim));
+                        let what = if kind == "wire" { "spec" } else { "part" };
+                        ui.label(egui::RichText::new(format!("A bundled {what} only reads. Duplicate it to make your own.")).color(t.text_dim));
                     }
                 });
             });
@@ -391,20 +732,26 @@ impl PcbApp {
                 close = controls::named_button(ui, true, "Close", crate::dialog_target!("harness_wire_specs", "close")).clicked();
             });
         };
-        let closing = shell::form_dialog_width(ctx, "harness_wire_specs", "Wire specs", 860., &mut window, body, footer);
+        let title = window.title();
+        let closing = shell::form_dialog_width(ctx, "harness_wire_specs", title, 860., &mut window, body, footer);
+        if show != kind {
+            *window = Window::of(&show);
+        }
         if save {
-            match window.draft.params().and_then(|params| self.wire_spec_save(&params)) {
+            let saved = window.draft.params().and_then(|params| self.component_save(&params));
+            match saved {
                 Ok(part) => {
                     let key = format!("{SOURCE}/{}", part["id"].as_str().unwrap_or_default());
-                    let saved = specs_after(&mut self.session, &key);
+                    let saved = specs_after(&mut self.session, &kind, &key);
                     *window = Window { selected: Some(key), draft: saved.unwrap_or_else(|| window.draft.clone()), error: None, armed: false };
                 }
                 Err(error) => window.error = Some(error),
             }
         }
         if delete && let Some(spec) = &chosen {
-            match self.wire_spec_delete(&json!({"id": spec.part["id"]})) {
-                Ok(()) => *window = Window::new(),
+            let id = json!({"id": spec.part["id"]});
+            match self.component_delete(&id) {
+                Ok(()) => *window = Window::of(&kind),
                 Err(error) => window.error = Some(error),
             }
         }
@@ -415,14 +762,13 @@ impl PcbApp {
 }
 
 /// The form of the spec `key` as the catalog now lists it, after a save.
-fn specs_after(session: &mut pcbcraft_engine::Session, key: &str) -> Option<Draft> {
-    specs(session).iter().find(|spec| spec.key() == key).map(Draft::of)
+fn specs_after(session: &mut pcbcraft_engine::Session, kind: &str, key: &str) -> Option<Draft> {
+    catalog_specs(session, kind).iter().find(|spec| spec.key() == key).map(Draft::of)
 }
 
-/// The fields of one spec.
-fn form(ui: &mut egui::Ui, draft: &mut Draft) {
+/// The fields only a wire has.
+fn wire_fields(ui: &mut egui::Ui, draft: &mut Draft) {
     let handle = |field: &str| format!("dialog:harness_wire_specs:{field}");
-    properties::named_text(ui, "Name", &mut draft.name, handle("name"));
     let mut gauges: Vec<(&str, String)> = GAUGES.iter().map(|awg| (*awg, format!("{awg} AWG"))).collect();
     gauges.push(("mm2", "mm² (by cross-section)".to_owned()));
     properties::named_choice(ui, "Gauge", "harness_wire_specs_gauge", &mut draft.gauge, &gauges, &handle("gauge"));
@@ -456,8 +802,62 @@ fn form(ui: &mut egui::Ui, draft: &mut Draft) {
             }
         });
     });
-    properties::named_text(ui, "Price per m", &mut draft.price, handle("price"));
-    properties::named_text(ui, "Maker", &mut draft.manufacturer, handle("manufacturer"));
+}
+
+/// The fields of one component (a wire is one), and the photo and datasheet file kept with it (`files`).
+fn component_form(ui: &mut egui::Ui, draft: &mut Draft, files: &[std::path::PathBuf]) {
+    let handle = |field: &str| format!("dialog:harness_wire_specs:{field}");
+    properties::named_text(ui, "Name", &mut draft.name, handle("name"));
+    properties::named_text(ui, "Manufacturer", &mut draft.manufacturer, handle("manufacturer"));
     properties::named_text(ui, "MPN", &mut draft.mpn, handle("mpn"));
+    properties::named_text(ui, "PPN", &mut draft.ppn, handle("ppn"));
     properties::named_text(ui, "Description", &mut draft.description, handle("description"));
+    if draft.kind == "wire" {
+        wire_fields(ui, draft);
+    }
+    for (name, label, unit) in fields(&draft.kind.clone()) {
+        let value = draft.fields.entry(name).or_default();
+        if let Unit::Choice(choices) = unit {
+            let mut options = vec![("", "Not set".to_owned())];
+            options.extend(choices.iter().map(|choice| (*choice, (*choice).to_owned())));
+            properties::named_choice(ui, label, &format!("harness_wire_specs_{name}"), value, &options, &handle(name));
+        } else {
+            properties::named_text(ui, label, value, handle(name));
+        }
+    }
+    let price = if draft.kind == "wire" { "Price per m" } else { "Price" };
+    properties::named_text(ui, price, &mut draft.price, handle("price"));
+    properties::named_text(ui, "Datasheet link", &mut draft.datasheet, handle("datasheet"));
+    // A file to attach at Save: typed, or chosen on the desktop.
+    let file = |ui: &mut egui::Ui, label: &str, path: &mut String, field: &str, types: &[&str]| {
+        properties::named_text(ui, label, path, handle(field));
+        #[cfg(not(target_arch = "wasm32"))]
+        if controls::named_button(ui, true, &format!("Choose {}…", label.to_lowercase()), handle(&format!("{field}:choose"))).clicked()
+            && let Some(chosen) = rfd::FileDialog::new().set_title(label).add_filter(label, types).pick_file()
+        {
+            *path = chosen.display().to_string();
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = types;
+    };
+    file(ui, "Datasheet file", &mut draft.datasheet_file, "datasheet_file", &["pdf", "png", "jpg", "jpeg"]);
+    file(ui, "Photo file", &mut draft.photo_file, "photo_file", &["png", "jpg", "jpeg"]);
+    for path in files {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        if path.parent().and_then(|folder| folder.file_name()).is_some_and(|folder| folder == "media") {
+            if let Some(texture) = photo(ui.ctx(), path) {
+                let size = texture.size_vec2();
+                let image = ui.add(egui::Image::new((texture.id(), size * (160.0 / size.max_elem()).min(1.0))));
+                pcbcraft_chrome::automation::publish(ui, &image, handle("photo"));
+            }
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(format!("Datasheet: {name}"));
+                if controls::named_button(ui, true, "Open datasheet", handle("datasheet_file:open")).clicked() {
+                    let shown = path.display().to_string().replace('\\', "/");
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!("file:///{}", shown.trim_start_matches('/'))));
+                }
+            });
+        }
+    }
 }

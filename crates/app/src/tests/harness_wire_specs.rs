@@ -1,6 +1,6 @@
-//! Libraries > Wire specs: own wire specs are native parts in the writable library
+//! Libraries > Components, Wires tab: own wire specs are native parts in the writable library
 //! `harness-parts`. `app.wire_spec_save` and `app.wire_spec_delete` write them, the window drives
-//! those commands, and the Type row of a wire's Properties lists them beside the bundled specs.
+//! the component commands of the wire kind, and the Type row of a wire's Properties lists them beside the bundled specs.
 use super::{
     assembly_export::{command, live_click},
     *,
@@ -8,7 +8,7 @@ use super::{
 
 /// The library folder of own specs in this test, and an empty harness `Cable A` in the Harness
 /// workspace with live control running. The folder is a temporary one, not the user data folder.
-fn cable() -> (tempfile::TempDir, Harness<'static, PcbApp>) {
+pub(super) fn cable() -> (tempfile::TempDir, Harness<'static, PcbApp>) {
     let folder = tempfile::tempdir().unwrap();
     let mut h = harness();
     h.state_mut().library_sources.harness_parts_root = Some(folder.path().join("harness-parts"));
@@ -39,13 +39,13 @@ fn specs(h: &mut Harness<'_, PcbApp>, query: &str) -> Vec<Value> {
 }
 
 /// The published handles that start with `prefix`.
-fn handles(h: &mut Harness<'_, PcbApp>, prefix: &str) -> Vec<String> {
+pub(super) fn handles(h: &mut Harness<'_, PcbApp>, prefix: &str) -> Vec<String> {
     let found = command(h, "ui.handles", json!({"window":0,"prefix":prefix})).unwrap();
     found["handles"].as_array().unwrap().iter().filter_map(|item| item["name"].as_str().map(str::to_owned)).collect()
 }
 
 /// Type `text` into the field labelled `label`, replacing what it holds.
-fn type_into(h: &mut Harness<'_, PcbApp>, label: &str, text: &str) {
+pub(super) fn type_into(h: &mut Harness<'_, PcbApp>, label: &str, text: &str) {
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).click();
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -124,7 +124,8 @@ fn wire_spec_delete_removes_an_own_spec_and_refuses_a_bundled_one() {
 fn wire_specs_window_adds_a_spec_from_the_form() {
     let (_folder, mut h) = cable();
     live_click(&mut h, "tab:Libraries");
-    live_click(&mut h, "toolbar:Libraries:Wire specs");
+    live_click(&mut h, "toolbar:Libraries:Components");
+    live_click(&mut h, "dialog:harness_wire_specs:kind:wire");
     let rows = handles(&mut h, "dialog:harness_wire_specs:row:");
     assert!(rows.contains(&"dialog:harness_wire_specs:row:harness-basics/wire-txl-22".to_owned()), "the bundled specs are listed: {rows:?}");
     type_into(&mut h, "Name", "Hookup 26");
@@ -146,7 +147,8 @@ fn wire_specs_window_duplicates_and_deletes() {
     let (_folder, mut h) = cable();
     command(&mut h, "app.wire_spec_save", hookup()).unwrap();
     live_click(&mut h, "tab:Libraries");
-    live_click(&mut h, "toolbar:Libraries:Wire specs");
+    live_click(&mut h, "toolbar:Libraries:Components");
+    live_click(&mut h, "dialog:harness_wire_specs:kind:wire");
     // A bundled spec only reads; its copy is an own spec.
     live_click(&mut h, "dialog:harness_wire_specs:row:harness-basics/wire-txl-22");
     live_click(&mut h, "dialog:harness_wire_specs:duplicate");

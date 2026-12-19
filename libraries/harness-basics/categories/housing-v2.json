@@ -1,0 +1,78 @@
+{
+  "format": "pcbcraft-category/1",
+  "library": "harness-basics",
+  "id": "housing",
+  "revision": 2,
+  "name": "Connector housing",
+  "license": "MIT OR Apache-2.0",
+  "fields": {
+    "harness-basics:cavity-count": {
+      "name": "Cavity count",
+      "value_type": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 256
+      }
+    },
+    "harness-basics:cavity-plug": {
+      "name": "Cavity plug",
+      "value_type": {
+        "type": "text"
+      }
+    },
+    "pcbcraft:pitch": {
+      "name": "Pitch",
+      "value_type": {
+        "type": "quantity",
+        "quantity": "length",
+        "unit": "m"
+      }
+    },
+    "harness-basics:family": {
+      "name": "Family",
+      "value_type": {
+        "type": "text"
+      }
+    },
+    "harness-basics:rows": {
+      "name": "Rows",
+      "value_type": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 16
+      }
+    },
+    "harness-basics:gender": {
+      "name": "Gender",
+      "value_type": {
+        "type": "choice",
+        "choices": [
+          "pin",
+          "socket"
+        ]
+      }
+    },
+    "harness-basics:sealing": {
+      "name": "Sealing",
+      "value_type": {
+        "type": "choice",
+        "choices": [
+          "unsealed",
+          "sealed"
+        ]
+      }
+    },
+    "harness-basics:mates": {
+      "name": "Mating header MPNs (comma separated)",
+      "value_type": {
+        "type": "text"
+      }
+    },
+    "harness-basics:ppn": {
+      "name": "PPN",
+      "value_type": {
+        "type": "text"
+      }
+    }
+  }
+}

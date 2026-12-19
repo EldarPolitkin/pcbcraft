@@ -773,7 +773,7 @@ mod live {
         WindowCommand {
             id: "app.wire_spec_save",
             title: "Save Wire Spec",
-            summary: "Save one of your own harness wire specs and load it, so harness.catalog (kind wire) lists it and harness.set_item spec can assign it. The spec is a native part of the harness wire category in the writable library harness-parts, a folder in the user data folder made on the first save; a spec with a manufacturer and MPN also gets a manufacturer part record. Without id it adds a spec named after name; with id it publishes the next revision of that own spec and keeps the older one. Give gauge_awg, cross_section_milli or both. A refused field leaves the library as it was. Library records are files, not project data: this is not an undo step.",
+            summary: "Save one of your own harness wire specs and load it, so harness.catalog (kind wire) lists it and harness.set_item spec can assign it. The spec is a native part of the harness wire category in the writable library harness-parts, a folder in the user data folder made on the first save; a spec with a manufacturer and MPN also gets a manufacturer part record that carries the PPN and the datasheet link. It is app.component_save with kind wire. Without id it adds a spec named after name; with id it publishes the next revision of that own spec and keeps the older one. Give gauge_awg, cross_section_milli or both. A refused field leaves the library as it was. Library records are files, not project data: this is not an undo step.",
             params: &[
                 Param {
                     name: "id",
@@ -812,6 +812,20 @@ mod live {
                 Param { name: "manufacturer", summary: "Manufacturer; give it with mpn", required: false, kind: Kind::Text(128) },
                 Param { name: "mpn", summary: "Manufacturer part number; give it with manufacturer", required: false, kind: Kind::Text(128) },
                 Param { name: "description", summary: "Description the BOM shows; defaults to the name", required: false, kind: Kind::Text(200) },
+                Param { name: "ppn", summary: "Internal part number; needs manufacturer and mpn", required: false, kind: Kind::Text(128) },
+                Param {
+                    name: "datasheet",
+                    summary: "Datasheet link, http or https; needs manufacturer and mpn",
+                    required: false,
+                    kind: Kind::Text(2048),
+                },
+                Param {
+                    name: "datasheet_file",
+                    summary: "Absolute path of a local datasheet: PDF, PNG or JPEG of at most 64 MiB",
+                    required: false,
+                    kind: Kind::Path,
+                },
+                Param { name: "photo_file", summary: "Absolute path of a PNG or JPEG photo", required: false, kind: Kind::Path },
             ],
         },
         WindowCommand {
@@ -819,6 +833,160 @@ mod live {
             title: "Delete Wire Spec",
             summary: "Delete every revision of one of your own harness wire specs from the library harness-parts and reload it. A bundled spec, or one of another library, is refused. A wire that took the spec keeps the gauge, outer diameter, manufacturer and MPN it copied. Not an undo step.",
             params: &[Param { name: "id", summary: "The own spec to delete, as harness.catalog lists it", required: true, kind: Kind::Text(64) }],
+        },
+        WindowCommand {
+            id: "app.component_save",
+            title: "Save Harness Component",
+            summary: "Save one of your own harness components and load it, so harness.catalog lists it under its kind: housing (a connector or plug), contact (a terminal), accessory (a seal), covering, clip, label or wire (a wire spec, with the fields of app.wire_spec_save). The component is a native part in the writable library harness-parts, as app.wire_spec_save makes a wire spec; with a manufacturer and MPN it also gets a manufacturer part record that carries the PPN and the datasheet link. Without id it adds a component named after name; with id it publishes the next revision of that own component and keeps the older one. photo_file (a PNG or JPEG) is kept as media/<id>.png and datasheet_file (a PDF, PNG or JPEG) as datasheets/<id>.<type> in the library folder. Fields of another kind are ignored. A refused field leaves the library as it was. Not an undo step.",
+            params: &[
+                Param {
+                    name: "kind",
+                    summary: "What the component is",
+                    required: true,
+                    kind: Kind::Choice(&["housing", "contact", "accessory", "covering", "clip", "label", "wire"]),
+                },
+                Param {
+                    name: "id",
+                    summary: "The own component to change, as harness.catalog lists it; omit to add one",
+                    required: false,
+                    kind: Kind::Text(64),
+                },
+                Param { name: "name", summary: "Component name", required: true, kind: Kind::Text(120) },
+                Param { name: "manufacturer", summary: "Manufacturer; give it with mpn", required: false, kind: Kind::Text(128) },
+                Param { name: "mpn", summary: "Manufacturer part number; give it with manufacturer", required: false, kind: Kind::Text(128) },
+                Param { name: "ppn", summary: "Internal part number; needs manufacturer and mpn", required: false, kind: Kind::Text(128) },
+                Param { name: "description", summary: "Description the BOM shows; defaults to the name", required: false, kind: Kind::Text(200) },
+                Param { name: "price", summary: "Price of one piece, a number such as 0.42", required: false, kind: Kind::Text(16) },
+                Param {
+                    name: "datasheet",
+                    summary: "Datasheet link, http or https; needs manufacturer and mpn",
+                    required: false,
+                    kind: Kind::Text(2048),
+                },
+                Param {
+                    name: "datasheet_file",
+                    summary: "Absolute path of a local datasheet: PDF, PNG or JPEG of at most 64 MiB",
+                    required: false,
+                    kind: Kind::Path,
+                },
+                Param { name: "photo_file", summary: "Absolute path of a PNG or JPEG photo", required: false, kind: Kind::Path },
+                Param { name: "family", summary: "Housing or contact: the connector family", required: false, kind: Kind::Text(128) },
+                Param { name: "cavities", summary: "Housing: cavity count", required: false, kind: Kind::Integer { min: 1, max: 256, step: 1 } },
+                Param { name: "rows", summary: "Housing: cavity rows", required: false, kind: Kind::Integer { min: 1, max: 16, step: 1 } },
+                Param {
+                    name: "pitch_um",
+                    summary: "Housing: cavity pitch in micrometres",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 10_000_000, step: 1 },
+                },
+                Param { name: "gender", summary: "Housing: contact gender", required: false, kind: Kind::Choice(&["pin", "socket"]) },
+                Param { name: "sealing", summary: "Housing: sealing", required: false, kind: Kind::Choice(&["unsealed", "sealed"]) },
+                Param { name: "mates", summary: "Housing: mating part numbers, comma separated", required: false, kind: Kind::Text(128) },
+                Param {
+                    name: "contacts",
+                    summary: "Housing: MPNs of the terminals that fit, comma separated",
+                    required: false,
+                    kind: Kind::Text(128),
+                },
+                Param { name: "stud_size", summary: "Contact: stud size of a ring or spade, such as M6", required: false, kind: Kind::Text(128) },
+                Param {
+                    name: "cross_section_min_milli",
+                    summary: "Contact: smallest wire cross-section in 0.001 mm2",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 100_000, step: 1 },
+                },
+                Param {
+                    name: "cross_section_max_milli",
+                    summary: "Contact: largest wire cross-section in 0.001 mm2",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 100_000, step: 1 },
+                },
+                Param {
+                    name: "accessory_kind",
+                    summary: "Accessory: what it is; defaults to seal",
+                    required: false,
+                    kind: Kind::Choice(&["seal", "backshell", "boot", "strain-relief", "other"]),
+                },
+                Param {
+                    name: "covering_kind",
+                    summary: "Covering: what it is",
+                    required: false,
+                    kind: Kind::Choice(&["heat-shrink", "tape", "corrugated", "spiral", "tubing", "braid", "other"]),
+                },
+                Param {
+                    name: "inner_d_max_um",
+                    summary: "Covering: largest inner diameter in micrometres",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 10_000_000, step: 1 },
+                },
+                Param {
+                    name: "wall_um",
+                    summary: "Covering: wall in micrometres",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 10_000_000, step: 1 },
+                },
+                Param {
+                    name: "bundle_min_um",
+                    summary: "Clip: smallest bundle it holds, in micrometres",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 10_000_000, step: 1 },
+                },
+                Param {
+                    name: "bundle_max_um",
+                    summary: "Clip or label: largest bundle it takes, in micrometres",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 10_000_000, step: 1 },
+                },
+                Param {
+                    name: "max_characters",
+                    summary: "Label: most characters",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 128, step: 1 },
+                },
+                Param { name: "gauge_awg", summary: "Wire: gauge in AWG", required: false, kind: Kind::Integer { min: 0, max: 50, step: 1 } },
+                Param {
+                    name: "cross_section_milli",
+                    summary: "Wire: conductor cross-section in 0.001 mm2",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 1_000_000, step: 1 },
+                },
+                Param {
+                    name: "od_um",
+                    summary: "Wire: outer diameter in micrometres",
+                    required: false,
+                    kind: Kind::Integer { min: 10, max: 100_000, step: 1 },
+                },
+                Param {
+                    name: "insulation",
+                    summary: "Wire: insulation material",
+                    required: false,
+                    kind: Kind::Choice(&pcbcraft_engine::harness::library::INSULATIONS),
+                },
+                Param {
+                    name: "temperature_c",
+                    summary: "Wire: highest temperature in degrees C",
+                    required: false,
+                    kind: Kind::Integer { min: -100, max: 1000, step: 1 },
+                },
+                Param {
+                    name: "colors",
+                    summary: "Wire: allowed colour codes, comma separated, such as RD,BK,WH",
+                    required: false,
+                    kind: Kind::Text(256),
+                },
+                Param { name: "price_per_m", summary: "Wire: price per meter, a number such as 0.42", required: false, kind: Kind::Text(16) },
+            ],
+        },
+        WindowCommand {
+            id: "app.component_delete",
+            title: "Delete Harness Component",
+            summary: "Delete every revision of one of your own harness components from the library harness-parts, with its photo and datasheet file, and reload it. A wire spec is a component too. A bundled component, or a part of another library, is refused. An item that took the component keeps what it copied. Not an undo step.",
+            params: &[Param {
+                name: "id",
+                summary: "The own component to delete, as harness.catalog lists it",
+                required: true,
+                kind: Kind::Text(64),
+            }],
         },
         WindowCommand {
             id: "app.set_workspace",
@@ -2577,6 +2745,12 @@ mod live {
             }
             if id == "app.wire_spec_delete" {
                 return self.wire_spec_delete(params);
+            }
+            if id == "app.component_save" {
+                return self.component_save(params).map(|_| ());
+            }
+            if id == "app.component_delete" {
+                return self.component_delete(params);
             }
             if id == "app.set_workspace" {
                 let source = ViewId(params["view"].as_u64().unwrap_or_else(|| self.views.hosts[&self.views.main].focused.0));

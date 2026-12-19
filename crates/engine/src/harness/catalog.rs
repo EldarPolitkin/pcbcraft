@@ -39,6 +39,19 @@ pub const SEALING: &str = "harness-basics:sealing";
 pub const MATES: &str = "harness-basics:mates";
 /// The internal part number (PPN) of an orderable option, a manufacturer part specification.
 pub const PPN: &str = "harness-basics:ppn";
+/// The price of one piece, a plain decimal number.
+pub const PRICE: &str = "harness-basics:price";
+/// The MPNs of the terminals that fit a housing, comma separated.
+pub const CONTACTS: &str = "harness-basics:contacts";
+/// The stud size of a ring or spade terminal, such as `M4` or `5/16`.
+pub const STUD_SIZE: &str = "harness-basics:stud-size";
+/// The wire cross-section range of a contact, in thousandths of a square millimetre.
+pub const CROSS_SECTION_MIN: &str = "harness-basics:cross-section-min";
+pub const CROSS_SECTION_MAX: &str = "harness-basics:cross-section-max";
+/// What a plug accessory is: `seal`, `backshell`, `boot`, `strain-relief` or `other`.
+pub const ACCESSORY_KIND: &str = "harness-basics:accessory-kind";
+/// The most characters a label takes.
+pub const MAX_CHARACTERS: &str = "harness-basics:max-characters";
 /// The pitch a generated face uses when the part states none.
 pub(crate) const DEFAULT_PITCH_UM: Um = 2540;
 /// The most rows `harness.catalog` returns in one reply.
@@ -51,17 +64,39 @@ pub enum PartKind {
     Contact,
     Wire,
     Covering,
+    Clip,
+    Label,
+    /// A plug accessory: a seal, a backshell, a boot or a strain relief.
+    Accessory,
 }
 
 impl PartKind {
-    /// `housing`, `contact` or `wire`.
+    /// `housing`, `contact`, `wire`, `covering`, `clip`, `label` or `accessory`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Housing => "housing",
             Self::Contact => "contact",
             Self::Wire => "wire",
             Self::Covering => "covering",
+            Self::Clip => "clip",
+            Self::Label => "label",
+            Self::Accessory => "accessory",
         }
+    }
+
+    /// The `harness-basics` category of the kind.
+    pub fn category(self) -> &'static str {
+        match self {
+            Self::Wire => "harness-wire",
+            other => other.name(),
+        }
+    }
+
+    /// The kind `name` names.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Housing, Self::Contact, Self::Wire, Self::Covering, Self::Clip, Self::Label, Self::Accessory]
+            .into_iter()
+            .find(|kind| kind.name() == name)
     }
 }
 
@@ -73,6 +108,9 @@ pub fn kind(part: &ResolvedPart) -> Option<PartKind> {
         "contact" => Some(PartKind::Contact),
         "harness-wire" => Some(PartKind::Wire),
         "covering" => Some(PartKind::Covering),
+        "clip" => Some(PartKind::Clip),
+        "label" => Some(PartKind::Label),
+        "accessory" => Some(PartKind::Accessory),
         _ => None,
     }
 }
@@ -293,6 +331,7 @@ fn row(libraries: &Catalog, part: &ResolvedPart, kind: PartKind) -> Json {
         "description": definition.description.clone().unwrap_or_default(),
         "library": definition.library,
         "family": text(part, FAMILY),
+        "price": text(part, PRICE),
         "options": options,
         "lifecycle": lifecycle(libraries, part).map(disposition_name),
     });
@@ -308,8 +347,24 @@ fn row(libraries: &Catalog, part: &ResolvedPart, kind: PartKind) -> Json {
             row["sealing"] = json!(text(part, SEALING));
             row["configurations"] = json!(configurations);
             row["mates"] = json!(mates(part));
+            row["contacts"] = json!(text(part, CONTACTS).split(',').map(str::trim).filter(|mpn| !mpn.is_empty()).collect::<Vec<_>>());
+            row["stud_size"] = json!(text(part, STUD_SIZE));
+            row["cross_section_min_milli"] = json!(integer(part, CROSS_SECTION_MIN));
+            row["cross_section_max_milli"] = json!(integer(part, CROSS_SECTION_MAX));
         }
-        PartKind::Covering => {}
+        PartKind::Covering => {
+            row["covering_kind"] = json!(text(part, super::library::COVERING_KIND));
+            row["inner_d_max_um"] = json!(length_um(part, super::library::INNER_DIAMETER_MAX));
+            row["wall_um"] = json!(length_um(part, super::library::WALL));
+        }
+        PartKind::Clip | PartKind::Label => {
+            row["bundle_min_um"] = json!(length_um(part, super::library::BUNDLE_MIN));
+            row["bundle_max_um"] = json!(length_um(part, super::library::BUNDLE_MAX));
+            row["max_characters"] = json!(integer(part, MAX_CHARACTERS));
+        }
+        PartKind::Accessory => {
+            row["accessory_kind"] = json!(text(part, ACCESSORY_KIND));
+        }
         PartKind::Wire => {
             for (name, value) in super::library::wire_fields(part) {
                 row[name] = value;
@@ -331,6 +386,8 @@ fn haystack(libraries: &Catalog, part: &ResolvedPart) -> String {
         text.push_str(&self::text(part, SEALING));
         text.push(' ');
         text.push_str(&mates(part).join(" "));
+        text.push(' ');
+        text.push_str(&self::text(part, CONTACTS));
     }
     for option in options(libraries, part) {
         text.push_str(&format!(" {} {} {}", option.manufacturer, option.mpn, ppn(&option)));

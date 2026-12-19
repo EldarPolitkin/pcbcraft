@@ -90,7 +90,7 @@ pub(super) struct Sources {
     /// command can't cancel or confirm it before or after its review dialog opens.
     #[cfg(not(target_arch = "wasm32"))]
     item_delete_command: &'static str,
-    /// Where the Wire specs window keeps own specs, when a test moves it off the user data folder.
+    /// Where the Components window keeps own parts, when a test moves it off the user data folder.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) harness_parts_root: Option<std::path::PathBuf>,
 }

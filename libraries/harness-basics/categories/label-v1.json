@@ -1,0 +1,12 @@
+{
+  "format": "pcbcraft-category/1",
+  "library": "harness-basics",
+  "id": "label",
+  "revision": 1,
+  "name": "Label or marker",
+  "license": "MIT OR Apache-2.0",
+  "fields": {
+    "harness-basics:max-characters": {"name": "Maximum characters", "value_type": {"type": "integer", "minimum": 1, "maximum": 128}},
+    "harness-basics:bundle-max": {"name": "Bundle diameter max", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}}
+  }
+}

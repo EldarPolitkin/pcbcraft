@@ -356,7 +356,7 @@ impl Parameter {
             Self::FrameKind => json!({"type":"string","enum":["device","region"]}),
             Self::NoteText => json!({"type":"string","minLength":1,"maxLength":super::wiring::MAX_NOTE}),
             Self::Picture => json!({"type":"string","maxLength":super::wiring::MAX_PICTURE}),
-            Self::CatalogKind => json!({"type":"string","enum":["housing","contact","wire","covering"]}),
+            Self::CatalogKind => json!({"type":"string","enum":["housing","contact","wire","covering","clip","label","accessory"]}),
             Self::CatalogFilter => {
                 let (count, text, flag) = (
                     json!({"type":"integer","minimum":0,"maximum":MAX_UM}),
@@ -436,7 +436,7 @@ impl Parameter {
             Self::FrameKind => matches!(value.as_str(), Some("device" | "region")),
             Self::NoteText => value.as_str().is_some_and(|text| !text.trim().is_empty() && text.chars().count() <= super::wiring::MAX_NOTE),
             Self::Picture => value.as_str().is_some_and(|text| text.len() <= super::wiring::MAX_PICTURE),
-            Self::CatalogKind => matches!(value.as_str(), Some("housing" | "contact" | "wire" | "covering")),
+            Self::CatalogKind => value.as_str().is_some_and(|kind| super::catalog::PartKind::parse(kind).is_some()),
             Self::CatalogFilter => catalog_filter(value),
             Self::Count => value.as_u64().is_some_and(|count| count <= 100_000),
         };
@@ -490,7 +490,7 @@ impl Parameter {
             Self::FrameKind => "harness.unknown_kind: must be device or region",
             Self::NoteText => "harness.invalid_note: must be a text of 1 to 2000 characters",
             Self::Picture => "harness.invalid_picture: must be a base64 PNG or JPEG of at most 512 KiB",
-            Self::CatalogKind => "must be housing, contact, wire or covering",
+            Self::CatalogKind => "must be housing, contact, wire, covering, clip, label or accessory",
             Self::CatalogFilter => {
                 "must be an object of cavities_min, cavities_max, pitch_um, gender, sealing, family, manufacturer, library, has_mate, has_options, show_obsolete"
             }
@@ -1094,10 +1094,10 @@ pub(crate) const COMMANDS: [Command; 44] = [
     Command {
         id: CATALOG,
         title: "Harness Catalog",
-        summary: "List the harness parts of the loaded libraries without editing; it needs no open project. A connector is a native part of the harness-basics housing or contact category, a wire spec one of the harness-wire category, each with manufacturer part records for its orderable options. Without `kind` it lists housings and contacts. `query` matches every word in the name, description, keywords, family, library, manufacturer, MPN, PPN, mating MPNs and the rows-by-columns form such as 2x4; a query that is exactly an MPN or PPN (case, spaces and dashes ignored) lists only the parts that have it. `filter` keys join with and: cavities_min, cavities_max, pitch_um, gender (pin or socket), sealing (sealed or unsealed), family, manufacturer, library, has_mate, has_options, show_obsolete (obsolete parts are hidden by default). Returns total and rows [{part {library, id, revision}, kind, name, description, library, family, cavities, rows, pitch_um, gender, sealing, options [{manufacturer, mpn, ppn, datasheet}], configurations, mates (mating header MPNs), lifecycle (draft, released, deprecated, obsolete or null)}], sorted by library, family, cavity count and name; a wire row has gauge_awg, cross_section_milli, od_um and insulation instead of the cavity fields. With `part` it returns that one record in `part`, with `face` {outline_um, cavities [{name, at_um, d_um}], source}: the part's own drawing (source part) or a grid made from its cavity count, rows and pitch (source grid). Refusals name harness.unknown_part and harness.not_a_connector.",
+        summary: "List the harness parts of the loaded libraries without editing; it needs no open project. A connector is a native part of the harness-basics housing or contact category, a wire spec one of the harness-wire category, each with manufacturer part records for its orderable options. Without `kind` it lists housings and contacts. `query` matches every word in the name, description, keywords, family, library, manufacturer, MPN, PPN, mating MPNs and the rows-by-columns form such as 2x4; a query that is exactly an MPN or PPN (case, spaces and dashes ignored) lists only the parts that have it. `filter` keys join with and: cavities_min, cavities_max, pitch_um, gender (pin or socket), sealing (sealed or unsealed), family, manufacturer, library, has_mate, has_options, show_obsolete (obsolete parts are hidden by default). Returns total and rows [{part {library, id, revision}, kind, name, description, library, family, cavities, rows, pitch_um, gender, sealing, options [{manufacturer, mpn, ppn, datasheet}], configurations, mates (mating header MPNs), lifecycle (draft, released, deprecated, obsolete or null)}], sorted by library, family, cavity count and name; a wire row has gauge_awg, cross_section_milli, od_um and insulation instead of the cavity fields. Every row has price; a housing or contact row also has contacts (terminal MPNs that fit), stud_size and cross_section_min_milli / cross_section_max_milli; a covering row covering_kind, inner_d_max_um and wall_um; a clip or label row bundle_min_um, bundle_max_um and max_characters; an accessory row (a seal, a boot) accessory_kind. With `part` it returns that one record in `part`, with `face` {outline_um, cavities [{name, at_um, d_um}], source}: the part's own drawing (source part) or a grid made from its cavity count, rows and pitch (source grid). Refusals name harness.unknown_part and harness.not_a_connector.",
         params: &[
             param("query", false, "Search words, or an exact MPN or PPN", Parameter::Text),
-            param("kind", false, "housing, contact, wire or covering; default housings and contacts", Parameter::CatalogKind),
+            param("kind", false, "housing, contact, wire, covering, clip, label or accessory; default housings and contacts", Parameter::CatalogKind),
             param("filter", false, "Filter object; every given key must hold", Parameter::CatalogFilter),
             PART,
             param("limit", false, "Most rows to return, default 200, at most 1000", Parameter::Count),
