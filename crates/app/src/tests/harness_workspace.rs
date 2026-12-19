@@ -426,12 +426,17 @@ fn type_into(h: &mut Harness<'_, PcbApp>, label: &str, text: &str) {
 #[test]
 fn segment_tool_with_typed_length() {
     let mut h = two_nodes();
+    let idle_top = rect_of(&mut h, "harness.canvas.view").top();
+    assert!(handles(&mut h, "harness.context_bar").is_empty(), "idle layout has no bar");
+    assert!(handles(&mut h, "harness.layout.segment_").is_empty());
+    live_click(&mut h, "toolbar:Topology:Segment");
+    assert!(!handles(&mut h, "harness.context_bar").is_empty());
+    assert!(rect_of(&mut h, "harness.canvas.view").top() > idle_top + 10.0, "only the active tool reserves canvas height");
+    assert!(handles(&mut h, "harness.layout.label_text").is_empty());
     type_into(&mut h, "Length mm", "300");
     type_into(&mut h, "Plus mm", "5");
     type_into(&mut h, "Minus mm", "2");
-    // Typing moved the UI; read the handles again before the next live click.
-    assert!(handles(&mut h, "toolbar:Topology:").contains(&"toolbar:Topology:Segment".to_owned()));
-    live_click(&mut h, "toolbar:Topology:Segment");
+
     live_click(&mut h, "harness.layout.node.N1");
     let pending = crate::window_commands::inspect_editor(h.state()).to_string();
     assert!(pending.contains(r#""pending":"N1""#), "{pending}");
@@ -443,6 +448,8 @@ fn segment_tool_with_typed_length() {
     h.run();
     // The Node tool adds a node where the layout is clicked.
     live_click(&mut h, "toolbar:Topology:Node");
+    assert!(handles(&mut h, "harness.context_bar").is_empty(), "the bar closes with its tool");
+    assert!((rect_of(&mut h, "harness.canvas.view").top() - idle_top).abs() < 1.0);
     live_click(&mut h, "harness.layout.canvas");
     assert_eq!(inspected(&mut h)["nodes"].as_array().map(Vec::len), Some(3));
 }
@@ -458,7 +465,14 @@ fn measure_shows_path_length_for_w1() {
     let w1 = inspected(&mut h)["wires"][0].clone();
     assert_eq!(w1["length"]["source"], "path", "{w1}");
     h.run();
-    h.get_by_label_contains("W1: 1200 mm +5/-2 mm (path), cut 1250 mm");
+    h.set_size(egui::vec2(1400.0, 1100.0));
+    command(&mut h, "ui.key", json!({"window":0,"key":"M"})).unwrap();
+    pump(&mut h);
+    h.get_by_label("Path of its segments");
+    h.get_by_label("1250 mm");
+    assert!(h.get_all_by_label("1200 mm +5/-2 mm").next().is_some());
+    assert!(!handles(&mut h, "harness.properties.cut_length").is_empty());
+    assert!(handles(&mut h, "harness.context_bar").is_empty(), "Measure opens Properties");
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert!(inspected(&mut h)["wires"][0].get("path").is_none(), "one route is one undo step");
 }
@@ -1046,6 +1060,10 @@ fn ctrl_drag_moves_a_cavitys_wires() {
 #[test]
 fn dragging_a_node_to_a_node_adds_a_routed_segment() {
     let mut h = two_nodes();
+    live_click(&mut h, "toolbar:Topology:Segment");
+    type_into(&mut h, "Length mm", "111");
+    live_click(&mut h, "toolbar:Topology:Segment");
+    assert!(handles(&mut h, "harness.context_bar").is_empty(), "direct drag must use the drawn distance");
     let (from, to) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
     drag(&mut h, from, to, json!({}));
     let shown = inspected(&mut h);
@@ -1059,9 +1077,8 @@ fn dragging_a_node_to_a_node_adds_a_routed_segment() {
 #[test]
 fn typed_length_reads_units() {
     let mut h = two_nodes();
-    type_into(&mut h, "Length mm", "1m 20cm");
-    assert!(handles(&mut h, "toolbar:Topology:").contains(&"toolbar:Topology:Segment".to_owned()));
     live_click(&mut h, "toolbar:Topology:Segment");
+    type_into(&mut h, "Length mm", "1m 20cm");
     live_click(&mut h, "harness.layout.node.N1");
     live_click(&mut h, "harness.layout.node.N2");
     assert_eq!(inspected(&mut h)["segments"][0]["length"]["nominal_um"], 1_200_000);
@@ -2410,6 +2427,8 @@ fn layout_node_and_clip_drag_move_them_and_the_label_tool_places_a_label() {
     h.run();
     // The Label tool places a label with no text typed first.
     live_click(&mut h, "toolbar:Dress:Label");
+    assert!(!handles(&mut h, "harness.layout.label_text").is_empty());
+    assert!(handles(&mut h, "harness.layout.segment_").is_empty());
     let ((x1, y1), (x2, _)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
     command(&mut h, "ui.click", json!({"window":0,"target":{"x":x1 + (x2 - x1) * 0.7,"y":y1}})).unwrap();
     pump(&mut h);

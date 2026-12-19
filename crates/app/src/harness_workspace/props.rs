@@ -357,8 +357,17 @@ pub(super) fn body(
             } else {
                 // A routed wire takes its length from its segments.
                 shown(ui, "Length", wire.length.as_ref().map(super::layout::with_tolerance).unwrap_or_default());
-                shown(ui, "Source", "Path of its segments");
             }
+            let source = match wire.length.as_ref().map(|length| length.source) {
+                Some(pcbcraft_engine::harness::model::LengthSource::Path) => "Path of its segments",
+                Some(pcbcraft_engine::harness::model::LengthSource::Typed) => "Typed length",
+                None => "No length set",
+            };
+            shown(ui, "Source", source);
+            let cut =
+                pcbcraft_engine::harness::geometry::cut_um(harness, wire).map_or_else(|| "No length set".to_owned(), |um| format!("{} mm", mm(um)));
+            let value = properties::field(ui, "Cut length", |ui| ui.add(egui::Label::new(cut).truncate()));
+            pcbcraft_chrome::automation::publish(ui, &value, "harness.properties.cut_length");
         });
         properties::group(ui, "Notes", |ui| {
             for (field, label, current) in [

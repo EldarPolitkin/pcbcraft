@@ -222,9 +222,11 @@ where the drawing shows it; the segment lengths are the true lengths.
 - The BOM wire quantity is the nominal length, so a routed wire counts its path length.
 
 In the Harness workspace, **Layout > Topology** has **Node** (click the layout to add a node),
-**Segment** (click two nodes; the length and tolerances come from the fields above the layout,
-in mm) and **Route** (routes the selected wire on its tree path). **Layout > Measure** shows the
-selected wire's length, tolerance and cut length.
+**Segment** and **Route**. Select **Segment** to enter the length and tolerances and click the
+two end nodes. Dragging between nodes with **Select** uses the drawn distance. Select **Label**
+to enter label text. Each tool hides its fields when you leave it. **Route** routes the selected
+wire on its tree path. The wire's **Properties > Length (mm)** shows its length, tolerance,
+source and cut length. Press **M** with the wire selected to open Properties.
 
 ## Dressing: coverings, clips, labels and bundle diameter
 
@@ -607,7 +609,7 @@ under **Harness** in Preferences > Shortcuts and can be changed there.
 | `V` | Covering tool | `harness.dress` |
 | `K` | Clip tool | `harness.dress` |
 | `L` | Label tool | `harness.dress` |
-| `M` | Measure the selected wire (Layout tab) | `harness.inspect` |
+| `M` | Show the selected wire’s measurements in Properties | `harness.inspect` |
 | `Shift+T` | Trace tool | `harness.follow_signal` |
 | `F5` | Run check (Analyze tab) | `harness.check` |
 | `Shift+S` | Scale view: hatch layout segments drawn off their length, each with a Fit button | `harness.fit_segment` (Fit) |

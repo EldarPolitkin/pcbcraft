@@ -1094,8 +1094,8 @@ impl PcbApp {
             }
             Action::MoveConnections(from, to) => self.harness_command(id, MOVE_CONNECTIONS, json!({"from":from,"to":to})),
             Action::Join(from, to, drawn_um) => {
-                // A typed length wins; else the drawn distance, rounded to the millimetre.
-                let mut typed = state.segment_mm.clone();
+                // Only the active Segment tool overrides drawn distance with its visible fields.
+                let mut typed = if state.tool == Tool::Segment { state.segment_mm.clone() } else { Default::default() };
                 if typed[0].trim().is_empty() {
                     typed[0] = format!("{}", (drawn_um as f64 / 1000.0).round().max(1.0));
                 }
@@ -1259,7 +1259,7 @@ impl PcbApp {
     /// navigation bar sits at the bottom of the canvas with the view toggles as icon buttons to
     /// its left. On Analyze a strip under the canvas holds the Fit table and the check results.
     /// The canvas is the wiring diagram, or the layout on the Layout tab; a bar at its top holds
-    /// the variant and the Layout tab's fields. An Outputs preview takes the canvas area; a
+    /// the active tool's inputs and any pending choice only while needed. An Outputs preview takes the canvas area; a
     /// project with no harness shows the empty-state introduction.
     pub(crate) fn harness_pane(&mut self, ui: &mut egui::Ui, id: ViewId) {
         self.poll_harness_import();
@@ -1554,43 +1554,48 @@ impl PcbApp {
             ui.ctx().set_sublayer(pane_layer, overlay_layer);
             // Each overlay piece is its own child: a child covers the canvas under all of its rect.
             let clip = canvas_rect.intersect(ui.clip_rect());
-            let mut over = over_canvas(ui, overlay_layer, content.shrink(6.0), clip, "harness_bar");
-            // The bar at the top of the canvas: harnesses (with the Browser closed), variant, view
-            // toggles, the board connector list and the Layout tab's fields.
-            let bar = egui::Frame::new()
-                .fill(t.panel)
-                .corner_radius(6.0)
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(&mut over, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if !browser_open {
-                            ui.label(pcbcraft_chrome::shell::dim(format!("Harnesses ({})", rows.len())));
-                            for (harness, name) in &rows {
-                                if ui.selectable_label(selected == Some(*harness), name).clicked() {
-                                    clicked = Some(*harness);
+            let picker = !browser_open && rows.len() > 1;
+            let tool_fields = laying_out && matches!(tool, Tool::Segment | Tool::Label);
+            let mating = harness.plugs.iter().find(|plug| Some(plug.id) == mate_pick);
+            let mut top = content.top();
+            if picker || !variants.is_empty() || board_pick || mating.is_some() || tool_fields {
+                let mut over = over_canvas(ui, overlay_layer, content.shrink(6.0), clip, "harness_bar");
+                let bar = egui::Frame::new()
+                    .fill(t.panel)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(&mut over, |ui| {
+                        if picker || !variants.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                if picker {
+                                    ui.label(pcbcraft_chrome::shell::dim(format!("Harnesses ({})", rows.len())));
+                                    for (harness, name) in &rows {
+                                        if ui.selectable_label(selected == Some(*harness), name).clicked() {
+                                            clicked = Some(*harness);
+                                        }
+                                    }
                                 }
-                            }
-                            ui.separator();
+                                picked_variant = variant_choice(ui, &variants, variant.as_deref());
+                            });
                         }
-                        picked_variant = variant_choice(ui, &variants, variant.as_deref());
-                    });
-                    if board_pick {
-                        picked = board_pick::show(ui, &connectors, "Plug from board:", "harness.board_pick");
-                    }
-                    if let Some(plug) = harness.plugs.iter().find(|plug| Some(plug.id) == mate_pick) {
-                        let title = format!("Mate {} with:", plug.designator);
-                        mate_picked = board_pick::show(ui, &connectors, &title, "harness.mate.header").map(|header| (plug.designator.clone(), header));
-                    }
-                    if on_layout_tab {
-                        layout_bar(ui, harness, &chosen, &mut segment_mm, &mut label_text);
-                    }
-                })
-                .response
-                .rect;
-            // The drawing keeps clear of the bar above it and of the navigation bar below it.
+                        if board_pick {
+                            picked = board_pick::show(ui, &connectors, "Plug from board:", "harness.board_pick");
+                        }
+                        if let Some(plug) = mating {
+                            let title = format!("Mate {} with:", plug.designator);
+                            mate_picked = board_pick::show(ui, &connectors, &title, "harness.mate.header").map(|header| (plug.designator.clone(), header));
+                        }
+                        if tool_fields {
+                            layout_fields(ui, tool, &mut segment_mm, &mut label_text);
+                        }
+                    })
+                    .response;
+                pcbcraft_chrome::automation::publish(&over, &bar, "harness.context_bar");
+                top = bar.rect.bottom() + 6.0;
+            }
             let navigation_bar = pcbcraft_chrome::canvas_navigation::layout(content, true);
             let below = if navigation_bar.rect.is_positive() { navigation_bar.rect.top() - 6.0 } else { content.bottom() };
-            let drawing = egui::Rect::from_min_max(egui::pos2(content.left(), bar.bottom() + 6.0), egui::pos2(content.right(), below.max(bar.bottom() + 46.0)));
+            let drawing = egui::Rect::from_min_max(egui::pos2(content.left(), top), egui::pos2(content.right(), below.max(top + 40.0)));
             // A clicked finding zooms the canvas to its items: the layout for segments and nodes,
             // the wiring diagram for plugs and wires.
             let zoom = check.as_ref().and_then(|_| zoomed(harness, &focus));
@@ -2057,46 +2062,23 @@ fn segment_um(typed: &[String; 3]) -> Result<[i64; 3], String> {
     Ok(um)
 }
 
-/// The Layout tab's bar: the Segment tool's length and tolerance fields, the Label tool's text,
-/// then Measure, which shows the selected wire's length, tolerance, source and cut length.
-fn layout_bar(
-    ui: &mut egui::Ui,
-    harness: &pcbcraft_engine::harness::Harness,
-    chosen: &[Uuid],
-    segment_mm: &mut [String; 3],
-    label_text: &mut String,
-) {
-    ui.horizontal_wrapped(|ui| {
-        for (text, (label, handle)) in segment_mm.iter_mut().zip([("Length mm", "length"), ("Plus mm", "plus"), ("Minus mm", "minus")]) {
-            let label = ui.label(label);
-            let response = ui.add_sized([64.0, 18.0], egui::TextEdit::singleline(text)).labelled_by(label.id);
-            pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.segment_{handle}"));
+/// Draw only the active Layout tool's inputs. Values survive switching away from a tool.
+fn layout_fields(ui: &mut egui::Ui, tool: Tool, segment_mm: &mut [String; 3], label_text: &mut String) {
+    ui.horizontal_wrapped(|ui| match tool {
+        Tool::Segment => {
+            for (text, (label, handle)) in segment_mm.iter_mut().zip([("Length mm", "length"), ("Plus mm", "plus"), ("Minus mm", "minus")]) {
+                let label = ui.label(label);
+                let response = ui.add_sized([64.0, 18.0], egui::TextEdit::singleline(text)).labelled_by(label.id);
+                pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.segment_{handle}"));
+            }
         }
-        ui.separator();
-        let label = ui.label("Label text");
-        let response = ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(label_text)).labelled_by(label.id);
-        pcbcraft_chrome::automation::publish(ui, &response, "harness.layout.label_text");
-        ui.separator();
-        ui.label(pcbcraft_chrome::shell::dim("Measure"));
-        let wire = harness.wires.iter().find(|wire| chosen.first() == Some(&wire.id));
-        let text = match wire {
-            None => "Select a wire".to_owned(),
-            Some(wire) => match wire.length {
-                None => format!("{}: no length", wire.designator),
-                Some(length) => {
-                    let source = match length.source {
-                        pcbcraft_engine::harness::model::LengthSource::Path => "path",
-                        pcbcraft_engine::harness::model::LengthSource::Typed => "typed",
-                    };
-                    let cut = pcbcraft_engine::harness::geometry::cut_um(harness, wire).unwrap_or(length.nominal_um);
-                    format!("{}: {} ({source}), cut {}", wire.designator, layout::with_tolerance(&length), layout::mm(cut))
-                }
-            },
-        };
-        let response = ui.label(text);
-        pcbcraft_chrome::automation::publish(ui, &response, "harness.layout.measure");
+        Tool::Label => {
+            let label = ui.label("Label text");
+            let response = ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(label_text)).labelled_by(label.id);
+            pcbcraft_chrome::automation::publish(ui, &response, "harness.layout.label_text");
+        }
+        _ => {}
     });
-    ui.add_space(6.0);
 }
 
 fn tool<'a>(icon: ToolIcon, label: &'a str, description: &'static str, enabled: bool) -> RibbonTool<'a> {

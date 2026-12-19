@@ -157,8 +157,14 @@ impl PcbApp {
             return;
         }
         match action {
-            // The Measure strip of the Layout tab shows the selected wire's length.
-            HARNESS_MEASURE => state.show_tab(LAYOUT_TAB),
+            HARNESS_MEASURE => {
+                if selected_wire.is_some() {
+                    self.properties_open = true;
+                    state.props_collapsed = false;
+                } else {
+                    self.message = Some("Select a wire to measure.".to_owned());
+                }
+            }
             HARNESS_CHECK => {
                 state.tab = ANALYZE_TAB;
                 self.run_harness_check(id);
