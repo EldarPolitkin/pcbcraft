@@ -398,7 +398,8 @@ pub fn conductor_um(gauge: super::model::Gauge) -> Um {
 
 /// The `harness.cross_section` reply for `segment`: each routed wire as a circle (colour, stripe,
 /// outer and conductor diameter, centre), the packed diameter, the bundle estimate, the wire
-/// count, and each covering's fill and each clip's range with `ok` from the dress check limits.
+/// count, and each covering's fill (with its MPN and the fill `limits`) and each clip's range
+/// with `ok` from the dress check limits.
 pub fn cross_section(harness: &Harness, segment: &super::model::Segment) -> Value {
     let wires: Vec<&Wire> = harness.wires.iter().filter(|wire| wire.path.contains(&segment.id)).collect();
     let diameters: Vec<Um> = wires.iter().map(|wire| wire.od_um.unwrap_or_else(|| estimate_od_um(wire.gauge))).collect();
@@ -418,7 +419,7 @@ pub fn cross_section(harness: &Harness, segment: &super::model::Segment) -> Valu
         .map(|covering| {
             let fill = fill(bundle, covering.inner_d_um).filter(|_| bundle > 0);
             let ok = fill.map(|ratio| (super::check::FILL_MIN..=super::check::FILL_MAX).contains(&ratio));
-            json!({"id":covering.id,"kind":covering.kind,"description":covering.item.description,"inner_d_um":covering.inner_d_um,"fill":fill,"ok":ok})
+            json!({"id":covering.id,"kind":covering.kind,"description":covering.item.description,"mpn":covering.item.mpn,"inner_d_um":covering.inner_d_um,"fill":fill,"limits":[super::check::FILL_MIN,super::check::FILL_MAX],"ok":ok})
         })
         .collect();
     let clips: Vec<Value> = harness

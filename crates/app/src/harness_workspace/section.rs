@@ -17,10 +17,77 @@ use uuid::Uuid;
 pub(crate) use pcbcraft_chrome::theme::harness::FINDING as WARNING;
 use pcbcraft_chrome::theme::harness::{AMBER, COPPER, GOOD};
 /// The card width and the side of its drawing, in points.
-const CARD_WIDTH: f32 = 210.0;
+const CARD_WIDTH: f32 = 280.0;
 const DRAWING: f32 = 140.0;
 /// The height of one text row of the card, in points.
 const ROW: f32 = 18.0;
+/// The height of one wire dimension beside the drawing, and of the bundle dimension under it.
+const DIM_ROW: f32 = 13.0;
+const DIM_BAND: f32 = 30.0;
+/// The most wires that get a dimension of their own; the rest keep their hover text.
+const MAX_DIMS: usize = 20;
+/// How many characters of a verdict row fit one line of the card, in small print.
+const ROW_CHARS: usize = 46;
+
+/// A length in millimetres with at most one decimal and no trailing zero: `8`, `3.5`.
+fn short_mm(um: f64) -> String {
+    let text = format!("{:.1}", um / 1000.0);
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// One row per covering and clip of `reply`: the name, the value, the limit and the verdict in
+/// plain words, with whether it passes (`None` when the part states no limit).
+pub(super) fn verdict_rows(reply: &Value) -> Vec<(String, Option<bool>)> {
+    let bundle = short_mm(reply["bundle_um"].as_f64().unwrap_or(0.0));
+    let mut rows = Vec::new();
+    for covering in reply["coverings"].as_array().into_iter().flatten() {
+        let kind = covering["kind"].as_str().unwrap_or("covering").replace('_', " ");
+        let name = match covering["mpn"].as_str().filter(|mpn| !mpn.is_empty()) {
+            Some(mpn) => format!("{mpn} {kind}"),
+            None => kind[..1].to_uppercase() + &kind[1..],
+        };
+        let limits = |index: usize| covering["limits"][index].as_f64().unwrap_or(if index == 0 { 0.3 } else { 1.0 });
+        let text = match covering["fill"].as_f64() {
+            Some(fill) => {
+                let verdict = if fill > limits(1) {
+                    "too tight"
+                } else if fill < limits(0) {
+                    "too loose"
+                } else {
+                    "ok"
+                };
+                format!("{name}: fill {:.0} %, needs {:.0}-{:.0} % ({verdict})", fill * 100.0, limits(0) * 100.0, limits(1) * 100.0)
+            }
+            None => format!("{name}: no inner diameter, fill unknown"),
+        };
+        rows.push((text, covering["ok"].as_bool()));
+    }
+    for clip in reply["clips"].as_array().into_iter().flatten() {
+        let name = clip["designator"].as_str().unwrap_or("K?");
+        let range = |index: usize| clip["range_um"][index].as_f64().unwrap_or(0.0);
+        let text = match clip["ok"].as_bool() {
+            None => format!("Clip {name}: no bundle range, bundle {bundle} mm"),
+            Some(ok) => {
+                let verdict = if ok {
+                    "ok"
+                } else if reply["bundle_um"].as_f64().unwrap_or(0.0) < range(0) {
+                    "too small"
+                } else {
+                    "too big"
+                };
+                format!("Clip {name}: holds {}-{} mm, bundle {bundle} mm ({verdict})", short_mm(range(0)), short_mm(range(1)))
+            }
+        };
+        rows.push((text, clip["ok"].as_bool()));
+    }
+    rows
+}
+
+/// The height of the card's drawing for `wires` wires: the circles with a dimension row per wire
+/// beside them and the bundle dimension under them.
+fn drawing_height(wires: usize) -> f32 {
+    DRAWING.max(wires.min(MAX_DIMS) as f32 * DIM_ROW) + DIM_BAND
+}
 
 /// The view toggles of a Harness pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,10 +252,12 @@ pub(super) fn show_summary(ui: &mut Ui, row: Rect, text: &str) {
 
 /// The height of the card for `reply`, in points.
 fn card_height(reply: &Value) -> f32 {
-    let rows = |key: &str| reply[key].as_array().map_or(0, Vec::len);
-    let drawing = if reply["count"].as_u64().unwrap_or(0) > 0 { DRAWING + ROW } else { ROW };
+    let count = reply["count"].as_u64().unwrap_or(0) as usize;
+    let drawing = if count > 0 { drawing_height(count) + ROW } else { ROW };
+    // A long verdict row wraps: count the lines it takes.
+    let lines: usize = verdict_rows(reply).iter().map(|(text, _)| text.chars().count().div_ceil(ROW_CHARS).max(1)).sum();
     // Title row with the pin button, drawing and size row, dress rows, frame margins.
-    28.0 + drawing + (rows("coverings") + rows("clips")) as f32 * ROW + 20.0
+    28.0 + drawing + lines as f32 * ROW + 20.0
 }
 
 /// The card's rect in the corner of `area` that covers the least of `items` (the drawn nodes,
@@ -238,8 +307,10 @@ pub(super) fn placement(ctx: &egui::Context, drag: egui::Id, natural: Rect, orig
 }
 
 /// Paint the cross-section card of `reply` in `rect`: the packed wire circles (insulation,
-/// stripe ring, copper core) inside the dashed outer circle, the diameter and wire count, then
-/// each covering fill and clip range green inside the check limits and amber outside. `pinned`
+/// stripe ring, copper core) inside the dashed outer circle, the bundle diameter as a dimension
+/// with arrows under it (`harness.section.dim.bundle`) and each wire's outer diameter as a
+/// dimension with a leader beside it (`harness.section.dim.<wire>`), the wire count, then one
+/// row per covering and clip ([`verdict_rows`]) green inside the check limits and amber outside. `pinned`
 /// gives the pinned card its handles and an Unpin button. The title owns the drag; the active
 /// pinned card shows a focus border. Returns the clicked wire, pin or unpin.
 pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool, drag: egui::Id, focused: bool) -> Option<Action> {
@@ -276,17 +347,69 @@ pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool, dr
         if wires.is_empty() {
             ui.label("No wires pass through this segment.");
         } else {
-            let (drawing, _) = ui.allocate_exact_size(vec2(ui.available_width(), DRAWING), Sense::hover());
+            let (drawing, _) = ui.allocate_exact_size(vec2(ui.available_width(), drawing_height(wires.len())), Sense::hover());
             let diameter = reply["diameter_um"].as_f64().unwrap_or(1.0).max(1.0) as f32;
             let scale = (DRAWING - 12.0) / diameter;
-            let center = drawing.center();
+            // The circles keep the left of the drawing; the wire dimensions take the column beside them.
+            let center = pos2(drawing.left() + DRAWING / 2.0, drawing.top() + (drawing.height() - DIM_BAND) / 2.0);
+            let radius = diameter * scale / 2.0 + 3.0;
             let painter = ui.painter().with_clip_rect(drawing);
-            let outline: Vec<Pos2> =
-                (0..=64).map(|step| center + Vec2::angled(step as f32 / 64.0 * std::f32::consts::TAU) * (diameter * scale / 2.0 + 3.0)).collect();
+            let outline: Vec<Pos2> = (0..=64).map(|step| center + Vec2::angled(step as f32 / 64.0 * std::f32::consts::TAU) * radius).collect();
             painter.extend(Shape::dashed_line(&outline, Stroke::new(1.0, tokens.text), 4.0, 3.0));
-            for wire in &wires {
+            let small = super::style::small();
+            // A dimension text: painted, named for the accessibility tree and published.
+            let dimension = |ui: &mut Ui, at: Pos2, anchor: egui::Align2, text: String, handle: String| {
+                let rect = ui.painter().text(at, anchor, &text, small.clone(), tokens.text);
+                let response = ui.interact(rect, ui.scope_id().with(("harness_section_dim", &handle)), Sense::hover());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+                pcbcraft_chrome::automation::publish(ui, &response, handle);
+            };
+            // The bundle diameter: extension lines down from the dashed circle, arrows between them.
+            let line = Stroke::new(1.0, tokens.text_dim);
+            let (left, right, low) = (center.x - radius, center.x + radius, center.y + radius + 9.0);
+            for x in [left, right] {
+                painter.line_segment([pos2(x, center.y), pos2(x, low + 3.0)], line);
+            }
+            painter.line_segment([pos2(left, low), pos2(right, low)], line);
+            for (tip, back) in [(left, 5.0), (right, -5.0)] {
+                painter.add(Shape::convex_polygon(
+                    vec![pos2(tip, low), pos2(tip + back, low - 2.5), pos2(tip + back, low + 2.5)],
+                    tokens.text_dim,
+                    Stroke::NONE,
+                ));
+            }
+            dimension(
+                ui,
+                pos2(center.x, low + 3.0),
+                egui::Align2::CENTER_TOP,
+                format!("Ø {:.1}", reply["bundle_um"].as_f64().unwrap_or(f64::from(diameter)) / 1000.0),
+                format!("{prefix}.dim.bundle"),
+            );
+            // One dimension per wire, in the order the circles stand from the top, each with a leader.
+            let spot_of = |wire: &Value| {
                 let at = |index: usize| wire["at_um"][index].as_f64().unwrap_or(0.0) as f32 * scale;
-                let spot = center + vec2(at(0), -at(1));
+                center + vec2(at(0), -at(1))
+            };
+            let mut ordered: Vec<&Value> = wires.iter().collect();
+            ordered.sort_by(|a, b| spot_of(a).y.total_cmp(&spot_of(b).y).then(spot_of(a).x.total_cmp(&spot_of(b).x)));
+            let shown = ordered.len().min(MAX_DIMS);
+            let pitch = ((drawing.height() - DIM_BAND) / shown.max(1) as f32).min(2.0 * DIM_ROW);
+            let first = center.y - pitch * (shown as f32 - 1.0) / 2.0;
+            let column = drawing.left() + DRAWING + 10.0;
+            for (index, wire) in ordered.into_iter().take(MAX_DIMS).enumerate() {
+                let (spot, y) = (spot_of(wire), first + index as f32 * pitch);
+                let designator = wire["designator"].as_str().unwrap_or_default();
+                painter.line_segment([spot, pos2(column - 3.0, y)], line);
+                dimension(
+                    ui,
+                    pos2(column, y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{designator} Ø {:.1}", wire["od_um"].as_f64().unwrap_or(0.0) / 1000.0),
+                    format!("{prefix}.dim.{designator}"),
+                );
+            }
+            for wire in &wires {
+                let spot = spot_of(wire);
                 let radius = wire["od_um"].as_f64().unwrap_or(0.0) as f32 * scale / 2.0;
                 let core = wire["conductor_um"].as_f64().unwrap_or(0.0) as f32 * scale / 2.0;
                 let color = wire_color(wire["color"].as_str().unwrap_or_default());
@@ -301,8 +424,7 @@ pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool, dr
                 let hit = Rect::from_center_size(spot, Vec2::splat(2.0 * radius.max(4.0)));
                 let response =
                     ui.interact(hit, ui.scope_id().with(("harness_section_wire", designator)), Sense::click()).on_hover_text(designator.to_owned());
-                let handle =
-                    if pinned { format!("harness.section.pinned.{name}.wire.{designator}") } else { format!("harness.section.wire.{designator}") };
+                let handle = format!("{prefix}.wire.{designator}");
                 pcbcraft_chrome::automation::publish(ui, &response, handle);
                 if response.clicked() {
                     action = wire["id"].as_str().and_then(|id| Uuid::parse_str(id).ok()).map(|id| Action::Select(Some(id)));
@@ -314,19 +436,15 @@ pub(super) fn show_card(ui: &mut Ui, rect: Rect, reply: &Value, pinned: bool, dr
                 if wires.len() == 1 { "1 wire".to_owned() } else { format!("{} wires", wires.len()) }
             ));
         }
-        let verdict = |ok: &Value| match ok.as_bool() {
-            Some(true) => GOOD,
-            Some(false) => AMBER,
-            None => tokens.text,
-        };
-        for covering in reply["coverings"].as_array().into_iter().flatten() {
-            let what = covering["description"].as_str().filter(|text| !text.is_empty()).or(covering["kind"].as_str()).unwrap_or("Covering");
-            let fill = covering["fill"].as_f64().map_or("no fill".to_owned(), |fill| format!("fill {:.0} %", fill * 100.0));
-            ui.colored_label(verdict(&covering["ok"]), format!("{what} · {fill}"));
-        }
-        for clip in reply["clips"].as_array().into_iter().flatten() {
-            let mm = |index: usize| clip["range_um"][index].as_f64().unwrap_or(0.0) / 1000.0;
-            ui.colored_label(verdict(&clip["ok"]), format!("{} · {:.1}-{:.1} mm", clip["designator"].as_str().unwrap_or("Clip"), mm(0), mm(1)));
+        // Green passes, amber fails and says why; a part with no limit keeps the text colour.
+        for (number, (text, ok)) in verdict_rows(reply).into_iter().enumerate() {
+            let color = match ok {
+                Some(true) => GOOD,
+                Some(false) => AMBER,
+                None => tokens.text,
+            };
+            let row = ui.add(egui::Label::new(egui::RichText::new(text).font(super::style::small()).color(color)).wrap());
+            pcbcraft_chrome::automation::publish(ui, &row, format!("{prefix}.row.{number}"));
         }
     });
     action

@@ -1291,6 +1291,48 @@ fn section_card_circle_click_selects_the_wire_in_the_table() {
 }
 
 #[test]
+fn section_card_dimensions_the_bundle_and_each_wire_and_says_what_is_wrong() {
+    let mut h = two_wire_segment();
+    let shrink = json!({"library":"harness-basics","id":"heat-shrink-12","revision":1});
+    harness_edit(&mut h, "harness.dress", json!({"segment":"N1-N2","covering":{"part":shrink,"start_um":200_000,"end_um":800_000}}));
+    harness_edit(
+        &mut h,
+        "harness.dress",
+        json!({"segment":"N1-N2","clip":{"part":{"library":"harness-basics","id":"clip-fir-tree-8-12","revision":1},"at_um":500_000}}),
+    );
+    h.run();
+    // The bare end of N1-N2: a click on the heat shrink picks the covering, not the segment.
+    let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
+    command(&mut h, "ui.click", json!({"window":0,"target":{"x":x1 + (x2 - x1) * 0.1,"y":y1 + (y2 - y1) * 0.1}})).unwrap();
+    pump(&mut h);
+    let reply = command(&mut h, "harness.cross_section", json!({"harness":"Cable A","segment":"N1-N2"})).unwrap();
+    // One dimension for the bundle and one per wire, each with its diameter.
+    let mut dims = handles(&mut h, "harness.section.dim.");
+    dims.sort();
+    assert_eq!(dims, ["harness.section.dim.W1", "harness.section.dim.W2", "harness.section.dim.bundle"]);
+    let mm = |um: &Value| format!("{:.1}", um.as_f64().unwrap() / 1000.0);
+    h.get_by_label(&format!("Ø {}", mm(&reply["bundle_um"])));
+    for wire in reply["wires"].as_array().unwrap() {
+        h.get_by_label(&format!("{} Ø {}", wire["designator"].as_str().unwrap(), mm(&wire["od_um"])));
+    }
+    // The bundle dimension spans the dashed circle, under the wire circles.
+    let (bundle, wire) = (rect_of(&mut h, "harness.section.dim.bundle"), rect_of(&mut h, "harness.section.wire.W1"));
+    assert!(bundle.top() > wire.bottom(), "the bundle dimension {bundle:?} is under the circles {wire:?}");
+    // Each row says the value, the limit and the verdict in plain words.
+    let fill = reply["coverings"][0]["fill"].as_f64().unwrap() * 100.0;
+    let bundle_mm = reply["bundle_um"].as_f64().unwrap() / 1000.0;
+    h.get_by_label(&format!("Heat shrink: fill {fill:.0} %, needs 30-100 % (too loose)"));
+    h.get_by_label(&format!(
+        "Clip K1: holds 8-12 mm, bundle {} mm (too small)",
+        format!("{bundle_mm:.1}").trim_end_matches('0').trim_end_matches('.')
+    ));
+    assert_eq!(handles(&mut h, "harness.section.row.").len(), 2, "one row per covering and clip");
+    // Pinned, the card keeps its dimensions under its own names.
+    live_click(&mut h, "harness.section.pin");
+    assert_eq!(handles(&mut h, "harness.section.pinned.N1-N2.dim.").len(), 3);
+}
+
+#[test]
 fn section_card_moves_and_pinned_segment_refocuses_without_a_duplicate() {
     let mut h = two_wire_segment();
     select_n1_n2(&mut h);
