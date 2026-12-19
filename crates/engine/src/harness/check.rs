@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// How many rules the check runs.
-pub const RULES: usize = 14;
+pub const RULES: usize = 17;
 /// Contact part fields: the wire cross-section range in 0.001 mm² and the seal's wire OD range.
 const CROSS_SECTION_MIN: &str = "harness-basics:cross-section-min";
 const CROSS_SECTION_MAX: &str = "harness-basics:cross-section-max";
@@ -151,6 +151,7 @@ pub fn run(project: &Project, harness: &Harness, libraries: &Catalog) -> Vec<Fin
     pairs(harness, &mut report);
     nc_cavities(harness, &mut report);
     colors(harness, &mut report);
+    catalog_parts(project, harness, libraries, &mut report);
     let mut findings = report.0;
     findings.sort_by(|a, b| {
         a.severity.cmp(&b.severity).then_with(|| natural(&a.location, &b.location)).then(a.code.cmp(b.code)).then_with(|| a.message.cmp(&b.message))
@@ -166,6 +167,45 @@ pub fn reply(findings: &[Finding]) -> Value {
         "counts": {"error":count(Severity::Error),"warning":count(Severity::Warning),"info":count(Severity::Info)},
         "findings": findings.iter().map(Finding::json).collect::<Vec<_>>(),
     })
+}
+
+/// The catalog rules of a plug's part. `unresolved_part`: the part is not in the loaded
+/// libraries. `obsolete_part`: its lifecycle state is obsolete (an error) or deprecated (a
+/// warning). `not_a_mate`: the plug is mated with a board header that its housing, which names
+/// its mating headers, does not name.
+fn catalog_parts(project: &Project, harness: &Harness, libraries: &Catalog, report: &mut Report) {
+    use crate::library::sources::lifecycle::Disposition;
+    for plug in &harness.plugs {
+        let Some(part) = &plug.item.part else { continue };
+        let mut add = |code: &'static str, severity: Severity, message: String| {
+            report.add(code, severity, message, vec![plug.id], vec![plug.designator.clone()], plug.designator.clone());
+        };
+        let Ok(resolved) = libraries.resolve_part(&super::edit::part_key(part)) else {
+            let message = format!(
+                "{}'s part {}/{} r{} is not in the loaded libraries; the plug keeps its cavities and BOM text.",
+                plug.designator, part.library, part.id, part.revision
+            );
+            add("unresolved_part", Severity::Warning, message);
+            continue;
+        };
+        let name = &resolved.definition.name;
+        match super::catalog::lifecycle(libraries, resolved) {
+            Some(Disposition::Obsolete) => add("obsolete_part", Severity::Error, format!("{} uses {name}, which is obsolete.", plug.designator)),
+            Some(Disposition::Deprecated) => {
+                add("obsolete_part", Severity::Warning, format!("{} uses {name}, which is deprecated: not for new designs.", plug.designator));
+            }
+            _ => {}
+        }
+        if let Some(mate) = &plug.mates
+            && !super::catalog::mates(resolved).is_empty()
+            && let Some(mpn) = super::catalog::header_mpn(project, &mate.footprint)
+            && !super::catalog::names_mate(resolved, &mpn)
+        {
+            let message =
+                format!("{} ({name}) is mated with {} ({mpn}), which the housing does not name as a mating header.", plug.designator, mate.reference);
+            add("not_a_mate", Severity::Warning, message);
+        }
+    }
 }
 
 /// `unknown_color`: a wire colour or stripe that is not a colour code or name.

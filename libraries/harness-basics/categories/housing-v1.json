@@ -1,0 +1,13 @@
+{
+  "format": "pcbcraft-category/1",
+  "library": "harness-basics",
+  "id": "housing",
+  "revision": 1,
+  "name": "Connector housing",
+  "license": "MIT OR Apache-2.0",
+  "fields": {
+    "harness-basics:cavity-count": {"name": "Cavity count", "value_type": {"type": "integer", "minimum": 1, "maximum": 256}},
+    "harness-basics:cavity-plug": {"name": "Cavity plug", "value_type": {"type": "text"}},
+    "pcbcraft:pitch": {"name": "Pitch", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}}
+  }
+}

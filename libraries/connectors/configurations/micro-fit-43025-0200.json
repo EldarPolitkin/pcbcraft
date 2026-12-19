@@ -1,0 +1,95 @@
+{
+  "format": "pcbcraft-harness-part/1",
+  "part": {
+    "library": "connectors",
+    "id": "micro-fit-43025-0200",
+    "revision": 1
+  },
+  "drawing": {
+    "outline_um": [
+      [
+        0,
+        0
+      ],
+      [
+        3600,
+        0
+      ],
+      [
+        3600,
+        6600
+      ],
+      [
+        900,
+        6600
+      ],
+      [
+        0,
+        5700
+      ]
+    ],
+    "cavities": [
+      {
+        "name": "1",
+        "at_um": [
+          1800,
+          1800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "2",
+        "at_um": [
+          1800,
+          4800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      }
+    ]
+  },
+  "configurations": [
+    {
+      "name": "Standard",
+      "items": [
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "micro-fit-43030-0001",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "micro-fit",
+            "cross_section": [
+              200,
+              530
+            ]
+          }
+        },
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "micro-fit-43030-0004",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "micro-fit",
+            "cross_section": [
+              50,
+              135
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

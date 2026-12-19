@@ -62,6 +62,8 @@ pub(super) enum Commit {
     Rename(String),
     /// Run `harness.mate` on this plug with this board header and this pin map (null for 1:1).
     Mate(String, String, Value),
+    /// Open the Parts Catalog to change this plug's part (a terminal when the flag is set).
+    ChangePart(Uuid, bool),
     /// The typed text does not read as the field's value; show why.
     Refused(String),
 }
@@ -258,13 +260,23 @@ pub(super) fn body(ui: &mut Ui, harness: &Harness, selection: Option<Uuid>, mark
     if let Some(plug) = harness.plugs.iter().find(|plug| plug.id == id) {
         let kind = if plug.kind == PlugKind::Terminal { "Terminal".to_owned() } else { format!("Plug, {} cavities", plug.cavities.len()) };
         properties::identity(ui, &plug.designator, &kind);
+        let mut change = false;
         let mut fields = properties::group(ui, "Part", |ui| {
             let fields = part_rows(ui, draft, &plug.designator, &plug.item);
             if let Some(part) = &plug.item.part {
                 shown(ui, "Library part", format!("{}/{}", part.library, part.id));
             }
+            if !plug.item.ppn.is_empty() {
+                shown(ui, "PPN", plug.item.ppn.clone());
+            }
+            let response = pcbcraft_chrome::controls::small_button(ui, "Change part…");
+            pcbcraft_chrome::automation::publish(ui, &response, "harness.properties.change_part");
+            change = response.on_hover_text("Pick this plug's part in the Parts Catalog").clicked();
             fields
         });
+        if change {
+            return Some(Commit::ChangePart(plug.id, plug.kind == PlugKind::Terminal));
+        }
         properties::group(ui, "Drawing", |ui| {
             if plug.kind == PlugKind::Terminal {
                 let kinds = [

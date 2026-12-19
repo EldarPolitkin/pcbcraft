@@ -76,7 +76,7 @@ pub(crate) fn export_tagged(harness: &Harness, libraries: &Catalog, kind: &str, 
     }
     let table = |grid: crate::board::assembly::Grid| grid.file(title.clone(), params, 0).map(|file| Output { file, pages: None });
     match (kind, format) {
-        ("bom", _) => table(super::bom::grid(harness, libraries, params["grouped"].as_bool().unwrap_or(true))),
+        ("bom", _) => table(super::bom::grid(harness, libraries, params["grouped"].as_bool().unwrap_or(true), params["ppn"] == true)),
         ("cut_list", _) => table(cutlist::grid(harness)),
         ("loading_tables", "pdf") => pdf(title, tables::pages(harness, libraries)),
         ("loading_tables", _) => table(tables::grid(harness, libraries)),

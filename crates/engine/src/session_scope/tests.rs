@@ -201,7 +201,9 @@ fn catalog_reads_succeed_and_authoring_commands_are_refused() {
             | crate::BOM
             | crate::CHECK_BOM
             | crate::COMPARE_BOM
-            | crate::harness::commands::LIST => json!({}),
+            | crate::harness::commands::LIST
+            | crate::harness::commands::CATALOG => json!({}),
+            crate::harness::commands::MATING_PARTS => json!({"mpn":"none"}),
             crate::harness::commands::INSPECT
             | crate::harness::commands::BOM
             | crate::harness::commands::EXPORT

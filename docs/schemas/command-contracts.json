@@ -651,6 +651,9 @@
       "params": {
         "additionalProperties": false,
         "properties": {
+          "allow_obsolete": {
+            "type": "boolean"
+          },
           "cavities": {
             "oneOf": [
               {
@@ -669,6 +672,10 @@
                 "type": "array"
               }
             ]
+          },
+          "config": {
+            "maxLength": 200,
+            "type": "string"
           },
           "description": {
             "maxLength": 200,
@@ -710,6 +717,10 @@
             "maxLength": 200,
             "type": "string"
           },
+          "option": {
+            "maxLength": 200,
+            "type": "string"
+          },
           "part": {
             "additionalProperties": false,
             "properties": {
@@ -730,6 +741,16 @@
               "revision"
             ],
             "type": "object"
+          },
+          "position": {
+            "items": {
+              "maximum": 1000000000,
+              "minimum": -1000000000,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
           }
         },
         "required": [
@@ -1099,6 +1120,9 @@
             "minLength": 1,
             "type": "string"
           },
+          "ppn": {
+            "type": "boolean"
+          },
           "variant": {
             "maxLength": 200,
             "type": [
@@ -1110,6 +1134,108 @@
         "required": [
           "harness"
         ],
+        "type": "object"
+      }
+    },
+    "harness.catalog": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "filter": {
+            "additionalProperties": false,
+            "properties": {
+              "cavities_max": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cavities_min": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "family": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "gender": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "has_mate": {
+                "type": "boolean"
+              },
+              "has_options": {
+                "type": "boolean"
+              },
+              "library": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "manufacturer": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "pitch_um": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sealing": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "show_obsolete": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "kind": {
+            "enum": [
+              "housing",
+              "contact",
+              "wire"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "offset": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "part": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "library": {
+                "type": "string"
+              },
+              "revision": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "library",
+              "id",
+              "revision"
+            ],
+            "type": "object"
+          },
+          "query": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [],
         "type": "object"
       }
     },
@@ -1515,6 +1641,9 @@
             ],
             "type": "string"
           },
+          "ppn": {
+            "type": "boolean"
+          },
           "variant": {
             "maxLength": 200,
             "type": [
@@ -1919,6 +2048,55 @@
         "type": "object"
       }
     },
+    "harness.mating_parts": {
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "footprint": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "harness": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "mpn": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "part": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "library": {
+                "type": "string"
+              },
+              "revision": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "library",
+              "id",
+              "revision"
+            ],
+            "type": "object"
+          },
+          "plug": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
     "harness.move_connections": {
       "params": {
         "additionalProperties": false,
@@ -1956,6 +2134,13 @@
       "params": {
         "additionalProperties": false,
         "properties": {
+          "allow_obsolete": {
+            "type": "boolean"
+          },
+          "config": {
+            "maxLength": 200,
+            "type": "string"
+          },
           "designator": {
             "maxLength": 200,
             "type": "string"
@@ -1973,6 +2158,31 @@
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
+          },
+          "option": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "part": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "library": {
+                "type": "string"
+              },
+              "revision": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "library",
+              "id",
+              "revision"
+            ],
+            "type": "object"
           }
         },
         "required": [

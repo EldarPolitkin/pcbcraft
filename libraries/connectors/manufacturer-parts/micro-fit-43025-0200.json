@@ -1,0 +1,21 @@
+{
+  "format": "pcbcraft-manufacturer-part/1",
+  "library": "connectors",
+  "id": "micro-fit-43025-0200",
+  "revision": 1,
+  "name": "Molex 43025-0200",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft connectors, facts from the maker's public datasheet",
+    "locator": "libraries/connectors"
+  },
+  "manufacturer": "Molex",
+  "mpn": "43025-0200",
+  "part": {
+    "library": "connectors",
+    "id": "micro-fit-43025-0200",
+    "revision": 1
+  },
+  "datasheet": "https://www.molex.com/en-us/products/part-detail/430250200"
+}

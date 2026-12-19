@@ -51,6 +51,25 @@ pub fn wire_spec(libraries: &Catalog, reference: &DefinitionRef) -> Result<WireS
     Ok(WireSpec { item: ItemPart { part: Some(reference.clone()), description, ..ItemPart::default() }, gauge, od_um })
 }
 
+/// The insulation material field of a wire spec, a choice.
+pub const INSULATION: &str = "harness-basics:insulation";
+
+/// The wire columns of a `harness.catalog` row of the wire spec `part`: its gauge in AWG or its
+/// cross-section in 0.001 mm2, its outer diameter and its insulation.
+pub(crate) fn wire_fields(part: &crate::library::sources::ResolvedPart) -> Vec<(&'static str, serde_json::Value)> {
+    use serde_json::json;
+    let integer = |field: &str| match part.definition.fixed_parameters.get(field) {
+        Some(Value::Integer { value }) => Some(*value),
+        _ => None,
+    };
+    vec![
+        ("gauge_awg", json!(integer(GAUGE_AWG))),
+        ("cross_section_milli", json!(integer(CROSS_SECTION))),
+        ("od_um", json!(super::catalog::length_um(part, OUTER_DIAMETER))),
+        ("insulation", json!(super::catalog::text(part, INSULATION))),
+    ]
+}
+
 /// The inner diameter a covering part covers up to, a length in metres.
 pub const INNER_DIAMETER_MAX: &str = "harness-basics:inner-diameter-max";
 /// A covering part's wall thickness, a length in metres.

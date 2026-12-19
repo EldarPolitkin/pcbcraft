@@ -1,10 +1,10 @@
 //! Harness edits and reads through the shared session: one revision check, one undo step.
 use super::{
     commands::{
-        ADD_ACCESSORY, ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, AUTO_LAYOUT, BOM, CAVITY_LOADS,
-        CHECK, CREATE, CROSS_SECTION, DELETE, DELETE_ITEMS, DRESS, EXPORT, FIT_SEGMENT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, MATE,
-        MAX_UM, MOVE_CONNECTIONS, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_VARIANT,
-        SET_WAYPOINTS, SPLIT_SEGMENT, SPLIT_WIRE, SYNC_BOARDS, TRACE,
+        ADD_ACCESSORY, ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, AUTO_LAYOUT, BOM, CATALOG,
+        CAVITY_LOADS, CHECK, CREATE, CROSS_SECTION, DELETE, DELETE_ITEMS, DRESS, EXPORT, FIT_SEGMENT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ,
+        INSPECT, MATE, MATING_PARTS, MAX_UM, MOVE_CONNECTIONS, PLUG_FROM_BOARD, RELEASE, RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM,
+        SET_SIGNALS, SET_VARIANT, SET_WAYPOINTS, SPLIT_SEGMENT, SPLIT_WIRE, SYNC_BOARDS, TRACE,
     },
     model::{
         Accessory, Cavity, Clip, Covering, CoveringKind, End, Gauge, GroupKind, Harness, ItemPart, Label, LabelOn, Length, LengthSource,
@@ -122,7 +122,7 @@ pub(super) fn check_free(harness: &Harness, end: &End, except: Option<Uuid>) -> 
 }
 
 /// Build a new plug from `harness.add_plug` parameters.
-fn new_plug(harness: &Harness, params: &Value) -> Result<Plug, CommandError> {
+fn new_plug(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Plug, CommandError> {
     if harness.plugs.len() >= MAX_ITEMS {
         return Err(CommandError::CapExceeded(format!("A harness keeps at most {MAX_ITEMS} plugs.")));
     }
@@ -130,11 +130,32 @@ fn new_plug(harness: &Harness, params: &Value) -> Result<Plug, CommandError> {
         Some("terminal") => PlugKind::Terminal,
         _ => PlugKind::Connector,
     };
-    let names: Vec<String> = match &params["cavities"] {
-        Value::Null => vec!["1".into()],
-        Value::Array(names) => names.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
-        count => (1..=count.as_u64().unwrap_or(1).min(MAX_CAVITIES as u64)).map(|n| n.to_string()).collect(),
+    // A catalog part gives its cavities and its sourcing text. A caller that names the cavities
+    // itself, with no option or configuration, keeps the plain part reference of before the
+    // catalog; only a count other than the part's is refused.
+    let asks = ["option", "config", "allow_obsolete"].iter().any(|name| !params[*name].is_null());
+    let reference = if params["part"].is_null() { None } else { Some(part(&params["part"])?) };
+    let picked = match &reference {
+        Some(reference) if params["cavities"].is_null() || asks => Some(super::catalog::pick(libraries, reference, params)?),
+        _ => None,
     };
+    let names: Vec<String> = match (&params["cavities"], &picked) {
+        (Value::Null, Some(picked)) => picked.cavities.clone(),
+        (Value::Null, None) => vec!["1".into()],
+        (Value::Array(names), _) => names.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        (count, _) => (1..=count.as_u64().unwrap_or(1).min(MAX_CAVITIES as u64)).map(|n| n.to_string()).collect(),
+    };
+    let of_part = match (&picked, &reference) {
+        (Some(picked), _) => Some(picked.cavities.len()),
+        (None, Some(reference)) => super::catalog::connector(libraries, reference).ok().map(|part| super::catalog::cavity_names(part).len()),
+        (None, None) => None,
+    };
+    if let Some(count) = of_part.filter(|count| *count != names.len() && kind == PlugKind::Connector) {
+        return Err(refuse(
+            "harness.conflicting_params",
+            format!("The part has {count} cavities and `cavities` asks for {}; give the part alone.", names.len()),
+        ));
+    }
     if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
         return Err(refuse("harness.invalid_cavities", "Cavity names must be unique.".into()));
     }
@@ -158,12 +179,22 @@ fn new_plug(harness: &Harness, params: &Value) -> Result<Plug, CommandError> {
             nc: false,
         })
         .collect();
-    let item = ItemPart {
-        part: if params["part"].is_null() { None } else { Some(part(&params["part"])?) },
-        description: text(params, "description"),
-        manufacturer: text(params, "manufacturer"),
-        mpn: text(params, "mpn"),
-        ..ItemPart::default()
+    // Typed text wins over what the part gives.
+    let typed = |name: &str, from_part: String| Some(text(params, name)).filter(|text| !text.is_empty()).unwrap_or(from_part);
+    let item = match picked {
+        Some(picked) => ItemPart {
+            description: typed("description", picked.item.description.clone()),
+            manufacturer: typed("manufacturer", picked.item.manufacturer.clone()),
+            mpn: typed("mpn", picked.item.mpn.clone()),
+            ..picked.item
+        },
+        None => ItemPart {
+            part: if params["part"].is_null() { None } else { Some(part(&params["part"])?) },
+            description: text(params, "description"),
+            manufacturer: text(params, "manufacturer"),
+            mpn: text(params, "mpn"),
+            ..ItemPart::default()
+        },
     };
     Ok(Plug {
         id: crate::fresh_id()?,
@@ -173,7 +204,7 @@ fn new_plug(harness: &Harness, params: &Value) -> Result<Plug, CommandError> {
         cavities,
         mates: None,
         accessories: Vec::new(),
-        position: None,
+        position: if params["position"].is_null() { None } else { Some(point(&params["position"])?) },
         terminal_kind: None,
         rotation: 0,
         card_width: None,
@@ -243,9 +274,56 @@ fn field_text(name: &str, value: &Value) -> Result<String, CommandError> {
 }
 
 /// Apply `harness.set_item` fields to one plug.
-fn set_plug(harness: &Harness, mut plug: Plug, fields: &Map<String, Value>) -> Result<Plug, CommandError> {
+fn set_plug(harness: &Harness, libraries: &Catalog, mut plug: Plug, fields: &Map<String, Value>) -> Result<Plug, CommandError> {
+    // A part change with `option` or `adopt_cavities` is a catalog pick: the plug takes the
+    // part's sourcing text and, when asked, its cavities. A wired cavity is never lost.
+    let option = fields.get("option").filter(|option| !option.is_null());
+    let adopt = fields.get("adopt_cavities").is_some_and(|adopt| *adopt == Value::Bool(true));
+    if option.is_some() || adopt {
+        let reference = match fields.get("part").filter(|part| !part.is_null()) {
+            Some(value) => part(value)?,
+            None => plug
+                .item
+                .part
+                .clone()
+                .ok_or_else(|| refuse("harness.unknown_part", format!("{} has no part to take an option from.", plug.designator)))?,
+        };
+        let picked = super::catalog::pick(libraries, &reference, &json!({"option":option,"allow_obsolete":fields.get("allow_obsolete")}))?;
+        plug.item = ItemPart { config: plug.item.config.clone(), ..picked.item };
+        if adopt {
+            if let Some(lost) = plug.cavities.iter().find(|cavity| {
+                !picked.cavities.contains(&cavity.name) && cavity.name != SHELL && harness.wire_on(plug.id, &cavity.name, None).is_some()
+            }) {
+                return Err(refuse(
+                    "harness.cavity_in_use",
+                    format!("{}:{} holds a wire and the new part has no cavity {}; move the wire first.", plug.designator, lost.name, lost.name),
+                ));
+            }
+            let shell = plug.cavities.iter().find(|cavity| cavity.name == SHELL).cloned();
+            let kept = std::mem::take(&mut plug.cavities);
+            plug.cavities = picked
+                .cavities
+                .iter()
+                .map(|name| {
+                    kept.iter().find(|cavity| cavity.name == *name).cloned().unwrap_or(Cavity {
+                        name: name.clone(),
+                        label: String::new(),
+                        contact: None,
+                        plugged: false,
+                        nc: false,
+                    })
+                })
+                .chain(shell)
+                .collect();
+            if let Some(mate) = plug.mates.as_mut() {
+                mate.pin_map.retain(|cavity, _| picked.cavities.contains(cavity));
+            }
+        }
+    }
     for (name, value) in fields {
         match name.as_str() {
+            "option" | "adopt_cavities" | "allow_obsolete" => {}
+            "part" if option.is_some() || adopt => {}
             "designator" => {
                 let designator = field_text(name, value)?;
                 check_designator(harness, &designator, Some(plug.id))?;
@@ -589,7 +667,7 @@ fn set_item(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Ha
         }
     } else if let Some(plug) = harness.plug(reference) {
         super::wiring::check_unlocked(harness, &[plug.id])?;
-        let changed = set_plug(harness, plug.clone(), fields)?;
+        let changed = set_plug(harness, libraries, plug.clone(), fields)?;
         if let Some(slot) = next.plugs.iter_mut().find(|item| item.id == plug.id) {
             *slot = changed;
         }
@@ -1210,13 +1288,41 @@ pub(crate) fn header(project: &Project, reference: &str) -> Result<Header, Comma
 
 /// The harness after `harness.plug_from_board`: a connector with one cavity per pad, labelled
 /// by the pad nets and mated pad to pad.
-fn plug_from_board(harness: &Harness, project: &Project, params: &Value) -> Result<Harness, CommandError> {
+fn plug_from_board(harness: &Harness, project: &Project, libraries: &Catalog, params: &Value) -> Result<Harness, CommandError> {
     let header = header(project, params["footprint"].as_str().unwrap_or_default())?;
+    if !params["part"].is_null() {
+        // A catalog housing: it must name this header as a mate. Cavity N meets pad N; a pad
+        // with no cavity of its name, such as a retention tab, gets none.
+        let reference = part(&params["part"])?;
+        let housing = super::catalog::connector(libraries, &reference)?;
+        let mpn = super::catalog::header_mpn(project, &header.id).unwrap_or_default();
+        if !super::catalog::names_mate(housing, &mpn) {
+            return Err(refuse(
+                "harness.not_a_mate",
+                format!("{} does not name {} ({mpn}) as a mating header.", housing.definition.name, header.reference),
+            ));
+        }
+        let mut fields = json!({"kind":"connector","part":params["part"],"designator":params["designator"]});
+        for name in ["option", "config", "allow_obsolete"] {
+            fields[name] = params[name].clone();
+        }
+        let mut plug = new_plug(harness, libraries, &fields)?;
+        let pin_map = linked_map(&plug, &header);
+        for cavity in &mut plug.cavities {
+            if let Some((_, net)) = header.pads.iter().find(|(pad, _)| *pad == cavity.name) {
+                cavity.label = net.clone();
+            }
+        }
+        plug.mates = Some(Mate { board: header.board, footprint: header.id, reference: header.reference, pin_map });
+        let mut next = harness.clone();
+        next.plugs.push(plug);
+        return Ok(next);
+    }
     if header.pads.len() > MAX_CAVITIES || header.pads.iter().any(|(number, _)| !valid_designator(number)) {
         return Err(refuse("harness.invalid_cavities", format!("{} has pads a plug cannot name as cavities.", header.reference)));
     }
     let (names, labels): (Vec<_>, Vec<_>) = header.pads.iter().cloned().unzip();
-    let mut plug = new_plug(harness, &json!({"kind":"connector","cavities":names,"labels":labels,"designator":params["designator"]}))?;
+    let mut plug = new_plug(harness, libraries, &json!({"kind":"connector","cavities":names,"labels":labels,"designator":params["designator"]}))?;
     let pin_map = names.iter().map(|name| (name.clone(), name.clone())).collect();
     plug.mates = Some(Mate { board: header.board, footprint: header.id, reference: header.reference, pin_map });
     let mut next = harness.clone();
@@ -1224,8 +1330,29 @@ fn plug_from_board(harness: &Harness, project: &Project, params: &Value) -> Resu
     Ok(next)
 }
 
-/// The harness after `harness.mate`. Without a pin map, cavity n meets pad n and the counts must match.
-fn mate(harness: &Harness, project: &Project, params: &Value) -> Result<Harness, CommandError> {
+/// The pin map of a linked pair: each cavity meets the pad of its own name; other pads get none.
+fn linked_map(plug: &Plug, header: &Header) -> BTreeMap<String, String> {
+    plug.cavities
+        .iter()
+        .filter(|cavity| header.pads.iter().any(|(pad, _)| *pad == cavity.name))
+        .map(|cavity| (cavity.name.clone(), cavity.name.clone()))
+        .collect()
+}
+
+/// Whether the housing part of `plug` names the board header `header` as a mate.
+pub(crate) fn linked(project: &Project, libraries: &Catalog, plug: &Plug, footprint: &str) -> bool {
+    let Some(housing) = plug.item.part.as_ref().and_then(|part| libraries.resolve_part(&part_key(part)).ok()) else { return false };
+    super::catalog::header_mpn(project, footprint).is_some_and(|mpn| super::catalog::names_mate(housing, &mpn))
+}
+
+/// The library key of a harness part reference.
+pub(crate) fn part_key(part: &crate::netlist::DefinitionRef) -> crate::library::parts::Reference {
+    crate::library::parts::Reference { library: part.library.clone(), id: part.id.clone(), revision: part.revision }
+}
+
+/// The harness after `harness.mate`. Without a pin map, a plug whose housing names the header as
+/// a mate maps by cavity name; else cavity n meets pad n and the counts must match.
+fn mate(harness: &Harness, project: &Project, libraries: &Catalog, params: &Value) -> Result<Harness, CommandError> {
     let reference = params["plug"].as_str().unwrap_or_default();
     let plug = harness.plug(reference).ok_or_else(|| refuse("harness.unknown_item", format!("No plug {reference} in this harness.")))?;
     let header = header(project, params["footprint"].as_str().unwrap_or_default())?;
@@ -1244,6 +1371,7 @@ fn mate(harness: &Harness, project: &Project, params: &Value) -> Result<Harness,
             }
             pin_map
         }
+        None if linked(project, libraries, plug, &header.id) && !linked_map(plug, &header).is_empty() => linked_map(plug, &header),
         None if plug.cavities.len() == header.pads.len() => {
             plug.cavities.iter().zip(&header.pads).map(|(cavity, (pad, _))| (cavity.name.clone(), pad.clone())).collect()
         }
@@ -1363,7 +1491,7 @@ impl Session {
                 let mut next = match command {
                     ADD_PLUG => {
                         let mut next = harness.clone();
-                        next.plugs.push(new_plug(harness, params)?);
+                        next.plugs.push(new_plug(harness, &self.libraries, params)?);
                         next
                     }
                     ADD_WIRE => {
@@ -1373,8 +1501,8 @@ impl Session {
                     }
                     SET_ITEM => set_item(harness, &self.libraries, params)?,
                     ADD_ACCESSORY => add_accessory(harness, params)?,
-                    PLUG_FROM_BOARD => plug_from_board(harness, original, params)?,
-                    MATE => mate(harness, original, params)?,
+                    PLUG_FROM_BOARD => plug_from_board(harness, original, &self.libraries, params)?,
+                    MATE => mate(harness, original, &self.libraries, params)?,
                     GROUP => group(harness, params)?,
                     ADD_SPLICE => add_splice(harness, params)?,
                     SET_CAVITY => set_cavity(harness, params)?,
@@ -1421,6 +1549,16 @@ impl Session {
     /// `harness.review_boards` (the board changes), `harness.cross_section` (one segment's packed
     /// wires) or `harness.cavity_loads` (each plug's configured loads), with the session revision.
     pub(crate) fn harness_query(&self, command: &str, params: &Value) -> Result<Value, CommandError> {
+        if matches!(command, CATALOG | MATING_PARTS) {
+            // The catalog is the loaded libraries; only the board lookups of a mate need a project.
+            let mut reply = if command == CATALOG {
+                super::catalog::reply(&self.libraries, params)?
+            } else {
+                super::catalog::mating(&self.libraries, self.project.as_deref(), params)?
+            };
+            reply["revision"] = json!(self.revision());
+            return Ok(reply);
+        }
         let project = self.open_project()?;
         if matches!(command, TRACE | REVIEW_BOARDS) {
             let harness = project.harness(resolve(project, params)?).ok_or_else(|| CommandError::InvalidParams("Unknown harness.".into()))?;
@@ -1479,8 +1617,12 @@ impl Session {
                 }
                 return Ok(reply);
             }
-            let grid =
-                super::bom::grid(&super::variant::chosen(harness.clone(), params)?, &self.libraries, params["grouped"].as_bool().unwrap_or(true));
+            let grid = super::bom::grid(
+                &super::variant::chosen(harness.clone(), params)?,
+                &self.libraries,
+                params["grouped"].as_bool().unwrap_or(true),
+                params["ppn"] == true,
+            );
             return Ok(json!({"revision":self.revision(),"columns":grid.header,"rows":grid.rows}));
         }
         if command == INSPECT {

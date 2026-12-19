@@ -113,12 +113,18 @@ fn quantity(milli: i64) -> String {
 
 /// The BOM table of `harness`, reading housing parts from `libraries`: one row per group of equal
 /// items when `grouped`, else one row per designator.
-pub(crate) fn grid(harness: &Harness, libraries: &Catalog, grouped: bool) -> Grid {
+/// With `ppn`, one more column after MPN holds each row's internal part number.
+pub(crate) fn grid(harness: &Harness, libraries: &Catalog, grouped: bool, ppn: bool) -> Grid {
     let mut groups = Groups::new();
     // Per part: one entry per group key and designator, in first-seen order until sorted.
     let mut parts: Vec<(Key, Row)> = Vec::new();
+    // The internal part number of each row key: the first one an item of the row states.
+    let mut numbers: BTreeMap<Key, String> = BTreeMap::new();
     let mut add = |description: String, unit: &str, item: &ItemPart, milli: i64, designator: &str| {
         let key = (description, unit.to_owned(), item.manufacturer.clone(), item.mpn.clone());
+        if !item.ppn.is_empty() {
+            numbers.entry(key.clone()).or_insert_with(|| item.ppn.clone());
+        }
         let (total, designators) = if grouped {
             groups.entry(key).or_default()
         } else {
@@ -201,10 +207,16 @@ pub(crate) fn grid(harness: &Harness, libraries: &Catalog, grouped: bool) -> Gri
         .enumerate()
         .map(|(index, ((description, unit, manufacturer, mpn), (total, mut designators)))| {
             designators.sort_by(|a, b| natural(a, b));
-            vec![(index + 1).to_string(), description, quantity(total), unit, designators.join(", "), manufacturer, mpn]
+            let number = numbers.get(&(description.clone(), unit.clone(), manufacturer.clone(), mpn.clone())).cloned().unwrap_or_default();
+            let mut row = vec![(index + 1).to_string(), description, quantity(total), unit, designators.join(", "), manufacturer, mpn];
+            if ppn {
+                row.push(number);
+            }
+            row
         })
         .collect();
-    Grid { header: COLUMNS.iter().map(|&column| column.to_owned()).collect(), rows }
+    let header = COLUMNS.iter().copied().chain(ppn.then_some("PPN")).map(str::to_owned).collect();
+    Grid { header, rows }
 }
 
 #[cfg(test)]

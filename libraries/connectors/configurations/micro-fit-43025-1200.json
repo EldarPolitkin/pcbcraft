@@ -1,0 +1,185 @@
+{
+  "format": "pcbcraft-harness-part/1",
+  "part": {
+    "library": "connectors",
+    "id": "micro-fit-43025-1200",
+    "revision": 1
+  },
+  "drawing": {
+    "outline_um": [
+      [
+        0,
+        0
+      ],
+      [
+        18600,
+        0
+      ],
+      [
+        18600,
+        6600
+      ],
+      [
+        900,
+        6600
+      ],
+      [
+        0,
+        5700
+      ]
+    ],
+    "cavities": [
+      {
+        "name": "1",
+        "at_um": [
+          1800,
+          1800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "2",
+        "at_um": [
+          4800,
+          1800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "3",
+        "at_um": [
+          7800,
+          1800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "4",
+        "at_um": [
+          10800,
+          1800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "5",
+        "at_um": [
+          13800,
+          1800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "6",
+        "at_um": [
+          16800,
+          1800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "7",
+        "at_um": [
+          1800,
+          4800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "8",
+        "at_um": [
+          4800,
+          4800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "9",
+        "at_um": [
+          7800,
+          4800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "10",
+        "at_um": [
+          10800,
+          4800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "11",
+        "at_um": [
+          13800,
+          4800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      },
+      {
+        "name": "12",
+        "at_um": [
+          16800,
+          4800
+        ],
+        "d_um": 1650,
+        "size": "micro-fit"
+      }
+    ]
+  },
+  "configurations": [
+    {
+      "name": "Standard",
+      "items": [
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "micro-fit-43030-0001",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "micro-fit",
+            "cross_section": [
+              200,
+              530
+            ]
+          }
+        },
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "micro-fit-43030-0004",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "micro-fit",
+            "cross_section": [
+              50,
+              135
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

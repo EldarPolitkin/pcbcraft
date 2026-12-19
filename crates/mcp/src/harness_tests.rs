@@ -5,9 +5,9 @@ use crate::{live::call_editor, net_registry_tests::OpenEditor};
 use pcbcraft_engine::{
     Session,
     harness::commands::{
-        ADD_ACCESSORY, ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CHECK, CREATE, DELETE,
-        DELETE_ITEMS, DRESS, EXPORT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE, PLUG_FROM_BOARD, RELEASE, RENAME,
-        REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_VARIANT, SYNC_BOARDS, TRACE,
+        ADD_ACCESSORY, ADD_INLINE, ADD_NODE, ADD_NOTE, ADD_PLUG, ADD_SEGMENT, ADD_SPLICE, ADD_VARIANT, ADD_WIRE, BOM, CATALOG, CHECK, CREATE, DELETE,
+        DELETE_ITEMS, DRESS, EXPORT, FRAME, GROUP, IMPORT_FROMTO, IMPORT_WIREVIZ, INSPECT, LIST, MATE, MATING_PARTS, PLUG_FROM_BOARD, RELEASE,
+        RENAME, REVIEW_BOARDS, ROUTE_WIRE, SET_CAVITY, SET_ITEM, SET_SIGNALS, SET_VARIANT, SYNC_BOARDS, TRACE,
     },
 };
 use serde_json::{Value, json};
@@ -267,7 +267,7 @@ fn harness_check_share_live_and_headless_behavior() {
     let report = live(&mut editor, CHECK, json!({"harness":"Lead"}));
     let other = headless(&mut backend, CHECK, json!({"harness":"Lead"}));
     assert_eq!((&report["findings"], &report["counts"]), (&other["findings"], &other["counts"]));
-    assert_eq!(report["rules"], 14);
+    assert_eq!(report["rules"], 17);
     assert_eq!(report["counts"]["error"], 1, "{report}");
     assert_eq!(report["findings"][0]["code"], "open_end");
     assert_eq!(report["findings"][0]["location"], "X1:1");
@@ -667,7 +667,7 @@ fn every_harness_command_is_a_live_mcp_tool() {
     let live_catalog = call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap();
     let live_ids: Vec<&str> = live_catalog.as_array().unwrap().iter().filter_map(|entry| entry["id"].as_str()).collect();
     let harness: Vec<&str> = pcbcraft_engine::catalog().iter().map(|command| command.id).filter(|id| id.starts_with("harness.")).collect();
-    assert_eq!(harness.len(), 42, "{harness:?}");
+    assert_eq!(harness.len(), 44, "{harness:?}");
     for id in harness {
         assert!(!pcbcraft_engine::headless_only(id), "{id} is headless only");
         assert!(live_ids.contains(&id), "{id} missing from the live catalog");
@@ -761,4 +761,47 @@ fn harness_wiring_view_items_share_live_and_headless_behavior() {
     }
     call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
     assert!(live(&mut editor, INSPECT, json!({"harness":"Lead"}))["harness"].get("frames").is_none(), "one frame is one undo step");
+}
+
+/// The connector catalog reads the same on a live editor and headless, with no project open on
+/// either: a search finds the bundled 2x4 Micro-Fit housing and its header finds it back. A plug
+/// placed from that part takes its cavities, maker and MPN in one undo step, and its BOM line
+/// carries the MPN.
+#[test]
+fn harness_catalog_share_live_and_headless_behavior() {
+    let mut backend = Headless::default();
+    let mut editor = OpenEditor { session: Session::default(), blocked: false };
+    let search = json!({"query":"Micro-Fit 2x4","kind":"housing"});
+    let found = live(&mut editor, CATALOG, search.clone());
+    assert_eq!(found, headless(&mut backend, CATALOG, search), "one catalog on both hosts, with no project open");
+    assert_eq!(found["total"], 1, "{found}");
+    let row = &found["rows"][0];
+    assert_eq!((&row["cavities"], &row["rows"], &row["pitch_um"]), (&json!(8), &json!(2), &json!(3000)));
+    assert_eq!((&row["options"][0]["manufacturer"], &row["options"][0]["mpn"]), (&json!("Molex"), &json!("43025-0800")));
+    let part = row["part"].clone();
+    let mates = json!({"mpn":"43045-0812"});
+    let housings = live(&mut editor, MATING_PARTS, mates.clone());
+    assert_eq!(housings, headless(&mut backend, MATING_PARTS, mates));
+    assert_eq!(housings["mates"][0]["part"], part);
+    let face = live(&mut editor, CATALOG, json!({"part":part}))["part"]["face"].clone();
+    assert_eq!((face["cavities"].as_array().unwrap().len(), &face["source"]), (8, &json!("part")));
+
+    editor.session.apply("project.new", &json!({})).unwrap();
+    let revision = editor.session.revision();
+    live(&mut editor, CREATE, json!({"name":"Lead","expected_revision":revision}));
+    let before = editor.session.revision();
+    live(&mut editor, ADD_PLUG, json!({"harness":"Lead","kind":"connector","part":part,"config":"Standard","expected_revision":before}));
+    assert_eq!(editor.session.revision(), before + 1, "one history entry");
+    let plug = live(&mut editor, INSPECT, json!({"harness":"Lead"}))["harness"]["plugs"][0].clone();
+    assert_eq!(plug["cavities"].as_array().unwrap().len(), 8);
+    assert_eq!((&plug["item"]["manufacturer"], &plug["item"]["mpn"]), (&json!("Molex"), &json!("43025-0800")));
+    let bom = live(&mut editor, BOM, json!({"harness":"Lead"}));
+    assert!(bom["rows"].as_array().unwrap().iter().any(|row| row.as_array().unwrap().contains(&json!("43025-0800"))), "{bom}");
+    live(&mut editor, "edit.undo", json!({}));
+    assert!(live(&mut editor, INSPECT, json!({"harness":"Lead"}))["harness"].get("plugs").is_none(), "one undo removes the plug");
+    let stale = call_editor(
+        &mut editor,
+        &json!({"method":"engine.execute","params":{"command":ADD_PLUG,"inspect":false,"params":{"harness":"Lead","kind":"connector","part":part,"expected_revision":0}}}),
+    );
+    assert!(stale.is_err(), "a stale revision is refused");
 }

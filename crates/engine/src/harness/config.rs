@@ -21,9 +21,13 @@ use uuid::Uuid;
 /// The format id of a harness part sidecar.
 pub const FORMAT: &str = "pcbcraft-harness-part/1";
 
-/// The bundled sidecars, by library.
+/// The bundled sidecars: every `configurations/*.json` of the bundled libraries, embedded by the
+/// build script.
 // shortcut: only bundled libraries carry sidecars; read them from user libraries when the part format gains a configurations block.
-const BUNDLED: &[&str] = &[include_str!("../../../../libraries/harness-basics/configurations/housing-sealed-4.json")];
+mod bundled_sidecars {
+    include!(concat!(env!("OUT_DIR"), "/bundled_sidecars.rs"));
+}
+use bundled_sidecars::SIDECARS as BUNDLED;
 
 /// What an accessory of a configuration is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -187,6 +191,16 @@ fn described(libraries: &Catalog, item: &ItemPart) -> ItemPart {
         if let Ok(resolved) = libraries.resolve_part(&key) {
             item.description = resolved.definition.description.clone().unwrap_or_else(|| resolved.definition.name.clone());
         }
+    }
+    // A part with one orderable option is ordered by it, so the row carries its MPN and PPN.
+    if item.mpn.is_empty()
+        && let Some(part) = &item.part
+        && let Ok(resolved) = libraries.resolve_part(&super::edit::part_key(part))
+        && let [option] = super::catalog::options(libraries, resolved).as_slice()
+    {
+        item.manufacturer = option.manufacturer.clone();
+        item.mpn = option.mpn.clone();
+        item.ppn = super::catalog::ppn(option);
     }
     item
 }

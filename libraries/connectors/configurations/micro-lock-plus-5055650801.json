@@ -1,0 +1,131 @@
+{
+  "format": "pcbcraft-harness-part/1",
+  "part": {
+    "library": "connectors",
+    "id": "micro-lock-plus-5055650801",
+    "revision": 1
+  },
+  "drawing": {
+    "outline_um": [
+      [
+        0,
+        0
+      ],
+      [
+        10250,
+        0
+      ],
+      [
+        10250,
+        1500
+      ],
+      [
+        375,
+        1500
+      ],
+      [
+        0,
+        1125
+      ]
+    ],
+    "cavities": [
+      {
+        "name": "1",
+        "at_um": [
+          750,
+          750
+        ],
+        "d_um": 687,
+        "size": "micro-lock"
+      },
+      {
+        "name": "2",
+        "at_um": [
+          2000,
+          750
+        ],
+        "d_um": 687,
+        "size": "micro-lock"
+      },
+      {
+        "name": "3",
+        "at_um": [
+          3250,
+          750
+        ],
+        "d_um": 687,
+        "size": "micro-lock"
+      },
+      {
+        "name": "4",
+        "at_um": [
+          4500,
+          750
+        ],
+        "d_um": 687,
+        "size": "micro-lock"
+      },
+      {
+        "name": "5",
+        "at_um": [
+          5750,
+          750
+        ],
+        "d_um": 687,
+        "size": "micro-lock"
+      },
+      {
+        "name": "6",
+        "at_um": [
+          7000,
+          750
+        ],
+        "d_um": 687,
+        "size": "micro-lock"
+      },
+      {
+        "name": "7",
+        "at_um": [
+          8250,
+          750
+        ],
+        "d_um": 687,
+        "size": "micro-lock"
+      },
+      {
+        "name": "8",
+        "at_um": [
+          9500,
+          750
+        ],
+        "d_um": 687,
+        "size": "micro-lock"
+      }
+    ]
+  },
+  "configurations": [
+    {
+      "name": "Standard",
+      "items": [
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "micro-lock-plus-5054311000",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "micro-lock",
+            "cross_section": [
+              49,
+              136
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

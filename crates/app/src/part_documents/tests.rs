@@ -686,6 +686,7 @@ fn publication_without_libraries_exposes_creation_and_preserves_cancel() {
     let mut app = PcbApp::default();
     // The bundled harness categories are the only ones a fresh installation has.
     app.session.set_builtin_library_enabled("harness-basics", false).unwrap();
+    app.session.set_builtin_library_enabled("connectors", false).unwrap();
     let id = app.new_part_document(&egui::Context::default(), None).unwrap();
     let before = app.library_editors.parts[&id].session.inspect();
     let mut h = Harness::builder().with_max_steps(64).with_size(egui::vec2(620., 700.)).build_ui_state(|ui, app: &mut PcbApp| app.frame(ui), app);

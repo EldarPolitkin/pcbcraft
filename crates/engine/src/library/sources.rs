@@ -1562,6 +1562,16 @@ impl Catalog {
         self.assertions.get(address).ok_or_else(|| "Lifecycle assertion revision is unavailable".into())
     }
 
+    /// The state ID of the newest available assertion about `target`, by assertion ID then
+    /// revision; `None` when no loaded library asserts one. Read-only: no policy is applied.
+    pub fn lifecycle_state(&self, target: &Key) -> Option<&str> {
+        self.assertions
+            .values()
+            .filter(|assertion| assertion.target == *target)
+            .max_by_key(|assertion| assertion.address.revision)
+            .map(|assertion| assertion.state.as_str())
+    }
+
     /// Search the latest revision of each native identity, omitting all copies of conflicting keys.
     /// Identical copies appear once; their source registrations remain separately inspectable.
     pub fn search(&self, query: &str, kind: Option<Kind>) -> Vec<(&str, &Item)> {

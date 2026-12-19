@@ -1,0 +1,15 @@
+{
+  "format": "pcbcraft-category/1",
+  "library": "harness-basics",
+  "id": "contact",
+  "revision": 1,
+  "name": "Crimp contact or terminal",
+  "license": "MIT OR Apache-2.0",
+  "fields": {
+    "harness-basics:cross-section-min": {"name": "Wire cross-section min (0.001 mm2)", "value_type": {"type": "integer", "minimum": 1, "maximum": 100000}},
+    "harness-basics:cross-section-max": {"name": "Wire cross-section max (0.001 mm2)", "value_type": {"type": "integer", "minimum": 1, "maximum": 100000}},
+    "harness-basics:seal-od-min": {"name": "Seal wire OD min", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}},
+    "harness-basics:seal-od-max": {"name": "Seal wire OD max", "value_type": {"type": "quantity", "quantity": "length", "unit": "m"}},
+    "harness-basics:stud-size": {"name": "Stud size", "value_type": {"type": "text"}}
+  }
+}

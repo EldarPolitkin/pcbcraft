@@ -1,0 +1,95 @@
+{
+  "format": "pcbcraft-harness-part/1",
+  "part": {
+    "library": "connectors",
+    "id": "xh-xhp-2",
+    "revision": 1
+  },
+  "drawing": {
+    "outline_um": [
+      [
+        0,
+        0
+      ],
+      [
+        5500,
+        0
+      ],
+      [
+        5500,
+        3000
+      ],
+      [
+        750,
+        3000
+      ],
+      [
+        0,
+        2250
+      ]
+    ],
+    "cavities": [
+      {
+        "name": "1",
+        "at_um": [
+          1500,
+          1500
+        ],
+        "d_um": 1375,
+        "size": "xh"
+      },
+      {
+        "name": "2",
+        "at_um": [
+          4000,
+          1500
+        ],
+        "d_um": 1375,
+        "size": "xh"
+      }
+    ]
+  },
+  "configurations": [
+    {
+      "name": "Standard",
+      "items": [
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "xh-sxh-001t-p0-6",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "xh",
+            "cross_section": [
+              80,
+              330
+            ]
+          }
+        },
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "xh-sxh-002t-p0-6",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "xh",
+            "cross_section": [
+              50,
+              130
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

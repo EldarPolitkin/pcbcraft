@@ -21,6 +21,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         libraries.push(path);
     }
     libraries.sort();
+    // Harness part sidecars sit next to the parts, outside the native document folders.
+    let mut sidecars = String::from("pub(crate) const SIDECARS: &[&str] = &[\n");
+    for library in &libraries {
+        let folder = library.join("configurations");
+        if !folder.is_dir() {
+            continue;
+        }
+        let mut files: Vec<_> = fs::read_dir(folder)?.collect::<Result<Vec<_>, _>>()?.into_iter().map(|entry| entry.path()).collect();
+        files.retain(|path| path.extension().is_some_and(|ext| ext == "json"));
+        files.sort();
+        for path in files {
+            println!("cargo:rerun-if-changed={}", path.display());
+            sidecars.push_str(&format!("include_str!({:?}),\n", path.display().to_string()));
+        }
+    }
+    sidecars.push_str("];\n");
+    fs::write(Path::new(&env::var("OUT_DIR")?).join("bundled_sidecars.rs"), sidecars)?;
     let mut code = String::from("pub(crate) const LIBRARIES: &[(&str, &[(&str, &str)])] = &[\n");
     for library in libraries {
         let id = library.file_name().ok_or("missing library folder name")?.to_string_lossy();

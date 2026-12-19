@@ -1,0 +1,149 @@
+{
+  "format": "pcbcraft-harness-part/1",
+  "part": {
+    "library": "connectors",
+    "id": "xh-xhp-8",
+    "revision": 1
+  },
+  "drawing": {
+    "outline_um": [
+      [
+        0,
+        0
+      ],
+      [
+        20500,
+        0
+      ],
+      [
+        20500,
+        3000
+      ],
+      [
+        750,
+        3000
+      ],
+      [
+        0,
+        2250
+      ]
+    ],
+    "cavities": [
+      {
+        "name": "1",
+        "at_um": [
+          1500,
+          1500
+        ],
+        "d_um": 1375,
+        "size": "xh"
+      },
+      {
+        "name": "2",
+        "at_um": [
+          4000,
+          1500
+        ],
+        "d_um": 1375,
+        "size": "xh"
+      },
+      {
+        "name": "3",
+        "at_um": [
+          6500,
+          1500
+        ],
+        "d_um": 1375,
+        "size": "xh"
+      },
+      {
+        "name": "4",
+        "at_um": [
+          9000,
+          1500
+        ],
+        "d_um": 1375,
+        "size": "xh"
+      },
+      {
+        "name": "5",
+        "at_um": [
+          11500,
+          1500
+        ],
+        "d_um": 1375,
+        "size": "xh"
+      },
+      {
+        "name": "6",
+        "at_um": [
+          14000,
+          1500
+        ],
+        "d_um": 1375,
+        "size": "xh"
+      },
+      {
+        "name": "7",
+        "at_um": [
+          16500,
+          1500
+        ],
+        "d_um": 1375,
+        "size": "xh"
+      },
+      {
+        "name": "8",
+        "at_um": [
+          19000,
+          1500
+        ],
+        "d_um": 1375,
+        "size": "xh"
+      }
+    ]
+  },
+  "configurations": [
+    {
+      "name": "Standard",
+      "items": [
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "xh-sxh-001t-p0-6",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "xh",
+            "cross_section": [
+              80,
+              330
+            ]
+          }
+        },
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "xh-sxh-002t-p0-6",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "xh",
+            "cross_section": [
+              50,
+              130
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

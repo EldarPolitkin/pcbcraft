@@ -418,6 +418,12 @@ impl PcbApp {
                 (self.preferences.harness_grid_nm, self.preferences.harness_grid_snap) = (spacing, snap);
                 let area = ui.available_rect_before_wrap();
                 self.editor_workspace(ui, area);
+                // The Parts Catalog in Harness scope: Plug, Terminal, a mated board header and Change part.
+                match self.parts.show_harness(ui, self.session.libraries(), self.session.project()) {
+                    Some(crate::parts_browser::Pick::Harness(pick)) => self.harness_catalog_pick(pick),
+                    Some(crate::parts_browser::Pick::Libraries) => self.open_library_workspace(ui.ctx()),
+                    _ => {}
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.views.host == self.views.main {
                     self.host_assistant(&ctx, Some(area), enabled, self.session.project().is_some());
@@ -480,8 +486,8 @@ impl PcbApp {
             ),
         ];
         let mut place = [
-            tool(ToolIcon::Harness("plug"), "Plug", "Add a 4-cavity connector to the harness", can_edit),
-            tool(ToolIcon::Harness("terminal"), "Terminal", "Add a one-cavity terminal to the harness", can_edit),
+            tool(ToolIcon::Harness("plug"), "Plug", "Pick a connector in the Parts Catalog and add it to the harness", can_edit),
+            tool(ToolIcon::Harness("terminal"), "Terminal", "Pick a terminal in the Parts Catalog and add it to the harness", can_edit),
             tool(
                 ToolIcon::Harness("plug-from-board"),
                 "Plug from board",
@@ -1766,6 +1772,10 @@ impl PcbApp {
             Some(props::Commit::Rename(name)) => self.harness_command(id, RENAME, json!({"name": name})),
             Some(props::Commit::Set(item, fields)) => self.harness_command(id, SET_ITEM, json!({"item": item, "fields": fields})),
             Some(props::Commit::Mate(plug, footprint, pin_map)) => self.harness_mate(id, &plug, &footprint, pin_map),
+            Some(props::Commit::ChangePart(plug, terminal)) => {
+                use crate::parts_browser::harness_scope::Kind;
+                self.parts.open_harness(if terminal { Kind::Contact } else { Kind::Housing }, None, Some(plug));
+            }
             Some(props::Commit::Refused(why)) => self.message = Some(why),
             None => {}
         }
@@ -1811,7 +1821,14 @@ impl PcbApp {
             if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
                 state.board_pick = false;
             }
-            self.harness_command(id, PLUG_FROM_BOARD, json!({"footprint":reference}));
+            // A header that catalog housings name as their mate asks which housing; any other
+            // header gets a plug copied from its pads.
+            let mates = pcbcraft_engine::harness::catalog::mating(self.session.libraries(), self.session.project(), &json!({"footprint":reference}));
+            if mates.is_ok_and(|reply| reply["mates"].as_array().is_some_and(|mates| !mates.is_empty())) {
+                self.parts.open_harness(crate::parts_browser::harness_scope::Kind::Housing, Some(reference), None);
+            } else {
+                self.harness_command(id, PLUG_FROM_BOARD, json!({"footprint":reference}));
+            }
         }
         if let Some((plug, header)) = mate_picked {
             if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {

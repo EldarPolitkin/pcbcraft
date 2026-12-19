@@ -71,6 +71,8 @@ mod kicad_import;
 mod label_pins;
 // The Harness ribbon and button run through the live MCP dispatcher, which the browser build has not.
 #[cfg(not(target_arch = "wasm32"))]
+mod harness_catalog;
+#[cfg(not(target_arch = "wasm32"))]
 mod harness_workspace;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacturing;

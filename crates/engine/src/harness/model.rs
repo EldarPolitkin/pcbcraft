@@ -89,6 +89,9 @@ pub struct ItemPart {
     pub manufacturer: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mpn: String,
+    /// The internal part number (PPN) copied from the picked manufacturer part; not written when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ppn: String,
     /// The part configuration a plug's housing part loads its accessories from (empty: none).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub config: String,

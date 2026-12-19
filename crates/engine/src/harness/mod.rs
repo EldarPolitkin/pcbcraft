@@ -2,6 +2,7 @@
 //! registered in the project entry point. The `harness.*` commands edit and read them through
 //! the shared session, so the GUI and MCP share one revision check and one undo history.
 pub(crate) mod bom;
+pub mod catalog;
 pub mod check;
 pub mod commands;
 pub mod config;

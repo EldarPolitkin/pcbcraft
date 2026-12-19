@@ -95,6 +95,11 @@ pub const FRAME: &str = "harness.frame";
 /// Read what each plug's cavities load from its part configuration, Batch 19.
 pub const CAVITY_LOADS: &str = "harness.cavity_loads";
 
+/// List the connectors (and wire specs) of the loaded libraries, Batch 27.
+pub const CATALOG: &str = "harness.catalog";
+/// List the mating parts of a plug, a board header, a part or an MPN, Batch 27.
+pub const MATING_PARTS: &str = "harness.mating_parts";
+
 /// The outputs `harness.export` writes.
 pub const EXPORT_KINDS: [&str; 9] =
     ["bom", "loading_tables", "formboard", "test_netlist", "cut_list", "labels", "wiring_pdf", "layout_pdf", "formboard_data"];
@@ -185,6 +190,40 @@ pub(crate) enum Parameter {
     NoteText,
     /// A base64 PNG or JPEG of at most 512 KiB, Batch 18.
     Picture,
+    /// `housing`, `contact` or `wire`: what `harness.catalog` lists, Batch 27.
+    CatalogKind,
+    /// The filter object of `harness.catalog`, Batch 27.
+    CatalogFilter,
+    /// A row count or offset of `harness.catalog`, 0 to 100000, Batch 27.
+    Count,
+}
+
+/// The keys of a `harness.catalog` filter.
+const CATALOG_FILTER: [&str; 11] = [
+    "cavities_min",
+    "cavities_max",
+    "pitch_um",
+    "gender",
+    "sealing",
+    "family",
+    "manufacturer",
+    "library",
+    "has_mate",
+    "has_options",
+    "show_obsolete",
+];
+
+/// Whether `value` is a `harness.catalog` filter: known keys, counts and the pitch as whole
+/// numbers, texts of up to 200 characters and flags as booleans.
+fn catalog_filter(value: &Value) -> bool {
+    value.as_object().is_some_and(|filter| {
+        filter.iter().all(|(key, value)| match key.as_str() {
+            "cavities_min" | "cavities_max" | "pitch_um" => value.as_u64().is_some_and(|number| number <= MAX_UM as u64),
+            "gender" | "sealing" | "family" | "manufacturer" | "library" => value.as_str().is_some_and(|text| text.chars().count() <= MAX_TEXT),
+            "has_mate" | "has_options" | "show_obsolete" => value.is_boolean(),
+            _ => false,
+        })
+    })
 }
 
 /// The fields of a `harness.dress` covering, clip and label object, and the ones each needs.
@@ -317,6 +356,27 @@ impl Parameter {
             Self::FrameKind => json!({"type":"string","enum":["device","region"]}),
             Self::NoteText => json!({"type":"string","minLength":1,"maxLength":super::wiring::MAX_NOTE}),
             Self::Picture => json!({"type":"string","maxLength":super::wiring::MAX_PICTURE}),
+            Self::CatalogKind => json!({"type":"string","enum":["housing","contact","wire"]}),
+            Self::CatalogFilter => {
+                let (count, text, flag) = (
+                    json!({"type":"integer","minimum":0,"maximum":MAX_UM}),
+                    json!({"type":"string","maxLength":MAX_TEXT}),
+                    json!({"type":"boolean"}),
+                );
+                let properties: serde_json::Map<String, Value> = CATALOG_FILTER
+                    .iter()
+                    .map(|key| {
+                        let schema = match *key {
+                            "cavities_min" | "cavities_max" | "pitch_um" => &count,
+                            "has_mate" | "has_options" | "show_obsolete" => &flag,
+                            _ => &text,
+                        };
+                        ((*key).to_owned(), schema.clone())
+                    })
+                    .collect();
+                json!({"type":"object","additionalProperties":false,"properties":properties})
+            }
+            Self::Count => json!({"type":"integer","minimum":0,"maximum":100_000}),
         }
     }
 
@@ -376,6 +436,9 @@ impl Parameter {
             Self::FrameKind => matches!(value.as_str(), Some("device" | "region")),
             Self::NoteText => value.as_str().is_some_and(|text| !text.trim().is_empty() && text.chars().count() <= super::wiring::MAX_NOTE),
             Self::Picture => value.as_str().is_some_and(|text| text.len() <= super::wiring::MAX_PICTURE),
+            Self::CatalogKind => matches!(value.as_str(), Some("housing" | "contact" | "wire")),
+            Self::CatalogFilter => catalog_filter(value),
+            Self::Count => value.as_u64().is_some_and(|count| count <= 100_000),
         };
         if fits {
             return Ok(());
@@ -427,6 +490,11 @@ impl Parameter {
             Self::FrameKind => "harness.unknown_kind: must be device or region",
             Self::NoteText => "harness.invalid_note: must be a text of 1 to 2000 characters",
             Self::Picture => "harness.invalid_picture: must be a base64 PNG or JPEG of at most 512 KiB",
+            Self::CatalogKind => "must be housing, contact or wire",
+            Self::CatalogFilter => {
+                "must be an object of cavities_min, cavities_max, pitch_um, gender, sealing, family, manufacturer, library, has_mate, has_options, show_obsolete"
+            }
+            Self::Count => "must be a whole number, 0 to 100000",
         })
     }
 }
@@ -446,7 +514,7 @@ const MPN: Param = param("mpn", false, "Manufacturer part number, up to 200 char
 
 /// Whether `id` is a harness command that only reads.
 pub(crate) fn is_read(id: &str) -> bool {
-    matches!(id, LIST | INSPECT | BOM | EXPORT | CHECK | TRACE | REVIEW_BOARDS | CROSS_SECTION | CAVITY_LOADS)
+    matches!(id, LIST | INSPECT | BOM | EXPORT | CHECK | TRACE | REVIEW_BOARDS | CROSS_SECTION | CAVITY_LOADS | CATALOG | MATING_PARTS)
 }
 
 /// The optional harness variant of a read.
@@ -463,7 +531,30 @@ const REPLACE: Param =
     param("replace", false, "Parts the variant swaps: item UUID or designator to {part?, description?, manufacturer?, mpn?}", Parameter::Replace);
 
 /// Commands are discoverable by GUI and MCP through the ordinary engine catalog.
-pub(crate) const COMMANDS: [Command; 42] = [
+/// The catalog pick parameters shared by `harness.add_plug` and `harness.plug_from_board`.
+const OPTION: Param = param(
+    "option",
+    false,
+    "With a catalog part: the MPN of its manufacturer part to order, whatever its case, spaces and dashes; a part with one takes it unasked",
+    Parameter::Text,
+);
+const CONFIG: Param =
+    param("config", false, "With a catalog part: the name of its configuration, which loads contacts, seals and accessories", Parameter::Text);
+const ALLOW_OBSOLETE: Param = Param {
+    name: "allow_obsolete",
+    required: false,
+    summary: "Take an obsolete part, to keep or repair an old design (default false)",
+    kind: ParamKind::Flag,
+};
+/// The optional PPN column of the BOM.
+const PPN: Param = Param {
+    name: "ppn",
+    required: false,
+    summary: "Add a PPN column (the internal part number of each item) after MPN; default false keeps the seven columns",
+    kind: ParamKind::Flag,
+};
+
+pub(crate) const COMMANDS: [Command; 44] = [
     Command {
         id: CREATE,
         title: "Create Harness",
@@ -497,7 +588,7 @@ pub(crate) const COMMANDS: [Command; 42] = [
     Command {
         id: ADD_PLUG,
         title: "Add Harness Plug",
-        summary: "Add a connector (designator X1, X2, ...) or a terminal (T1, T2, ...) with numbered cavities 1..N or named cavities, in one undo step. Returns the new plug's `id` and `designator` in `plug`.",
+        summary: "Add a connector (designator X1, X2, ...) or a terminal (T1, T2, ...) with numbered cavities 1..N or named cavities, in one undo step. With a catalog `part` (a housing or contact from harness.catalog) and no `cavities`, the plug takes the part's cavity names and copies its description and the manufacturer, MPN and PPN of the chosen `option`, so the BOM stays right when the library is away; refusals name harness.unknown_part, harness.not_a_connector, harness.unknown_option, harness.unknown_config, harness.obsolete_part (unless allow_obsolete) and harness.conflicting_params (a `cavities` count other than the part's). Returns the new plug's `id` and `designator` in `plug`.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -509,6 +600,10 @@ pub(crate) const COMMANDS: [Command; 42] = [
             DESCRIPTION,
             MANUFACTURER,
             MPN,
+            OPTION,
+            CONFIG,
+            ALLOW_OBSOLETE,
+            param("position", false, "Where the plug stands on the wiring canvas, [x, y] in canvas micrometres", Parameter::Point),
         ],
     },
     Command {
@@ -536,7 +631,7 @@ pub(crate) const COMMANDS: [Command; 42] = [
     Command {
         id: SET_ITEM,
         title: "Set Harness Item",
-        summary: "Change fields of one plug, wire, cable (or pair or shield), splice, clip, label, inline part, segment or node in one undo step. A wire also takes from and to (one end moved to a cavity such as X1:6, a splice such as S1, or open; a cavity that holds another wire is refused with harness.cavity_in_use, and a route that no longer joins the ends is dropped). Cable, splice, clip and label fields: designator, description, manufacturer, mpn. A splice also takes position (where it stands on the wiring canvas, [x, y] in canvas micrometres; null hands it back to the canvas), a clip at_um (its point on its segment), a label text and, on a segment, at_um; a point past the segment is refused with harness.range_outside_segment. A shield also takes drain (its drain wire; null for none) and termination (a cavity such as X1:8, a splice, or open). A cable, pair or shield also takes members (the full list of its wires, and for a shield its groups too, with the rules of harness.group: harness.unknown_item, harness.pair_needs_two, harness.already_grouped). An inline part (diode or resistor) takes designator, value, description, manufacturer, mpn. Plug fields: designator, description, manufacturer, mpn, part, labels, mates (only null: it unmates the plug; harness.mate makes a mate), position (as for a splice), terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind), config (a configuration of the plug's housing part, null clears; one the part does not offer is refused with harness.unknown_config). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
+        summary: "Change fields of one plug, wire, cable (or pair or shield), splice, clip, label, inline part, segment or node in one undo step. A wire also takes from and to (one end moved to a cavity such as X1:6, a splice such as S1, or open; a cavity that holds another wire is refused with harness.cavity_in_use, and a route that no longer joins the ends is dropped). Cable, splice, clip and label fields: designator, description, manufacturer, mpn. A splice also takes position (where it stands on the wiring canvas, [x, y] in canvas micrometres; null hands it back to the canvas), a clip at_um (its point on its segment), a label text and, on a segment, at_um; a point past the segment is refused with harness.range_outside_segment. A shield also takes drain (its drain wire; null for none) and termination (a cavity such as X1:8, a splice, or open). A cable, pair or shield also takes members (the full list of its wires, and for a shield its groups too, with the rules of harness.group: harness.unknown_item, harness.pair_needs_two, harness.already_grouped). An inline part (diode or resistor) takes designator, value, description, manufacturer, mpn. Plug fields: designator, description, manufacturer, mpn, part, option (the MPN of a manufacturer part of the plug's catalog part: copies its manufacturer, MPN and PPN), adopt_cavities (true with a catalog part: the plug takes the part's cavities; cavities of the same name keep their wires and labels, and a wired cavity the part lacks is refused with harness.cavity_in_use), allow_obsolete, labels, mates (only null: it unmates the plug; harness.mate makes a mate), position (as for a splice), terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind), config (a configuration of the plug's housing part, null clears; one the part does not offer is refused with harness.unknown_config). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -603,23 +698,28 @@ pub(crate) const COMMANDS: [Command; 42] = [
                 summary: "One row per group of equal items (default true); false lists one row per designator",
                 kind: ParamKind::Flag,
             },
+            PPN,
         ],
     },
     Command {
         id: PLUG_FROM_BOARD,
         title: "Add Harness Plug From Board",
-        summary: "Add a connector copied from a board footprint, such as header J1, in one undo step: one cavity per pad, named by the pad number and labelled by the pad's net, mated with the footprint pad to pad. The mate keeps the placement ID, so a later reference rename shows in harness.inspect with no harness edit. Refusals name harness.no_board or harness.unknown_footprint. Returns the new plug's `id` and `designator` in `plug`.",
+        summary: "Add a connector copied from a board footprint, such as header J1, in one undo step: one cavity per pad, named by the pad number and labelled by the pad's net, mated with the footprint pad to pad. The mate keeps the placement ID, so a later reference rename shows in harness.inspect with no harness edit. Refusals name harness.no_board or harness.unknown_footprint. With a catalog housing `part` the plug is that housing instead: its cavities, each cavity on the pad of its own name and labelled by that pad's net, pads with no cavity (retention tabs) left out; the housing must name the header's MPN as a mate, else harness.not_a_mate. Returns the new plug's `id` and `designator` in `plug`.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
             param("footprint", true, "Board footprint reference such as J1, or its placement ID footprint-N", Parameter::Footprint),
             param("designator", false, "Designator; default the next free X<n>", Parameter::Text),
+            PART,
+            OPTION,
+            CONFIG,
+            ALLOW_OBSOLETE,
         ],
     },
     Command {
         id: MATE,
         title: "Mate Harness Plug",
-        summary: "Mate a plug with a board footprint in one undo step. Without a pin map the plug needs one cavity per pad, matched in order; else the refusal is harness.pin_map_mismatch. A pin map names the pad each mapped cavity meets; refusals name harness.unknown_cavity or harness.unknown_pad. harness.inspect then reports the footprint's current reference, and a wire with no net of its own takes the net of the mated pad it ends on.",
+        summary: "Mate a plug with a board footprint in one undo step. Without a pin map, a plug whose housing part names the header's MPN as a mate maps each cavity to the pad of its own name; any other plug needs one cavity per pad, matched in order, else the refusal is harness.pin_map_mismatch. A pin map names the pad each mapped cavity meets; refusals name harness.unknown_cavity or harness.unknown_pad. harness.inspect then reports the footprint's current reference, and a wire with no net of its own takes the net of the mated pad it ends on.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
@@ -648,6 +748,7 @@ pub(crate) const COMMANDS: [Command; 42] = [
                 summary: "For bom: one row per group of equal items (default true); false lists one row per designator",
                 kind: ParamKind::Flag,
             },
+            PPN,
         ],
     },
     Command {
@@ -794,7 +895,7 @@ pub(crate) const COMMANDS: [Command; 42] = [
     Command {
         id: CHECK,
         title: "Check Harness",
-        summary: "Run the harness check rules without editing and list the findings. Errors: open_end (a wire that is not a spare ends on nothing), missing_mate (a mated plug's footprint left the board), pin_map (a mated cavity maps to a pad the footprint lacks), duplicate_id (items or nodes share a designator), net_mismatch (a wire joins mated cavities on different board nets). Warnings: contact_range (wire cross-section outside the cavity contact's range), seal_range (wire outer diameter outside the seal's range), covering_fill (fill over 1 or under 0.3), clip_size (bundle outside the clip's range), empty_cavity (an unwired, unplugged cavity on a sealed housing). Info: pair_split (a twisted pair's wires run on different segments), bend_radius (a covering's minimum bend radius is larger than a node turn leaves room for). Each finding has code, severity, message, items (UUIDs), designators and location (X1:6, W1, K1, N2-N4 or N2); findings sort by severity, location, code and message. Returns rules, counts per severity and findings.",
+        summary: "Run the harness check rules without editing and list the findings. Errors: open_end (a wire that is not a spare ends on nothing), missing_mate (a mated plug's footprint left the board), pin_map (a mated cavity maps to a pad the footprint lacks), duplicate_id (items or nodes share a designator), net_mismatch (a wire joins mated cavities on different board nets), obsolete_part (a plug's catalog part is obsolete; a deprecated one is a warning). Warnings: unresolved_part (a plug's part is in no loaded library), not_a_mate (a housing that names its mating headers is mated with another header), contact_range (wire cross-section outside the cavity contact's range), seal_range (wire outer diameter outside the seal's range), covering_fill (fill over 1 or under 0.3), clip_size (bundle outside the clip's range), empty_cavity (an unwired, unplugged cavity on a sealed housing). Info: pair_split (a twisted pair's wires run on different segments), bend_radius (a covering's minimum bend radius is larger than a node turn leaves room for). Each finding has code, severity, message, items (UUIDs), designators and location (X1:6, W1, K1, N2-N4 or N2); findings sort by severity, location, code and message. Returns rules, counts per severity and findings.",
         params: &[HARNESS, VARIANT],
     },
     Command {
@@ -989,5 +1090,30 @@ pub(crate) const COMMANDS: [Command; 42] = [
         title: "Harness Cavity Loads",
         summary: "Read what each plug loads from its housing part's configuration without editing. A configuration is a named list of typed accessories (lock, dust_cover, boot, backshell, mount, heat_shrink, contact, plug, seal) kept next to the part in its library; contacts, seals and cavity plugs load per cavity by the first rule that matches (connected or not, cavity size, wire cross-section range, wire outer diameter range), the other kinds once per plug. A contact set with harness.set_cavity or a cavity plugged by hand wins and reads auto false. Returns plugs [{plug, designator, config, configurations (the names the part offers), accessories [{kind, item, qty, auto}], cavities [{cavity, wire, color, loads [{kind, item, qty, auto}]}], drawing ({outline_um, cavities [{name, at_um, d_um, size}]} in micrometres, or null)}]. An unknown plug is refused with harness.unknown_item.",
         params: &[HARNESS, param("plug", false, "Only this plug, by designator or UUID", Parameter::Item), VARIANT],
+    },
+    Command {
+        id: CATALOG,
+        title: "Harness Catalog",
+        summary: "List the harness parts of the loaded libraries without editing; it needs no open project. A connector is a native part of the harness-basics housing or contact category, a wire spec one of the harness-wire category, each with manufacturer part records for its orderable options. Without `kind` it lists housings and contacts. `query` matches every word in the name, description, keywords, family, library, manufacturer, MPN, PPN, mating MPNs and the rows-by-columns form such as 2x4; a query that is exactly an MPN or PPN (case, spaces and dashes ignored) lists only the parts that have it. `filter` keys join with and: cavities_min, cavities_max, pitch_um, gender (pin or socket), sealing (sealed or unsealed), family, manufacturer, library, has_mate, has_options, show_obsolete (obsolete parts are hidden by default). Returns total and rows [{part {library, id, revision}, kind, name, description, library, family, cavities, rows, pitch_um, gender, sealing, options [{manufacturer, mpn, ppn, datasheet}], configurations, mates (mating header MPNs), lifecycle (draft, released, deprecated, obsolete or null)}], sorted by library, family, cavity count and name; a wire row has gauge_awg, cross_section_milli, od_um and insulation instead of the cavity fields. With `part` it returns that one record in `part`, with `face` {outline_um, cavities [{name, at_um, d_um}], source}: the part's own drawing (source part) or a grid made from its cavity count, rows and pitch (source grid). Refusals name harness.unknown_part and harness.not_a_connector.",
+        params: &[
+            param("query", false, "Search words, or an exact MPN or PPN", Parameter::Text),
+            param("kind", false, "housing, contact or wire; default housings and contacts", Parameter::CatalogKind),
+            param("filter", false, "Filter object; every given key must hold", Parameter::CatalogFilter),
+            PART,
+            param("limit", false, "Most rows to return, default 200, at most 1000", Parameter::Count),
+            param("offset", false, "Rows to skip, default 0", Parameter::Count),
+        ],
+    },
+    Command {
+        id: MATING_PARTS,
+        title: "Harness Mating Parts",
+        summary: "List what mates with a housing or a board header without editing. A housing names its mating board headers by MPN in its harness-basics:mates field; only such a named link makes a pair, never a family, a count or a pitch. Give one of: `part` (a housing) or `plug` with `harness` (a plug of a housing part): returns of housing and mates [{mpn, match, pin_map, footprints [{board, footprint, reference}]}], the headers it names with the board footprints that are that header (a footprint is known by its value); `footprint` (a board footprint such as J1) or `mpn`: returns of header, the mpn and mates, the catalog rows of the housings that name it. The pin map of a link is same: cavity N meets pad N. An empty list means no link. Refusals name harness.unknown_part, harness.not_a_connector, harness.unknown_item and harness.unknown_footprint.",
+        params: &[
+            param("harness", false, "Harness UUID or name; needed with plug", Parameter::Harness),
+            param("plug", false, "A plug of a housing part, by designator or UUID", Parameter::Item),
+            param("footprint", false, "Board footprint reference such as J1, or its placement ID footprint-N", Parameter::Footprint),
+            PART,
+            param("mpn", false, "A board header MPN", Parameter::Text),
+        ],
     },
 ];

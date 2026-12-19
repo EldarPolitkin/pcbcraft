@@ -168,9 +168,12 @@ impl Table {
         Self { harness: Some(harness), build: variant.unwrap_or_default(), rows: "grouped".into(), format: "tsv".into(), ..Self::default() }
     }
 
-    /// The `harness.bom` and `harness.export` parameters of the shown harness table.
-    fn harness_params(&self, harness: uuid::Uuid) -> Value {
-        json!({"harness": harness, "variant": (!self.build.is_empty()).then_some(&self.build), "grouped": self.rows == "grouped"})
+    /// The `harness.bom` and `harness.export` parameters of the shown harness table. The PPN
+    /// column shows only when a plug of the harness carries a PPN.
+    fn harness_params(&self, harness: uuid::Uuid, project: Option<&pcbcraft_engine::Project>) -> Value {
+        let ppn =
+            project.and_then(|project| project.harness(harness)).is_some_and(|harness| harness.plugs.iter().any(|plug| !plug.item.ppn.is_empty()));
+        json!({"harness": harness, "variant": (!self.build.is_empty()).then_some(&self.build), "grouped": self.rows == "grouped", "ppn": ppn})
     }
 
     fn comparing(&self) -> bool {
@@ -232,7 +235,9 @@ impl Table {
     /// kept until the project or a choice changes, because a saved file is read again for each.
     fn shown(&mut self, session: &mut pcbcraft_engine::Session) -> Shown {
         if let Some(harness) = self.harness {
-            let reply = session.execute(pcbcraft_engine::harness::commands::BOM, &self.harness_params(harness)).map_err(|error| error.to_string())?;
+            let reply = session
+                .execute(pcbcraft_engine::harness::commands::BOM, &self.harness_params(harness, session.project()))
+                .map_err(|error| error.to_string())?;
             let rows: Vec<Vec<String>> = reply["rows"].as_array().map_or_else(Vec::new, |rows| rows.iter().map(strings).collect());
             let summary = if rows.len() == 1 { "1 row".to_owned() } else { format!("{} rows", rows.len()) };
             return Ok((strings(&reply["columns"]), rows, summary));
@@ -610,7 +615,7 @@ impl PcbApp {
     /// Capture the shown table in the chosen format and start its save.
     fn start_bom_file(&mut self, ctx: &egui::Context, table: &Table) -> Result<(), String> {
         if let Some(harness) = table.harness {
-            let mut params = table.harness_params(harness);
+            let mut params = table.harness_params(harness, self.session.project());
             (params["kind"], params["format"]) = (json!("bom"), json!(table.format));
             return self.save_harness_export(ctx, &params);
         }

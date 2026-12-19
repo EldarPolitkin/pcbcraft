@@ -2434,6 +2434,8 @@ impl PcbApp {
                     });
                 }
                 crate::parts_browser::Pick::Libraries => self.open_library_workspace(ui.ctx()),
+                // The Harness workspace frame takes its own picks.
+                crate::parts_browser::Pick::Harness(_) => {}
                 crate::parts_browser::Pick::Stale => self.message = Some("View or project changed; reopen the Parts Catalog to continue.".into()),
             }
         }

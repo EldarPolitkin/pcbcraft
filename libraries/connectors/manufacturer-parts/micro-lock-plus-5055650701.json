@@ -1,0 +1,21 @@
+{
+  "format": "pcbcraft-manufacturer-part/1",
+  "library": "connectors",
+  "id": "micro-lock-plus-5055650701",
+  "revision": 1,
+  "name": "Molex 5055650701",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft connectors, facts from the maker's public datasheet",
+    "locator": "libraries/connectors"
+  },
+  "manufacturer": "Molex",
+  "mpn": "5055650701",
+  "part": {
+    "library": "connectors",
+    "id": "micro-lock-plus-5055650701",
+    "revision": 1
+  },
+  "datasheet": "https://www.molex.com/en-us/products/part-detail/5055650701"
+}

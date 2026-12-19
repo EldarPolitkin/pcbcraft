@@ -1,11 +1,12 @@
 //! Harness single-key tools and the audit table of the Harness ribbon. A key and its ribbon button
 //! run one [`PcbApp::harness_tool`] action, so both reach the same engine command.
-use super::{ADD_PLUG, ADD_SPLICE, ANALYZE_TAB, GROUP, LAYOUT_TAB, NEW_PLUG_CAVITIES, ROUTE_WIRE, Tool};
+use super::{ADD_PLUG, ADD_SPLICE, ANALYZE_TAB, GROUP, LAYOUT_TAB, NEW_PLUG_CAVITIES, PLUG_FROM_BOARD, ROUTE_WIRE, SET_ITEM, Tool};
 use crate::keymap::{
     self, HARNESS_CABLE, HARNESS_CHECK, HARNESS_CLIP, HARNESS_COVERING, HARNESS_LABEL, HARNESS_MEASURE, HARNESS_NODE, HARNESS_PAIR, HARNESS_PLUG,
     HARNESS_ROUTE, HARNESS_SEGMENT, HARNESS_SELECT, HARNESS_SPLICE, HARNESS_TERMINAL, HARNESS_TRACE, HARNESS_VIEW_DASH, HARNESS_VIEW_FIT,
     HARNESS_VIEW_IDS, HARNESS_VIEW_INLINE, HARNESS_VIEW_NET, HARNESS_VIEW_PARTS, HARNESS_VIEW_SCALE, HARNESS_VIEW_WARNINGS, HARNESS_WIRE,
 };
+use crate::parts_browser::harness_scope::{HarnessPick, Kind};
 use crate::{PcbApp, ViewId};
 use serde_json::json;
 use uuid::Uuid;
@@ -49,6 +50,7 @@ impl PcbApp {
             || !ctx.input(|input| input.focused)
             || ctx.egui_wants_keyboard_input()
             || egui::Popup::is_any_open(ctx)
+            || self.parts.is_modal()
         {
             return;
         }
@@ -64,6 +66,40 @@ impl PcbApp {
         let ignore = keymap::inactive_outside(keymap::Scope::Harness);
         if let Some(action) = KEYS.into_iter().find(|action| self.keymap.consume_ignoring(ctx, action, &ignore)) {
             self.harness_tool(id, action);
+        }
+    }
+
+    /// Run a confirmed Parts Catalog pick on the active pane's harness, one undo step: a new plug
+    /// (`harness.add_plug`), the mated plug of a board header (`harness.plug_from_board`) or a
+    /// part change of a plug (`harness.set_item`, which keeps every wired cavity or is refused).
+    pub(crate) fn harness_catalog_pick(&mut self, pick: HarnessPick) {
+        let id = self.views.active.id();
+        let mut params = json!({});
+        if let Some(part) = &pick.part {
+            params["part"] = part.clone();
+            if !pick.option.is_empty() {
+                params["option"] = json!(pick.option);
+            }
+            if !pick.config.is_empty() {
+                params["config"] = json!(pick.config);
+            }
+        }
+        match (pick.replace, pick.footprint) {
+            (Some(plug), _) => {
+                params["adopt_cavities"] = json!(true);
+                self.harness_command(id, SET_ITEM, json!({"item":plug,"fields":params}));
+            }
+            (None, Some(footprint)) => {
+                params["footprint"] = json!(footprint);
+                self.harness_command(id, PLUG_FROM_BOARD, params);
+            }
+            (None, None) => {
+                params["kind"] = json!(if pick.kind == Kind::Housing { "connector" } else { "terminal" });
+                if pick.part.is_none() && pick.kind == Kind::Housing {
+                    params["cavities"] = json!(NEW_PLUG_CAVITIES);
+                }
+                self.harness_command(id, ADD_PLUG, params);
+            }
         }
     }
 
@@ -127,8 +163,9 @@ impl PcbApp {
                 state.tab = ANALYZE_TAB;
                 self.run_harness_check(id);
             }
-            HARNESS_PLUG => self.harness_command(id, ADD_PLUG, json!({"kind":"connector","cavities":NEW_PLUG_CAVITIES})),
-            HARNESS_TERMINAL => self.harness_command(id, ADD_PLUG, json!({"kind":"terminal"})),
+            // Plug and Terminal open the Parts Catalog in Harness scope; its first row is the generic one.
+            HARNESS_PLUG => self.parts.open_harness(Kind::Housing, None, None),
+            HARNESS_TERMINAL => self.parts.open_harness(Kind::Contact, None, None),
             HARNESS_CABLE => self.harness_command(id, GROUP, json!({"kind":"cable","members":wires})),
             HARNESS_PAIR => self.harness_command(id, GROUP, json!({"kind":"pair","members":wires})),
             HARNESS_SPLICE => self.harness_command(id, ADD_SPLICE, json!({"wires":wires})),

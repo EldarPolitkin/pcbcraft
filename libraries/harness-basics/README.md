@@ -16,3 +16,6 @@ item refers to them for its gauge, outer diameter and description.
 
 Pick a wire spec with `harness.add_wire` (`spec`) or `harness.set_item` (`fields.spec`).
 All content is original and generic; it names no manufacturer part.
+
+Revision 2 of the housing category adds family, rows, gender, sealing, the mating header MPNs and
+an optional PPN; revision 2 of the contact category adds family and PPN. Revision 1 parts stay valid.

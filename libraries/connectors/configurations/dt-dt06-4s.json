@@ -1,0 +1,114 @@
+{
+  "format": "pcbcraft-harness-part/1",
+  "part": {
+    "library": "connectors",
+    "id": "dt-dt06-4s",
+    "revision": 1
+  },
+  "drawing": {
+    "outline_um": [
+      [
+        0,
+        0
+      ],
+      [
+        9768,
+        0
+      ],
+      [
+        9768,
+        9768
+      ],
+      [
+        1332,
+        9768
+      ],
+      [
+        0,
+        8436
+      ]
+    ],
+    "cavities": [
+      {
+        "name": "1",
+        "at_um": [
+          2664,
+          2664
+        ],
+        "d_um": 2442,
+        "size": "16"
+      },
+      {
+        "name": "2",
+        "at_um": [
+          7104,
+          2664
+        ],
+        "d_um": 2442,
+        "size": "16"
+      },
+      {
+        "name": "3",
+        "at_um": [
+          7104,
+          7104
+        ],
+        "d_um": 2442,
+        "size": "16"
+      },
+      {
+        "name": "4",
+        "at_um": [
+          2664,
+          7104
+        ],
+        "d_um": 2442,
+        "size": "16"
+      }
+    ]
+  },
+  "configurations": [
+    {
+      "name": "Standard",
+      "items": [
+        {
+          "kind": "lock",
+          "item": {
+            "description": "Wedgelock for DT 4-way plug",
+            "manufacturer": "TE Connectivity",
+            "mpn": "W4S"
+          }
+        },
+        {
+          "kind": "plug",
+          "item": {
+            "description": "Sealing plug, size 16 cavity",
+            "manufacturer": "TE Connectivity",
+            "mpn": "114017"
+          },
+          "when": {
+            "connected": false
+          }
+        },
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "dt-0462-201-16141",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "16",
+            "cross_section": [
+              500,
+              1320
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "connectors",
+  "id": "micro-fit-43030-0001",
+  "revision": 1,
+  "name": "Micro-Fit 3.0 crimp socket 20-24 AWG",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft connectors, facts from the maker's public datasheet",
+    "locator": "libraries/connectors"
+  },
+  "category": {
+    "definition": {
+      "library": "harness-basics",
+      "id": "contact",
+      "revision": 2
+    }
+  },
+  "fixed_parameters": {
+    "harness-basics:cross-section-min": {
+      "type": "integer",
+      "value": 200
+    },
+    "harness-basics:cross-section-max": {
+      "type": "integer",
+      "value": 530
+    },
+    "harness-basics:family": {
+      "type": "text",
+      "value": "Micro-Fit 3.0"
+    }
+  },
+  "packages": {},
+  "description": "Molex Micro-Fit 3.0 female crimp terminal, tin, 20-24 AWG, insulation up to 1.85 mm",
+  "keywords": [
+    "contact",
+    "crimp",
+    "harness",
+    "Micro-Fit 3.0"
+  ]
+}

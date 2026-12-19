@@ -1,0 +1,57 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "connectors",
+  "id": "dt-dt06-2s",
+  "revision": 1,
+  "name": "DT plug housing 1x2",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft connectors, facts from the maker's public datasheet",
+    "locator": "libraries/connectors"
+  },
+  "category": {
+    "definition": {
+      "library": "harness-basics",
+      "id": "housing",
+      "revision": 2
+    }
+  },
+  "fixed_parameters": {
+    "harness-basics:cavity-count": {
+      "type": "integer",
+      "value": 2
+    },
+    "harness-basics:rows": {
+      "type": "integer",
+      "value": 1
+    },
+    "pcbcraft:pitch": {
+      "type": "quantity",
+      "value": "0.00444",
+      "unit": "m"
+    },
+    "harness-basics:gender": {
+      "type": "choice",
+      "value": "socket"
+    },
+    "harness-basics:sealing": {
+      "type": "choice",
+      "value": "sealed"
+    },
+    "harness-basics:family": {
+      "type": "text",
+      "value": "DT"
+    }
+  },
+  "packages": {},
+  "description": "TE DEUTSCH DT sealed plug housing for sockets, 2 way; mates the DT04 in-line receptacle",
+  "keywords": [
+    "housing",
+    "connector",
+    "harness",
+    "DT",
+    "assumed pitch",
+    "assumed face drawing"
+  ]
+}

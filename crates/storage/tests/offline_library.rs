@@ -25,6 +25,7 @@ fn without_sources() -> Session {
     session.set_builtin_library_enabled("power", false).unwrap();
     session.set_builtin_library_enabled("simulation", false).unwrap();
     session.set_builtin_library_enabled("harness-basics", false).unwrap();
+    session.set_builtin_library_enabled("connectors", false).unwrap();
     assert!(session.libraries().inspect().as_array().unwrap().is_empty());
     assert!(session.libraries().search("", None).is_empty());
     session

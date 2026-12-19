@@ -11,14 +11,14 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.delete` | yes | `harness` | `revision` |
 | `harness.list` | no | none | `harnesses` |
 | `harness.inspect` | no | `harness`, `variant?` | `harness` (the stored document, or the variant's filtered harness) |
-| `harness.add_plug` | yes | `harness`, `kind` (`connector` or `terminal`), `cavities?` (count or names), `designator?`, `labels?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `plug` (`id`, `designator`) |
+| `harness.add_plug` | yes | `harness`, `kind` (`connector` or `terminal`), `cavities?` (count or names), `designator?`, `labels?`, `part?`, `option?`, `config?`, `allow_obsolete?`, `position?`, `description?`, `manufacturer?`, `mpn?` | `plug` (`id`, `designator`) |
 | `harness.add_wire` | yes | `harness`, `from`, `to`, `spec?`, `gauge?`, `color?`, `net?`, `designator?`, `spare?`, `description?`, `manufacturer?`, `mpn?`, `length_um?` | `wire` (`id`, `designator`) |
 | `harness.set_item` | yes | `harness`, `item`, `fields` | `revision` |
 | `harness.delete_items` | yes | `harness`, `items` | `revision` |
 | `harness.add_accessory` | yes | `harness`, `plug`, `description`, `manufacturer?`, `mpn?`, `qty`, `unit` | `revision` |
 | `harness.import_wireviz` | yes | `name`, `yaml` (the file text) | `harness` (UUID), `warnings` |
 | `harness.import_fromto` | yes | `harness`, `text`, `separator?` (`,` or a tab) | `revision` |
-| `harness.plug_from_board` | yes | `harness`, `footprint`, `designator?` | `plug` (`id`, `designator`) |
+| `harness.plug_from_board` | yes | `harness`, `footprint`, `designator?`, `part?`, `option?`, `config?`, `allow_obsolete?` | `plug` (`id`, `designator`) |
 | `harness.mate` | yes | `harness`, `plug`, `footprint`, `pin_map?` | `revision` |
 | `harness.group` | yes | `harness`, `kind` (`cable`, `pair`, `shield`), `members`, `designator?`, `jacket_od_um?`, `twist_per_m?`, `take_up_permille?`, `drain?`, `termination?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `group` (`id`, `designator`) |
 | `harness.add_splice` | yes | `harness`, `wires`, `designator?`, `part?`, `description?`, `manufacturer?`, `mpn?` | `splice` (`id`, `designator`) |
@@ -37,13 +37,15 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.split_wire` | yes | `harness`, `wire`, `designator?` | `wire` (`id`, `designator` of the new half) |
 | `harness.route_wire` | yes | `harness`, `wire`, `segments?` (absent: tree path; `[]`: unroute) | `revision` |
 | `harness.dress` | yes | `harness`, `segment?`, one of `covering`, `clip`, `label` | `covering` (`id`, segment name), `clip` or `label` (`id`, `designator`) |
-| `harness.bom` | no | `harness`, `variant?`, `grouped?` (default true; false lists one row per designator) | `columns`, `rows` |
-| `harness.export` | no | `harness`, `kind` (`bom`, `loading_tables`, `formboard`, `test_netlist`, `cut_list`, `labels`, `wiring_pdf`, `layout_pdf`, `formboard_data`), `format` (`csv`, `tsv`, `xlsx`, `html`, `pdf`), `variant?`, `grouped?` (for `bom`) | `file` (`name`, `encoding`, `contents`), `pages` for a PDF |
+| `harness.bom` | no | `harness`, `variant?`, `grouped?` (default true; false lists one row per designator), `ppn?` (true adds the PPN column) | `columns`, `rows` |
+| `harness.export` | no | `harness`, `kind` (`bom`, `loading_tables`, `formboard`, `test_netlist`, `cut_list`, `labels`, `wiring_pdf`, `layout_pdf`, `formboard_data`), `format` (`csv`, `tsv`, `xlsx`, `html`, `pdf`), `variant?`, `grouped?` and `ppn?` (for `bom`) | `file` (`name`, `encoding`, `contents`), `pages` for a PDF |
 | `harness.check` | no | `harness`, `variant?` | `rules`, `counts` (`error`, `warning`, `info`), `findings` |
 | `harness.follow_signal` | no | `harness`, one of `net`, `endpoint` (`X1:6`, `S1`), `wire` | `hops` (`kind`, `designator`, `id`, `parent`) |
 | `harness.review_boards` | no | `harness` | `changes` (`kind`, `plug`, `location`, `detail`, `pad`, `cavity?`, `from?`, `to?`, `net?`) |
 | `harness.cross_section` | no | `harness`, `segment` (`N1-N2` or UUID), `variant?` | `segment`, `id`, `count`, `diameter_um`, `bundle_um`, `wires` (`id`, `designator`, `color`, `stripe`, `od_um`, `conductor_um`, `at_um`), `coverings` (`id`, `kind`, `description`, `inner_d_um`, `fill`, `ok`), `clips` (`id`, `designator`, `range_um`, `ok`) |
 | `harness.cavity_loads` | no | `harness`, `plug?` (designator or UUID), `variant?` | `revision`, `plugs` (`plug`, `designator`, `config`, `configurations`, `accessories`, `cavities` (`cavity`, `wire`, `color`, `loads`), `drawing`); each load has `kind`, `item`, `qty` and `auto` (false when set by hand) |
+| `harness.catalog` | no | `query?`, `kind?` (`housing`, `contact`, `wire`), `filter?`, `part?`, `limit?`, `offset?` | `total`, `rows` (`part`, `kind`, `name`, `description`, `library`, `family`, `cavities`, `rows`, `pitch_um`, `gender`, `sealing`, `options`, `configurations`, `mates`, `lifecycle`); with `part`: `part` (the row plus `face`) |
+| `harness.mating_parts` | no | one of `plug` (with `harness`), `footprint`, `part`, `mpn` | `mates` |
 | `harness.sync_boards` | yes | `harness` | `revision` |
 | `harness.add_variant` | yes | `harness`, `name`, `omit?` (items), `replace?` (item to part) | `revision` |
 | `harness.set_variant` | yes | `harness`, `variant`, `name?`, `omit?`, `replace?`, `delete?` | `revision` |
@@ -312,6 +314,46 @@ bare designator (`T1`) makes a one-cavity terminal, `X1:6` a connector with the 
 names. A repeated wire designator is refused with `harness.duplicate_designator` and its line.
 Excel files are not read: save the sheet as CSV or TSV.
 
+## Connector catalog
+
+A connector is a native part of the `harness-basics` housing or contact category with one or more
+manufacturer part records. It is made and edited in the Library workspace like any other part.
+`harness.catalog` lists them and needs no open project.
+
+- `query` words match the name, family, library, description, the row and column form (`2x4`) and
+  each option's manufacturer, MPN and PPN. Case, spaces and dashes in an MPN do not matter.
+- `filter` keys: `cavities_min`, `cavities_max`, `pitch_um`, `gender`, `sealing`, `family`,
+  `manufacturer`, `library`, `has_mate`, `has_options`, `show_obsolete`. An obsolete part is hidden
+  unless `show_obsolete` is true.
+- With `part`, the reply has the one record and its mating `face` (`outline_um`, `cavities`,
+  `source`): the part's own drawing, else a grid made from the cavity count, rows and pitch.
+
+`harness.add_plug` with `part` and no `cavities` takes the cavity names from the part and copies the
+description, manufacturer, MPN and PPN of the manufacturer part named by `option` (an MPN). A part
+with one manufacturer part takes it unasked. `config` names the part configuration. `cavities`
+with `part` is refused only when the count differs.
+
+The housing field `harness-basics:mates` names the MPNs of the board headers it mates, comma
+separated. Only a named link mates: family, count and pitch are never a guess. A board footprint is
+known by its value, with a bracketed suffix such as `(LF)(SN)` left out. `harness.mating_parts`
+reads the link both ways. `harness.plug_from_board` with `part` makes the mated plug of that
+housing: cavity n meets pad n and other pads are skipped. `harness.mate` with no `pin_map` uses the
+same map for a linked pair.
+
+`harness.set_item` on a plug takes `part` with `option`, `adopt_cavities` and `allow_obsolete`.
+With `adopt_cavities` the plug gets the new part's cavities; a wired cavity the new part does not
+have is refused.
+
+The optional PPN is the manufacturer part specification `harness-basics:ppn`. It shows in
+`harness.bom` only with `ppn: true`, and a harness with no PPN saves the same bytes as before.
+
+Refusals: `harness.unknown_part`, `harness.not_a_connector`, `harness.unknown_option`,
+`harness.unknown_config`, `harness.obsolete_part`, `harness.conflicting_params`,
+`harness.not_a_mate`, `harness.cavity_in_use`.
+
+The bundled `connectors` library holds Molex Micro-Fit 3.0 and Micro-Lock Plus, JST XH and PH and
+TE DEUTSCH DT housings with their contacts; its README lists what is assumed.
+
 ## Board headers
 
 `harness.plug_from_board` adds a connector copied from a board footprint, named by its reference
@@ -461,14 +503,14 @@ base64, and a PDF reply adds `pages`.
 
 ## Check
 
-`harness.check` runs 14 rules and only reads. Each finding has `code`, `severity`, `message`,
+`harness.check` runs 17 rules and only reads. Each finding has `code`, `severity`, `message`,
 `items` (UUIDs), `designators` and `location` (such as `X1:6`, `N1-N2` or a node). Findings are
 sorted by severity, then location, so the report is the same each run.
 
 | Severity | Rules |
 | --- | --- |
-| error | `open_end` (a non-spare wire end is open), `missing_mate` (the mated footprint is gone), `pin_map` (a cavity maps to a pad the footprint lacks), `duplicate_id` (two items share a designator), `net_mismatch` (a wire joins two different board nets) |
-| warning | `contact_range` (wire cross-section outside its contact's range), `seal_range` (wire OD outside its contact's seal range), `covering_fill` (fill above 1.0 or below 0.3), `clip_size` (bundle outside the clip range), `empty_cavity` (an empty, unplugged cavity on a sealed housing), `nc_cavity_wired` (a wire ends on a cavity marked not connected), `unknown_color` (a wire colour or stripe that is not a colour code such as `BK` or `GN/YE`, or a colour name) |
+| error | `obsolete_part` (a plug's catalog part is obsolete), `open_end` (a non-spare wire end is open), `missing_mate` (the mated footprint is gone), `pin_map` (a cavity maps to a pad the footprint lacks), `duplicate_id` (two items share a designator), `net_mismatch` (a wire joins two different board nets) |
+| warning | `unresolved_part` (a plug's part is in no loaded library), `not_a_mate` (a housing that names its mates is mated with another header), `obsolete_part` (a deprecated part), `contact_range` (wire cross-section outside its contact's range), `seal_range` (wire OD outside its contact's seal range), `covering_fill` (fill above 1.0 or below 0.3), `clip_size` (bundle outside the clip range), `empty_cavity` (an empty, unplugged cavity on a sealed housing), `nc_cavity_wired` (a wire ends on a cavity marked not connected), `unknown_color` (a wire colour or stripe that is not a colour code such as `BK` or `GN/YE`, or a colour name) |
 | info | `pair_split` (a pair's wires take different segments), `bend_radius` (a node turn is tighter than the covering's minimum bend radius) |
 
 A contact set with `harness.set_cavity` `contact.part` (such as `contact-sealed-20`) gives the

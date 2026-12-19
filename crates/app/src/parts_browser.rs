@@ -85,6 +85,7 @@ impl Key {
 }
 
 pub(crate) mod comparison;
+pub(crate) mod harness_scope;
 mod native_parts;
 mod results;
 use native_parts::Entry;
@@ -92,9 +93,16 @@ use native_parts::Entry;
 pub(crate) enum Pick {
     Filters,
     Place(Placement),
-    Unit { definition: Arc<SymbolDefinition>, component: String, unit: String, value: String },
+    Unit {
+        definition: Arc<SymbolDefinition>,
+        component: String,
+        unit: String,
+        value: String,
+    },
     Libraries,
     Stale,
+    /// A confirmed pick of the Harness scope, for the Harness workspace to run.
+    Harness(harness_scope::HarnessPick),
 }
 
 /// One instance template shared by native library selection, drag/drop and canvas tools.
@@ -161,6 +169,8 @@ pub(crate) struct PartsBrowser {
     /// Up to two candidates picked with Add to comparison, from the details or a row's context
     /// menu; two open the Comparison tab beside the parts list until Close comparison.
     compare: comparison::Comparison,
+    /// The Harness scope while the Harness workspace has the catalog open; none is the Schematic scope.
+    harness: Option<harness_scope::Scope>,
 }
 impl Default for PartsBrowser {
     /// Catalogs open explicitly and start with readable list rows and a separate large preview.
@@ -194,6 +204,7 @@ impl Default for PartsBrowser {
             footprint_camera: Default::default(),
             preview_footprint: None,
             compare: Default::default(),
+            harness: None,
         }
     }
 }
@@ -235,7 +246,7 @@ impl PartsBrowser {
     /// Persist dock placement, density, side and preview widths, never an open modal or live input.
     pub(super) fn saved_state(&self) -> PartsState {
         PartsState {
-            open: self.open && self.mode == Mode::Compact,
+            open: self.open && self.mode == Mode::Compact && self.harness.is_none(),
             view: self.view,
             panel: self.panel.saved_state(),
             mode: self.mode,
@@ -277,6 +288,7 @@ impl PartsBrowser {
     /// A reopens the current library, retaining ordinary search text between placements.
     /// After power placement it returns to all libraries and clears the power search.
     pub(crate) fn focus_search(&mut self) {
+        self.leave_harness();
         if self.collection == Collection::Library("power".into()) {
             self.query.clear();
             self.collection = Collection::All;
@@ -291,6 +303,7 @@ impl PartsBrowser {
     /// a property form. It clears "Has manufacturer parts", which no power symbol meets; the saved
     /// placement requirements stay in effect.
     pub(crate) fn focus_power(&mut self) {
+        self.leave_harness();
         self.collection = Collection::Library("power".into());
         self.category = CategoryFilter::All;
         self.manufacturer_only = false;
@@ -302,8 +315,20 @@ impl PartsBrowser {
         self.focus = true;
         self.source = None;
     }
+    /// Leave the Harness scope and put the Schematic catalog's search text back.
+    fn leave_harness(&mut self) {
+        if let Some(scope) = self.harness.take() {
+            self.query = scope.saved_query;
+            self.selected = None;
+        }
+    }
+    /// The Harness scope always shows as the expanded chooser.
+    fn expanded(&self) -> bool {
+        self.mode == Mode::Expanded || self.harness.is_some()
+    }
     /// Closing a chooser discards its interaction authority, not its retained browsing choices.
     pub(crate) fn close(&mut self, ctx: &egui::Context) {
+        self.leave_harness();
         self.open = false;
         self.source = None;
         self.focus = false;
@@ -318,7 +343,7 @@ impl PartsBrowser {
             return false;
         }
         let pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        if self.mode == Mode::Compact {
+        if !self.expanded() {
             if pressed && self.panel.cancel_drag() {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                 return true;
@@ -339,16 +364,16 @@ impl PartsBrowser {
     }
     /// Only an open compact catalog covers the canvas and participates in camera fitting.
     pub(crate) fn rect(&self) -> Rect {
-        if self.open && self.mode == Mode::Compact { self.rect } else { Rect::NOTHING }
+        if self.open && !self.expanded() { self.rect } else { Rect::NOTHING }
     }
     /// Keep a left-docked compact catalog beneath Browser without resizing the canvas.
     pub(crate) fn browser_area(&self, canvas: Rect) -> Rect {
-        if self.open && self.mode == Mode::Compact { self.panel.browser_area(canvas) } else { canvas }
+        if self.open && !self.expanded() { self.panel.browser_area(canvas) } else { canvas }
     }
 
     /// The expanded catalog owns modal input; compact catalogs leave ordinary canvas tools usable.
     pub(crate) fn is_modal(&self) -> bool {
-        self.open && self.mode == Mode::Expanded
+        self.open && self.expanded()
     }
 
     /// Repetition is a per-window placement preference shared by parts and named anchors.
@@ -414,6 +439,10 @@ impl PartsBrowser {
         project: Option<&pcbcraft_engine::Project>,
     ) -> Option<Pick> {
         if !self.open {
+            return None;
+        }
+        if self.harness.is_some() {
+            // The Harness workspace frame shows its own scope, whatever pane has the focus.
             return None;
         }
         let expanded = self.mode == Mode::Expanded;

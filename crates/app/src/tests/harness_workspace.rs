@@ -781,9 +781,12 @@ fn w_key_starts_wire_tool_in_harness_workspace() {
     live_click(&mut h, "harness.canvas.cavity.X1.6");
     live_click(&mut h, "harness.canvas.cavity.T1.1");
     assert_eq!(wires(&mut h).len(), 1, "the W tool draws a wire with harness.add_wire");
+    // P opens the Parts Catalog on its generic row; Enter places that plug.
     h.key_press(Key::P);
     h.run();
-    assert_eq!(inspected(&mut h)["plugs"].as_array().unwrap().len(), 3, "P adds a plug");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(inspected(&mut h)["plugs"].as_array().unwrap().len(), 3, "P then Enter adds a plug");
     h.key_press(Key::F5);
     h.run();
     assert!(crate::window_commands::inspect_editor(h.state()).to_string().contains(r#""check":{"#), "F5 runs the check");

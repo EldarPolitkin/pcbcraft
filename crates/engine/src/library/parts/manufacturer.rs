@@ -24,6 +24,9 @@ pub struct ManufacturerPart {
     pub manufacturer: String,
     pub mpn: String,
     pub part: Reference,
+    /// The package variant of the part this record orders; empty for a part with no package,
+    /// such as a connector housing or a wire.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub package: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub datasheet: Option<String>,
@@ -45,7 +48,9 @@ impl ManufacturerPart {
     pub fn validate(&self) -> Result<(), String> {
         header(&self.format, MANUFACTURER_PART_FORMAT, &self.reference(), &self.name, &self.license)?;
         self.part.validate()?;
-        crate::library::check_id(&self.package)?;
+        if !self.package.is_empty() {
+            crate::library::check_id(&self.package)?;
+        }
         for (name, text, limit) in [
             ("manufacturer", &self.manufacturer, 128),
             ("MPN", &self.mpn, 128),
@@ -72,7 +77,10 @@ impl ManufacturerPart {
     /// Verify the exact part, package and category meanings, identifying mismatched specification fields.
     pub fn validate_part(&self, part: &ResolvedPart) -> Result<(), String> {
         self.validate()?;
-        if self.part != part.definition.reference() || !part.definition.packages.contains_key(&self.package) {
+        // A part with no package (a housing, a wire) takes a record with no package.
+        let packaged =
+            if self.package.is_empty() { part.definition.packages.is_empty() } else { part.definition.packages.contains_key(&self.package) };
+        if self.part != part.definition.reference() || !packaged {
             return Err("Manufacturer record requires its exact part and declared package variant.".into());
         }
         for (id, value) in &self.specifications {

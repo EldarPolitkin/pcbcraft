@@ -805,9 +805,24 @@ so it is drawn at its set length on the layout, one undo step.
 splice, a segment per wired pair, wires routed) and `harness.split_wire` puts a
 new splice on one wire; each is one undo step.
 
-`harness.check` runs the 14 harness rules (errors, warnings, info) and returns
+`harness.check` runs the 17 harness rules (errors, warnings, info) and returns
 `findings` with `code`, `severity`, `message`, `items`, `designators` and
 `location`, sorted the same way each run. It only reads.
+
+`harness.catalog` lists the connector parts of the loaded libraries: housings
+and contacts (`kind`), found by `query` (name, family, `2x4`, MPN or PPN) and
+narrowed by `filter` (`cavities_min`, `cavities_max`, `pitch_um`, `gender`,
+`sealing`, `family`, `manufacturer`, `library`, `has_mate`, `has_options`,
+`show_obsolete`). With `part` it returns one record with its mating `face`.
+`harness.mating_parts` lists the headers a housing names, or the housings that
+name a board `footprint` or an `mpn`. Both only read and need no open project.
+`harness.add_plug` with `part` takes the cavities, manufacturer, MPN and PPN
+from the catalog part (`option` picks the manufacturer part, `config` the
+accessory list); an obsolete part is refused with `harness.obsolete_part`
+unless `allow_obsolete` is true. `harness.plug_from_board` with `part` makes
+the mated plug of that housing and is refused with `harness.not_a_mate` when no
+mating link joins them. `harness.bom` and `harness.export` add a PPN column
+with `ppn: true`.
 
 `harness.follow_signal` follows a signal from a board `net`, a cavity or splice
 `endpoint`, or a `wire` through the harness and its mated headers, and returns

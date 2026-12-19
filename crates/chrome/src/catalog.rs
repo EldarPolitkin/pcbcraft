@@ -24,6 +24,19 @@ pub struct FormAction {
 /// Inactive hosts paint disabled controls and cannot dispatch actions.
 /// Footer action rectangles and shared control responses expose named automation targets.
 pub fn parts_form(ctx: &egui::Context, enabled: bool, active: bool, repeat: &mut bool, add: impl FnOnce(&mut Ui)) -> FormAction {
+    parts_form_with(ctx, enabled, active, Some(repeat), "Place", add)
+}
+
+/// The Parts Catalog form for a host that is not the schematic: `primary` names its action, and
+/// with no `repeat` it has no Dock button and no repeat choice, since such a pick is placed once.
+pub fn parts_form_with(
+    ctx: &egui::Context,
+    enabled: bool,
+    active: bool,
+    repeat: Option<&mut bool>,
+    primary: &str,
+    add: impl FnOnce(&mut Ui),
+) -> FormAction {
     let t = Tokens::get();
     let id = egui::Id::unique("parts_catalog");
     let frame = kit::navigation_popup_frame().inner_margin(0);
@@ -56,9 +69,11 @@ pub fn parts_form(ctx: &egui::Context, enabled: bool, active: bool, repeat: &mut
                         header.right_center() - vec2(t.space_24 + t.control_height / 2.0 + t.space_8 + t.space_24, 0.0),
                         vec2(t.space_24 * 2.0, t.control_height),
                     );
-                    let dock = kit::button_at(ui, "dock_parts_catalog", dock, "Dock", kit::Button::Normal).accessible_name("Dock Parts Catalog");
-                    crate::automation::publish(ui, &dock, "catalog:dock");
-                    compact = dock.on_hover_text("Show compact catalog").clicked();
+                    if repeat.is_some() {
+                        let dock = kit::button_at(ui, "dock_parts_catalog", dock, "Dock", kit::Button::Normal).accessible_name("Dock Parts Catalog");
+                        crate::automation::publish(ui, &dock, "catalog:dock");
+                        compact = dock.on_hover_text("Show compact catalog").clicked();
+                    }
                     let footer_height = t.form_footer_height;
                     let height = (size.y - header.height() - footer_height).max(0.0);
                     let (body, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -70,7 +85,7 @@ pub fn parts_form(ctx: &egui::Context, enabled: bool, active: bool, repeat: &mut
                     // The catalog owns Enter confirmation, including its search and popup focus rules.
                     ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                     let footer = Rect::from_min_size(ui.cursor().min, vec2(width, footer_height));
-                    let action = kit::footer(ui, "Place", "Cancel", enabled, kit::Footer::default());
+                    let action = kit::footer(ui, primary, "Cancel", enabled, kit::Footer::default());
                     for (handle, slot, enabled) in [("catalog:place", "dialog:ok", enabled), ("catalog:cancel", "dialog:cancel", true)] {
                         if let Some(rect) = solidcraft_ui_registry::rect_of(slot) {
                             crate::automation::region(ui, handle, rect, enabled);
@@ -78,8 +93,8 @@ pub fn parts_form(ctx: &egui::Context, enabled: bool, active: bool, repeat: &mut
                     }
                     // The standalone footer has no public leading-content slot. Keep its
                     // surface/actions and compose shared controls in the unused leading band.
-                    let place_width =
-                        ui.painter().layout_no_wrap("Place".into(), fonts::interface_heading(ui, t.font_label), t.text).size().x + 2. * t.space_16;
+                    let place_width = ui.painter().layout_no_wrap(primary.to_owned(), fonts::interface_heading(ui, t.font_label), t.text).size().x
+                        + 2. * t.space_16;
                     let cancel_width =
                         ui.painter().layout_no_wrap("Cancel".into(), egui::FontId::proportional(t.font_label), t.text).size().x + 2. * t.space_12;
                     let mut left = footer.shrink2(vec2(t.space_12, t.space_8 + t.space_2));
@@ -91,7 +106,9 @@ pub fn parts_form(ctx: &egui::Context, enabled: bool, active: bool, repeat: &mut
                             crate::automation::publish(ui, &response, "catalog:libraries");
                             libraries = response.clicked();
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                repeat_placement(ui, repeat);
+                                if let Some(repeat) = repeat {
+                                    repeat_placement(ui, repeat);
+                                }
                             });
                         },
                     );

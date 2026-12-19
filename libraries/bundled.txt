@@ -1,4 +1,5 @@
 basic-components
+connectors
 harness-basics
 power
 simulation

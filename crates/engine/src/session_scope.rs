@@ -153,6 +153,8 @@ pub fn is_read_command(id: &str) -> bool {
             | crate::harness::commands::REVIEW_BOARDS
             | crate::harness::commands::CROSS_SECTION
             | crate::harness::commands::CAVITY_LOADS
+            | crate::harness::commands::CATALOG
+            | crate::harness::commands::MATING_PARTS
             | crate::harness::commands::EXPORT
             | board::matching_groups::INSPECT
             | board::matching_groups::report::REPORT

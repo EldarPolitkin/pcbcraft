@@ -1,0 +1,42 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "connectors",
+  "id": "micro-lock-plus-5054311000",
+  "revision": 1,
+  "name": "Micro-Lock Plus 1.25 crimp socket 26-30 AWG",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft connectors, facts from the maker's public datasheet",
+    "locator": "libraries/connectors"
+  },
+  "category": {
+    "definition": {
+      "library": "harness-basics",
+      "id": "contact",
+      "revision": 2
+    }
+  },
+  "fixed_parameters": {
+    "harness-basics:cross-section-min": {
+      "type": "integer",
+      "value": 49
+    },
+    "harness-basics:cross-section-max": {
+      "type": "integer",
+      "value": 136
+    },
+    "harness-basics:family": {
+      "type": "text",
+      "value": "Micro-Lock Plus 1.25"
+    }
+  },
+  "packages": {},
+  "description": "Molex Micro-Lock Plus 1.25 mm female crimp terminal, tin, 26-30 AWG",
+  "keywords": [
+    "contact",
+    "crimp",
+    "harness",
+    "Micro-Lock Plus 1.25"
+  ]
+}

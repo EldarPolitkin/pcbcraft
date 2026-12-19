@@ -39,10 +39,11 @@ impl Record {
             links: Vec::new(),
         }))
     }
-    /// Orderable drafts require a resolved published generic part and an explicit package.
+    /// Orderable drafts require a resolved published generic part and name its first package; a
+    /// part with no package, such as a connector housing or a wire, gives a record with none.
     pub fn new_orderable(catalog: &Catalog, part: Reference) -> Result<Self, String> {
         let resolved = catalog.resolve_part(&part)?;
-        let package = resolved.definition.packages.keys().next().ok_or("Publish a package before adding an orderable part.")?.clone();
+        let package = resolved.definition.packages.keys().next().cloned().unwrap_or_default();
         Ok(Self::Orderable(ManufacturerPart {
             format: crate::library::parts::MANUFACTURER_PART_FORMAT.into(),
             library: "user".into(),

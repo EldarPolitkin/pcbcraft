@@ -1,0 +1,104 @@
+{
+  "format": "pcbcraft-harness-part/1",
+  "part": {
+    "library": "connectors",
+    "id": "ph-phr-3",
+    "revision": 1
+  },
+  "drawing": {
+    "outline_um": [
+      [
+        0,
+        0
+      ],
+      [
+        6400,
+        0
+      ],
+      [
+        6400,
+        2400
+      ],
+      [
+        600,
+        2400
+      ],
+      [
+        0,
+        1800
+      ]
+    ],
+    "cavities": [
+      {
+        "name": "1",
+        "at_um": [
+          1200,
+          1200
+        ],
+        "d_um": 1100,
+        "size": "ph"
+      },
+      {
+        "name": "2",
+        "at_um": [
+          3200,
+          1200
+        ],
+        "d_um": 1100,
+        "size": "ph"
+      },
+      {
+        "name": "3",
+        "at_um": [
+          5200,
+          1200
+        ],
+        "d_um": 1100,
+        "size": "ph"
+      }
+    ]
+  },
+  "configurations": [
+    {
+      "name": "Standard",
+      "items": [
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "ph-sph-002t-p0-5s",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "ph",
+            "cross_section": [
+              50,
+              220
+            ]
+          }
+        },
+        {
+          "kind": "contact",
+          "item": {
+            "part": {
+              "library": "connectors",
+              "id": "ph-sph-004t-p0-5s",
+              "revision": 1
+            }
+          },
+          "when": {
+            "connected": true,
+            "size": "ph",
+            "cross_section": [
+              32,
+              80
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

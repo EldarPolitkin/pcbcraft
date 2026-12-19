@@ -1,0 +1,43 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "connectors",
+  "id": "dt-0462-201-16141",
+  "revision": 1,
+  "name": "DT size 16 socket 16-20 AWG",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft connectors, facts from the maker's public datasheet",
+    "locator": "libraries/connectors"
+  },
+  "category": {
+    "definition": {
+      "library": "harness-basics",
+      "id": "contact",
+      "revision": 2
+    }
+  },
+  "fixed_parameters": {
+    "harness-basics:cross-section-min": {
+      "type": "integer",
+      "value": 500
+    },
+    "harness-basics:cross-section-max": {
+      "type": "integer",
+      "value": 1320
+    },
+    "harness-basics:family": {
+      "type": "text",
+      "value": "DT"
+    }
+  },
+  "packages": {},
+  "description": "TE DEUTSCH size 16 solid socket contact, nickel, 16-20 AWG",
+  "keywords": [
+    "contact",
+    "crimp",
+    "harness",
+    "DT",
+    "assumed cross-section range"
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "format": "pcbcraft-part/5",
+  "library": "connectors",
+  "id": "ph-sph-002t-p0-5s",
+  "revision": 1,
+  "name": "PH crimp contact 24-30 AWG",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft connectors, facts from the maker's public datasheet",
+    "locator": "libraries/connectors"
+  },
+  "category": {
+    "definition": {
+      "library": "harness-basics",
+      "id": "contact",
+      "revision": 2
+    }
+  },
+  "fixed_parameters": {
+    "harness-basics:cross-section-min": {
+      "type": "integer",
+      "value": 50
+    },
+    "harness-basics:cross-section-max": {
+      "type": "integer",
+      "value": 220
+    },
+    "harness-basics:family": {
+      "type": "text",
+      "value": "PH 2.0"
+    }
+  },
+  "packages": {},
+  "description": "JST PH crimp contact, tin, 24-30 AWG (0.05-0.22 mm2)",
+  "keywords": [
+    "contact",
+    "crimp",
+    "harness",
+    "PH 2.0"
+  ]
+}

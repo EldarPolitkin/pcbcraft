@@ -1,0 +1,21 @@
+{
+  "format": "pcbcraft-manufacturer-part/1",
+  "library": "connectors",
+  "id": "ph-phr-7",
+  "revision": 1,
+  "name": "JST PHR-7",
+  "license": "MIT OR Apache-2.0",
+  "source": {
+    "kind": "original",
+    "reference": "PCBcraft connectors, facts from the maker's public datasheet",
+    "locator": "libraries/connectors"
+  },
+  "manufacturer": "JST",
+  "mpn": "PHR-7",
+  "part": {
+    "library": "connectors",
+    "id": "ph-phr-7",
+    "revision": 1
+  },
+  "datasheet": "https://www.jst-mfg.com/product/pdf/eng/ePH.pdf"
+}

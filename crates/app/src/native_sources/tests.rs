@@ -297,6 +297,7 @@ fn desktop_native_part_relocation_and_offline_handoff() {
         let mut app = PcbApp::default();
         // The bundled harness parts would fill the empty-catalog check below.
         app.session.set_builtin_library_enabled("harness-basics", false).unwrap();
+        app.session.set_builtin_library_enabled("connectors", false).unwrap();
         app.parts.set_repeat(false);
         app.run("project.new", &json!({"create_board":true}));
         let mut h =
@@ -358,6 +359,7 @@ fn desktop_native_part_relocation_and_offline_handoff() {
             assert_eq!(encode_documents(reopened.clone()).unwrap(), docs);
             let mut clean = Session::default();
             clean.set_builtin_library_enabled("harness-basics", false).unwrap();
+            clean.set_builtin_library_enabled("connectors", false).unwrap();
             assert!(clean.libraries().search("", Some(Kind::Part)).is_empty());
             clean.open_snapshot(reopened);
             let selected = clean.project().unwrap().components().next().unwrap().part.as_ref().unwrap();
