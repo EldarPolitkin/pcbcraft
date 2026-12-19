@@ -457,6 +457,9 @@ fn segment_tool_with_typed_length() {
 #[test]
 fn measure_shows_path_length_for_w1() {
     let mut h = two_nodes();
+    // Settle the viewport before queueing live input: resizing cancels a pending key.
+    h.set_size(egui::vec2(1400.0, 1100.0));
+    h.run();
     harness_edit(&mut h, "harness.add_segment", json!({"from":"N1","to":"N2","length_um":1_200_000,"plus_um":5_000,"minus_um":2_000}));
     harness_edit(&mut h, "harness.set_item", json!({"item":"W1","fields":{"slack_um":[20_000,30_000]}}));
     h.run();
@@ -465,9 +468,12 @@ fn measure_shows_path_length_for_w1() {
     let w1 = inspected(&mut h)["wires"][0].clone();
     assert_eq!(w1["length"]["source"], "path", "{w1}");
     h.run();
-    h.set_size(egui::vec2(1400.0, 1100.0));
+    assert_eq!(pane(&h)["selection"], w1["id"], "routing preserves the selected wire");
     command(&mut h, "ui.key", json!({"window":0,"key":"M"})).unwrap();
     pump(&mut h);
+    let operation = command(&mut h, "ui.inspect", Value::Null).unwrap()["operation"].clone();
+    assert_eq!(operation["state"], "completed", "{operation}");
+    assert!(h.state().properties_open, "M opens the selected wire's Properties");
     h.get_by_label("Path of its segments");
     h.get_by_label("1250 mm");
     assert!(h.get_all_by_label("1200 mm +5/-2 mm").next().is_some());
