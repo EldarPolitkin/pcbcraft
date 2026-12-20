@@ -448,7 +448,7 @@ runs `harness.plug_from_board`.
 
 A right click on a plug gives **Mate with header...**, **Edit pin map** and **Unmate**:
 
-- **Mate with header...** lists the board's connectors above the canvas
+- **Mate with header...** lists the board's connectors in the **Tool** section of Properties
   (`harness.mate.header.<reference>`). A pick runs `harness.mate` with the 1:1 map, one undo step.
 - When the cavity and pad counts differ, the status bar says so in plain words, and the plug's
   Properties card shows the pin map to fill: one row per cavity (`harness.properties.pin.<cavity>`),
@@ -602,7 +602,7 @@ name) and work on the filtered harness; export file names carry the variant (`Le
 An unknown item is refused with `harness.unknown_item`, an unknown variant with
 `harness.unknown_variant`, a used name with `harness.duplicate_variant`. Deleting an item drops
 it from every variant. In the Harness workspace, **View > Variant > New variant** adds a variant
-that omits the selected items, and the **Variant** list in the pane header picks the build shown.
+that omits the selected items, and the **Variant** list beside it in the ribbon (`harness.variant`) picks the build shown.
 
 ## Release
 
@@ -657,7 +657,7 @@ The Harness pane is laid out as the Schematic pane is. The canvas fills the pane
 | Properties (right card) | Shows the selected item's fields. A field commits when it loses focus, as one `harness.set_item` with that field: one undo step. A refusal shows in the status bar. | `harness.properties.<field>` |
 | Navigation bar (bottom of the canvas) | The Schematic bar: zoom out, zoom in, Fit, zoom to selection. | `canvas_navigation:<view>:zoom_out`, `:zoom_in`, `:fit`, `:zoom_selection` |
 | Status bar (right end) | The grid spacing and snap menu, the zoom in percent of Fit, and the pointer position, in millimetres. | |
-| Top bar of the canvas | The view toggles, the variant, and the Layout tab's fields. | `harness.view.<toggle>` |
+| Tool section (top of Properties) | The fields of the active tool: the Segment tool's length, plus and minus, the Label tool's text, and the connector list of Plug from board and Mate. A tool that asks for input opens Properties. Nothing is drawn over the canvas. | `harness.properties.tool`, `harness.layout.segment_length`, `harness.layout.segment_plus`, `harness.layout.segment_minus`, `harness.layout.label_text`, `harness.board_pick.<reference>`, `harness.mate.header.<reference>` |
 
 Properties fields by item: plug, cable, pair, shield and splice have `designator`, `description`,
 `manufacturer` and `mpn`; a wire adds `color`, `gauge` (an AWG number, or `0.5 mm2`), `net` and

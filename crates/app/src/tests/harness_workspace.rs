@@ -460,11 +460,9 @@ fn type_into(h: &mut Harness<'_, PcbApp>, label: &str, text: &str) {
 fn segment_tool_with_typed_length() {
     let mut h = two_nodes();
     let idle_top = rect_of(&mut h, "harness.canvas.view").top();
-    assert!(handles(&mut h, "harness.context_bar").is_empty(), "idle layout has no bar");
     assert!(handles(&mut h, "harness.layout.segment_").is_empty());
     live_click(&mut h, "toolbar:Topology:Segment");
-    assert!(!handles(&mut h, "harness.context_bar").is_empty());
-    assert!(rect_of(&mut h, "harness.canvas.view").top() > idle_top + 10.0, "only the active tool reserves canvas height");
+    assert!((rect_of(&mut h, "harness.canvas.view").top() - idle_top).abs() < 1.0, "the tool's fields take no canvas height");
     assert!(handles(&mut h, "harness.layout.label_text").is_empty());
     type_into(&mut h, "Length mm", "300");
     type_into(&mut h, "Plus mm", "5");
@@ -481,10 +479,60 @@ fn segment_tool_with_typed_length() {
     h.run();
     // The Node tool adds a node where the layout is clicked.
     live_click(&mut h, "toolbar:Topology:Node");
-    assert!(handles(&mut h, "harness.context_bar").is_empty(), "the bar closes with its tool");
+    assert!(handles(&mut h, "harness.layout.segment_").is_empty(), "the fields close with their tool");
     assert!((rect_of(&mut h, "harness.canvas.view").top() - idle_top).abs() < 1.0);
     live_click(&mut h, "harness.layout.canvas");
     assert_eq!(inspected(&mut h)["nodes"].as_array().map(Vec::len), Some(3));
+}
+
+/// No input box is drawn over the canvas: the active tool's fields are a Tool section of the
+/// Properties card and the variant dropdown is in the ribbon's View tab.
+#[test]
+fn tool_inputs_are_in_properties_and_the_variant_in_the_ribbon() {
+    let mut h = two_nodes();
+    h.set_size(egui::vec2(1400.0, 1100.0));
+    h.run();
+    live_click(&mut h, "tab:View");
+    live_click(&mut h, "toolbar:Variant:New variant");
+    let canvas = rect_of(&mut h, "harness.canvas.view");
+    // The dropdown is in the ribbon, above the canvas, beside New variant.
+    let (combo, button) = (rect_of(&mut h, "harness.variant"), rect_of(&mut h, "toolbar:Variant:New variant"));
+    assert!(combo.bottom() <= canvas.top(), "the variant dropdown is in the ribbon: {combo:?} over {canvas:?}");
+    assert!(combo.left() >= button.right() && combo.left() - button.right() < 80.0, "beside New variant: {combo:?} {button:?}");
+    live_click(&mut h, "tab:Layout");
+    live_click(&mut h, "toolbar:Topology:Segment");
+    assert!(h.state().properties_open, "a tool with fields opens Properties");
+    assert!(handles(&mut h, "harness.context_bar").is_empty(), "no box over the canvas");
+    assert!((rect_of(&mut h, "harness.canvas.view").top() - canvas.top()).abs() < 1.0, "a tool reserves no canvas height");
+    // The fields are in the Properties card, under its header.
+    let (drag, collapse) = (rect_of(&mut h, "panel:Properties:drag"), rect_of(&mut h, "panel:Properties:collapse"));
+    let inside = |h: &mut Harness<'_, PcbApp>, name: &str| {
+        let field = rect_of(h, name);
+        assert!(
+            field.left() >= drag.left() && field.right() <= collapse.right() && field.top() >= drag.bottom(),
+            "{name} {field:?} is in Properties"
+        );
+    };
+    for field in ["length", "plus", "minus"] {
+        inside(&mut h, &format!("harness.layout.segment_{field}"));
+    }
+    assert!(inside_tool_section(&mut h, "harness.layout.segment_length"));
+    live_click(&mut h, "toolbar:Dress:Label");
+    assert!(handles(&mut h, "harness.layout.segment_").is_empty());
+    inside(&mut h, "harness.layout.label_text");
+    // No field for a tool that has none, on either page.
+    for tool in ["toolbar:Topology:Node", "toolbar:Dress:Clip", "toolbar:Dress:Covering"] {
+        live_click(&mut h, tool);
+        assert!(handles(&mut h, "harness.layout.segment_").is_empty() && handles(&mut h, "harness.layout.label_text").is_empty(), "{tool}");
+        assert!(handles(&mut h, "harness.properties.tool").is_empty() && handles(&mut h, "harness.context_bar").is_empty(), "{tool}");
+    }
+    live_click(&mut h, "tab:Capture");
+    assert!(handles(&mut h, "harness.context_bar").is_empty() && handles(&mut h, "harness.variant").is_empty(), "nothing over the Capture canvas");
+}
+
+/// Whether the handle `name` is inside the Tool section of the Properties card.
+fn inside_tool_section(h: &mut Harness<'_, PcbApp>, name: &str) -> bool {
+    rect_of(h, "harness.properties.tool").expand(1.0).contains_rect(rect_of(h, name))
 }
 
 #[test]
@@ -511,7 +559,6 @@ fn measure_shows_path_length_for_w1() {
     h.get_by_label("1250 mm");
     assert!(h.get_all_by_label("1200 mm +5/-2 mm").next().is_some());
     assert!(!handles(&mut h, "harness.properties.cut_length").is_empty());
-    assert!(handles(&mut h, "harness.context_bar").is_empty(), "Measure opens Properties");
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert!(inspected(&mut h)["wires"][0].get("path").is_none(), "one route is one undo step");
 }
@@ -1091,7 +1138,7 @@ fn dragging_a_node_to_a_node_adds_a_routed_segment() {
     live_click(&mut h, "toolbar:Topology:Segment");
     type_into(&mut h, "Length mm", "111");
     live_click(&mut h, "toolbar:Topology:Segment");
-    assert!(handles(&mut h, "harness.context_bar").is_empty(), "direct drag must use the drawn distance");
+    assert!(handles(&mut h, "harness.layout.segment_").is_empty(), "direct drag must use the drawn distance");
     let (from, to) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
     drag(&mut h, from, to, json!({}));
     let shown = inspected(&mut h);

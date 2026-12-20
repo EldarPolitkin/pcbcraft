@@ -185,6 +185,9 @@ pub(super) struct State {
     segment_mm: [String; 3],
     /// The text the Label tool gives a new label, as typed.
     label_text: String,
+    /// Whether the Properties card had a Tool section at the last paint: a tool that starts to
+    /// ask for input opens the card once, and the user may close it after that.
+    tool_asked: bool,
     /// Whether the Analyze tab shows the Fit table beside the layout.
     fit: bool,
     /// The last `harness.check` report, shown under the canvas on the Analyze tab.
@@ -295,6 +298,13 @@ impl State {
             LAYOUT_TAB => self.layout = true,
             _ => {}
         }
+    }
+
+    /// Show `variant` of the harness (`None` for the full harness) with nothing selected.
+    fn show_variant(&mut self, variant: Option<String>) {
+        (self.variant, self.selection, self.pending, self.check, self.finding, self.section) = (variant, None, None, None, None, None);
+        self.marked.clear();
+        self.focus.clear();
     }
 
     /// Every selected item: the selection, then the marked wires.
@@ -635,6 +645,10 @@ impl PcbApp {
         let (mut capture_action, mut layout_action, mut place_action, mut connect_action, mut data_action) = (None, None, None, None, None);
         let (mut drawings_action, mut release_action, mut variant_action) = (None, None, None);
         let (mut inline_action, mut libraries_action) = (None, None);
+        // The build shown, beside New variant, while the harness has a variant.
+        let variants: Vec<String> = shown.iter().flat_map(|harness| harness.variants.iter().map(|variant| variant.name.clone())).collect();
+        let variant_shown = state.variant.clone().filter(|variant| variants.contains(variant));
+        let mut picked_variant = None;
         let (mut modify_action, mut topology_action, mut dress_action, mut fit_action, mut check_action) = (None, None, None, None, None);
         let response = workspace::ribbon(
             ui,
@@ -675,6 +689,9 @@ impl PcbApp {
                     connector_image_action = workspace::ribbon_group(ui, "Connector images", &connector_images);
                     panels_action = workspace::ribbon_group(ui, "Panels", &panels);
                     variant_action = workspace::ribbon_group(ui, "Variant", &variant);
+                    if !variants.is_empty() {
+                        workspace::ribbon_control(ui, "Shown", 168.0, |ui| picked_variant = variant_choice(ui, &variants, variant_shown.as_deref()));
+                    }
                     layout_action = workspace::ribbon_group(ui, "Layout", &layout);
                 }
             },
@@ -684,6 +701,9 @@ impl PcbApp {
         }
         if tab != state.tab {
             state.show_tab(tab);
+        }
+        if let Some(choice) = picked_variant {
+            state.show_variant(choice);
         }
         if place_action == Some(2) {
             state.board_pick = !state.board_pick;
@@ -1291,7 +1311,7 @@ impl PcbApp {
         let mut rows: Vec<(Uuid, String)> =
             self.session.project().map(|project| project.harnesses().map(|harness| (harness.id, harness.name.clone())).collect()).unwrap_or_default();
         rows.sort_by_cached_key(|(_, name)| name.to_lowercase());
-        let (browser_open, properties_open, navigation) = (self.browser.open, self.properties_open, self.preferences.navigation);
+        let (browser_open, navigation) = (self.browser.open, self.preferences.navigation);
         let grid_style = if self.preferences.harness_grid_visible { self.preferences.harness_grid_style } else { pcbcraft_chrome::grid::Style::Off };
         let grid_color = pcbcraft_chrome::grid::color(t.canvas_grid, self.preferences.grid_opacity_percent).unwrap_or(t.canvas_grid);
         let grid_mm = self.preferences.harness_grid_nm as f32 / 1_000_000.0;
@@ -1335,6 +1355,19 @@ impl PcbApp {
             let placed = panels[crate::workspace_panels::ROUTER].saved_state();
             placed.position == workspace::panels::Position::Floating && placed.at.is_none() || wires_auto == Some(placed)
         };
+        // A tool that asks for input has its fields in the Properties card, never over the canvas.
+        let tool_fields = state.laying_out() && matches!(state.tool, Tool::Segment | Tool::Label);
+        let tool_asks = tool_fields || state.board_pick || state.mate_pick.is_some();
+        if tool_asks && !state.tool_asked {
+            // A card that opens over the drawing would hide the items the tool is used on: frame
+            // the drawing again in what the card leaves clear.
+            if !self.properties_open || state.props_collapsed {
+                frames = [None; 2];
+            }
+            (self.properties_open, state.props_collapsed) = (true, false);
+        }
+        state.tool_asked = tool_asks;
+        let properties_open = self.properties_open;
         let (selection, marked) = (state.selection, state.marked.len());
         let chosen = state.chosen();
         // The preview belongs to the Outputs tab; the other tabs keep the canvas.
@@ -1420,7 +1453,6 @@ impl PcbApp {
         // Draw the active pinned card last so its controls win where cards overlap.
         pinned_cards.sort_by_key(|(segment, _)| Some(*segment) == section);
         let mut view_clicked = None;
-        let mut picked_variant = None;
         // The board's connectors: for Plug from board, for a mate, and for the mate rows of a plug's Properties.
         let plug_selected = properties_open && shown.as_ref().is_some_and(|harness| harness.plugs.iter().any(|plug| Some(plug.id) == selection));
         let connectors = if board_pick || mate_pick.is_some() || plug_selected {
@@ -1500,6 +1532,25 @@ impl PcbApp {
                 let slot = slots[crate::workspace_panels::PROPERTIES];
                 let key = egui::Id::unique(("harness_properties", id.0));
                 let (rect, toggle) = panels[crate::workspace_panels::PROPERTIES].show(ui, key, "Properties", canvas_rect, slot, props_collapsed, width, |ui| {
+                    let mating = harness.plugs.iter().find(|plug| Some(plug.id) == mate_pick);
+                    if tool_asks {
+                        let section = ui.scope(|ui| {
+                            pcbcraft_chrome::properties::section(ui, "Tool");
+                            if tool_fields {
+                                layout_fields(ui, tool, &mut segment_mm, &mut label_text);
+                            }
+                            if board_pick {
+                                picked = board_pick::show(ui, &connectors, "Plug from board:", "harness.board_pick");
+                            }
+                            if let Some(plug) = mating {
+                                let title = format!("Mate {} with:", plug.designator);
+                                mate_picked =
+                                    board_pick::show(ui, &connectors, &title, "harness.mate.header").map(|header| (plug.designator.clone(), header));
+                            }
+                        });
+                        pcbcraft_chrome::automation::publish(ui, &section.response, "harness.properties.tool");
+                        ui.separator();
+                    }
                     commit = props::body(ui, harness, selection, marked, &mut props_draft, &connectors, &wire_types);
                 });
                 props_toggle = toggle;
@@ -1609,45 +1660,6 @@ impl PcbApp {
             if let Some(strip) = strip {
                 output_pick = outputs::show_strip(&mut over_canvas(ui, overlay_layer, strip, clip, "harness_output_strip"), strip, &previews, None);
             }
-            let picker = !browser_open && rows.len() > 1;
-            let tool_fields = laying_out && matches!(tool, Tool::Segment | Tool::Label);
-            let mating = harness.plugs.iter().find(|plug| Some(plug.id) == mate_pick);
-            let mut bar_height = 0.0;
-            if picker || !variants.is_empty() || board_pick || mating.is_some() || tool_fields {
-                let mut over = over_canvas(ui, overlay_layer, content.shrink(6.0), clip, "harness_bar");
-                let bar = egui::Frame::new()
-                    .fill(t.panel)
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin::symmetric(8, 4))
-                    .show(&mut over, |ui| {
-                        if picker || !variants.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                if picker {
-                                    ui.label(pcbcraft_chrome::shell::dim(format!("Harnesses ({})", rows.len())));
-                                    for (harness, name) in &rows {
-                                        if ui.selectable_label(selected == Some(*harness), name).clicked() {
-                                            clicked = Some(*harness);
-                                        }
-                                    }
-                                }
-                                picked_variant = variant_choice(ui, &variants, variant.as_deref());
-                            });
-                        }
-                        if board_pick {
-                            picked = board_pick::show(ui, &connectors, "Plug from board:", "harness.board_pick");
-                        }
-                        if let Some(plug) = mating {
-                            let title = format!("Mate {} with:", plug.designator);
-                            mate_picked = board_pick::show(ui, &connectors, &title, "harness.mate.header").map(|header| (plug.designator.clone(), header));
-                        }
-                        if tool_fields {
-                            layout_fields(ui, tool, &mut segment_mm, &mut label_text);
-                        }
-                    })
-                    .response;
-                pcbcraft_chrome::automation::publish(&over, &bar, "harness.context_bar");
-                bar_height = bar.rect.height() + 12.0;
-            }
             let navigation_bar = pcbcraft_chrome::canvas_navigation::layout(content, true);
             // A clicked finding zooms the canvas to its items: the layout for segments and nodes,
             // the wiring diagram for plugs and wires.
@@ -1669,7 +1681,7 @@ impl PcbApp {
                 ui.ctx().request_repaint();
             }
             let framed = framed.clear;
-            let top = framed.top() + bar_height;
+            let top = framed.top();
             let below = {
                 let bar = pcbcraft_chrome::canvas_navigation::layout(framed, true).rect;
                 if bar.is_positive() { bar.top() - 6.0 } else { framed.bottom() }
@@ -1950,13 +1962,6 @@ impl PcbApp {
             Some(props::Commit::Refused(why)) => self.message = Some(why),
             None => {}
         }
-        if let Some(choice) = picked_variant
-            && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
-        {
-            (state.variant, state.selection, state.pending, state.check, state.finding, state.section) = (choice, None, None, None, None, None);
-            state.marked.clear();
-            state.focus.clear();
-        }
         if let Some(action) = view_clicked {
             self.harness_tool(id, action);
         }
@@ -2066,15 +2071,10 @@ fn over_canvas(ui: &mut egui::Ui, layer: egui::LayerId, rect: egui::Rect, clip: 
     child
 }
 
-/// The variant dropdown of the pane header: Full harness, then each variant. Returns the choice
-/// when it changes (`Some(None)` for the full harness). Hidden while the harness has no variant.
+/// The variant dropdown of the ribbon's View tab: Full harness, then each variant. Returns the
+/// choice when it changes (`Some(None)` for the full harness).
 fn variant_choice(ui: &mut egui::Ui, variants: &[String], shown: Option<&str>) -> Option<Option<String>> {
-    if variants.is_empty() {
-        return None;
-    }
     let mut choice = None;
-    ui.separator();
-    let label = ui.label(pcbcraft_chrome::shell::dim("Variant"));
     let combo = pcbcraft_chrome::controls::Choice::from_id_salt("harness_variant").selected_text(shown.unwrap_or("Full harness")).show_ui(ui, |ui| {
         if ui.selectable_label(shown.is_none(), "Full harness").clicked() && shown.is_some() {
             choice = Some(None);
@@ -2088,7 +2088,6 @@ fn variant_choice(ui: &mut egui::Ui, variants: &[String], shown: Option<&str>) -
         }
     });
     combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Variant"));
-    let _ = combo.response.clone().labelled_by(label.id);
     pcbcraft_chrome::automation::publish(ui, &combo.response, "harness.variant");
     choice
 }
@@ -2145,20 +2144,18 @@ fn segment_um(typed: &[String; 3]) -> Result<[i64; 3], String> {
     Ok(um)
 }
 
-/// Draw only the active Layout tool's inputs. Values survive switching away from a tool.
+/// The rows of the active Layout tool in the Tool section of the Properties card. Values survive
+/// switching away from a tool.
 fn layout_fields(ui: &mut egui::Ui, tool: Tool, segment_mm: &mut [String; 3], label_text: &mut String) {
-    ui.horizontal_wrapped(|ui| match tool {
+    use pcbcraft_chrome::properties;
+    properties::label_column(ui, ui.available_width() / 2.0, |ui| match tool {
         Tool::Segment => {
             for (text, (label, handle)) in segment_mm.iter_mut().zip([("Length mm", "length"), ("Plus mm", "plus"), ("Minus mm", "minus")]) {
-                let label = ui.label(label);
-                let response = ui.add_sized([64.0, 18.0], egui::TextEdit::singleline(text)).labelled_by(label.id);
-                pcbcraft_chrome::automation::publish(ui, &response, format!("harness.layout.segment_{handle}"));
+                properties::named_text(ui, label, text, format!("harness.layout.segment_{handle}"));
             }
         }
         Tool::Label => {
-            let label = ui.label("Label text");
-            let response = ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(label_text)).labelled_by(label.id);
-            pcbcraft_chrome::automation::publish(ui, &response, "harness.layout.label_text");
+            properties::named_text(ui, "Label text", label_text, "harness.layout.label_text");
         }
         _ => {}
     });
