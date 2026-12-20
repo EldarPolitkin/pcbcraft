@@ -821,7 +821,15 @@ impl PcbApp {
     /// Run a harness item command on pane `id`'s harness at the current revision, as one undo
     /// step. A refusal shows in the status bar.
     fn harness_command(&mut self, id: ViewId, command: &str, mut params: serde_json::Value) {
-        let Some(harness) = self.views.view(id).and_then(|view| view.harness.as_ref()).and_then(|state| state.harness) else { return };
+        let Some(state) = self.views.view(id).and_then(|view| view.harness.as_ref()) else { return };
+        let Some(harness) = state.harness else { return };
+        // A wire end moved while a variant is shown is that variant's own: the other builds keep theirs.
+        let ends = params["fields"].as_object().is_some_and(|fields| !fields.is_empty() && fields.keys().all(|name| name == "from" || name == "to"));
+        if let Some(variant) = &state.variant
+            && (command == MOVE_CONNECTIONS || command == SET_ITEM && ends)
+        {
+            params["variant"] = json!(variant);
+        }
         params["harness"] = json!(harness);
         params["expected_revision"] = json!(self.session.revision());
         if let Some(error) = self.run_project_command(command, &params, None) {
@@ -2058,7 +2066,9 @@ fn over_canvas(ui: &mut egui::Ui, layer: egui::LayerId, rect: egui::Rect, clip: 
 fn variant_choice(ui: &mut egui::Ui, variants: &[String], shown: Option<&str>) -> Option<Option<String>> {
     let mut choice = None;
     let combo = pcbcraft_chrome::controls::Choice::from_id_salt("harness_variant").selected_text(shown.unwrap_or("Full harness")).show_ui(ui, |ui| {
-        if ui.selectable_label(shown.is_none(), "Full harness").clicked() && shown.is_some() {
+        let full = ui.selectable_label(shown.is_none(), "Full harness");
+        pcbcraft_chrome::automation::publish(ui, &full, "harness.variant:full");
+        if full.clicked() && shown.is_some() {
             choice = Some(None);
         }
         for name in variants {

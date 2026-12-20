@@ -812,6 +812,117 @@ fn variant_dropdown_hides_omitted_wire() {
     assert_eq!(handles(&mut h, "harness.table.row."), ["harness.table.row.W1", "harness.table.row.W2"]);
 }
 
+/// Show `variant` of the harness from the ribbon's View tab: `None` is the full harness.
+fn show_variant(h: &mut Harness<'_, PcbApp>, variant: Option<&str>) {
+    live_click(h, "tab:View");
+    click_fresh(h, "harness.variant");
+    click_fresh(h, &variant.map_or("harness.variant:full".to_owned(), |name| format!("harness.variant.{name}")));
+    h.run();
+    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(shown.contains(&format!(r#""variant":{}"#, json!(variant))), "{shown}");
+}
+
+/// Wire `name` of `Cable A` as `variant` (or the full harness) reads it.
+fn wire_in(h: &mut Harness<'_, PcbApp>, name: &str, variant: Option<&str>) -> Value {
+    let harness = command(h, "harness.inspect", json!({"harness":"Cable A","variant":variant})).unwrap()["harness"].clone();
+    harness["wires"].as_array().unwrap().iter().find(|wire| wire["designator"] == name).cloned().unwrap_or(Value::Null)
+}
+
+/// `Cable A` with W1 X1:6-T1 and W2 X1:7-T2, `Variant 1` without W2 and `Variant 2` without W1.
+fn two_variants() -> Harness<'static, PcbApp> {
+    let mut h = x1_t1();
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"terminal"}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:6","to":"T1","gauge":20}));
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:7","to":"T2","gauge":20}));
+    harness_edit(&mut h, "harness.add_variant", json!({"name":"Variant 1","omit":["W2"]}));
+    harness_edit(&mut h, "harness.add_variant", json!({"name":"Variant 2","omit":["W1"]}));
+    h.run();
+    h
+}
+
+#[test]
+fn a_wire_moved_in_a_variant_is_there_after_a_variant_switch() {
+    let mut h = two_variants();
+    show_variant(&mut h, Some("Variant 1"));
+    // A bend point: added by a double click on W1, then dragged. It is the drawing of every build.
+    click_fresh(&mut h, "harness.canvas.wire.W1");
+    let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.canvas.end.W1.from"), center(&mut h, "harness.canvas.end.W1.to"));
+    double_click(&mut h, ((x1 + x2) / 2.0, (y1 + y2) / 2.0));
+    assert_eq!(wire_in(&mut h, "W1", Some("Variant 1"))["waypoints"].as_array().map(Vec::len), Some(1), "a double click adds a bend point");
+    let revision = h.state().session.revision();
+    let (x, y) = center(&mut h, "harness.canvas.bend.W1.0");
+    drag(&mut h, (x, y), (x + 30.0, y + 60.0), json!({}));
+    let bend = wire_in(&mut h, "W1", Some("Variant 1"))["waypoints"].clone();
+    assert_eq!(h.state().session.revision(), revision + 1, "one bend move is one revision: {:?}", h.state().message);
+    // The end handle: X1:7 holds W2 in the full harness and is free in Variant 1.
+    let (from, to) = (center(&mut h, "harness.canvas.end.W1.from"), center(&mut h, "harness.canvas.cavity.X1.7"));
+    drag(&mut h, from, to, json!({}));
+    assert_eq!(wire_in(&mut h, "W1", Some("Variant 1"))["from"]["cavity"]["cavity"], "7", "{:?}", h.state().message);
+    assert_eq!(h.state().session.revision(), revision + 2, "one end move is one revision");
+    assert_eq!(wire_in(&mut h, "W1", None)["from"]["cavity"]["cavity"], "6", "the full harness keeps W1 on X1:6");
+    // Full harness, Variant 2 and back: the move is still in Variant 1, the others are as they were.
+    show_variant(&mut h, None);
+    assert_eq!(handles(&mut h, "harness.table.row."), ["harness.table.row.W1", "harness.table.row.W2"]);
+    assert_eq!(wire_in(&mut h, "W1", None)["waypoints"], bend, "the bend point is one drawing");
+    show_variant(&mut h, Some("Variant 2"));
+    assert_eq!(handles(&mut h, "harness.table.row."), ["harness.table.row.W2"]);
+    assert_eq!(wire_in(&mut h, "W2", Some("Variant 2"))["from"]["cavity"]["cavity"], "7");
+    show_variant(&mut h, Some("Variant 1"));
+    let w1 = wire_in(&mut h, "W1", Some("Variant 1"));
+    assert_eq!((&w1["from"]["cavity"]["cavity"], &w1["waypoints"]), (&json!("7"), &bend), "the moves are still in Variant 1");
+    for variant in [None, Some("Variant 1"), Some("Variant 2")] {
+        let report = command(&mut h, "harness.check", json!({"harness":"Cable A","variant":variant})).unwrap();
+        assert_eq!(report["counts"]["error"], 0, "{variant:?}: {report}");
+    }
+    // A Ctrl-drag moves the cavity's wire of this build only.
+    let (from, to) = (center(&mut h, "harness.canvas.cavity.X1.7"), center(&mut h, "harness.canvas.cavity.X1.3"));
+    drag(&mut h, from, to, json!({"ctrl":true}));
+    assert_eq!(wire_in(&mut h, "W1", Some("Variant 1"))["from"]["cavity"]["cavity"], "3", "{:?}", h.state().message);
+    assert_eq!(
+        (&wire_in(&mut h, "W1", None)["from"]["cavity"]["cavity"], &wire_in(&mut h, "W2", None)["from"]["cavity"]["cavity"]),
+        (&json!("6"), &json!("7"))
+    );
+    // One undo step per move.
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(wire_in(&mut h, "W1", Some("Variant 1"))["from"]["cavity"]["cavity"], "7");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!(wire_in(&mut h, "W1", Some("Variant 1"))["from"]["cavity"]["cavity"], "6");
+    assert_eq!(wire_in(&mut h, "W1", Some("Variant 1"))["waypoints"], bend, "the end move was its own step");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_ne!(wire_in(&mut h, "W1", Some("Variant 1"))["waypoints"], bend, "the bend move was its own step");
+    h.run();
+    let shown = crate::window_commands::inspect_editor(h.state()).to_string();
+    assert!(shown.contains(r#""variant":"Variant 1""#), "undo keeps the build shown: {shown}");
+}
+
+#[test]
+fn a_layout_bend_point_added_in_a_variant_is_there_in_every_build() {
+    let mut h = two_wire_segment();
+    harness_edit(&mut h, "harness.add_variant", json!({"name":"Variant 1","omit":["W2"]}));
+    harness_edit(&mut h, "harness.set_item", json!({"item":"N2","fields":{"position":[1_000_000,300_000]}}));
+    h.run();
+    show_variant(&mut h, Some("Variant 1"));
+    live_click(&mut h, "tab:Layout");
+    let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
+    double_click(&mut h, (x1 + (x2 - x1) * 0.5, y1 + (y2 - y1) * 0.5));
+    // The bend handle shows on the selected segment.
+    command(&mut h, "ui.click", json!({"window":0,"target":{"x":x1 + (x2 - x1) * 0.3,"y":y1 + (y2 - y1) * 0.3}})).unwrap();
+    pump(&mut h);
+    let (x, y) = center(&mut h, "harness.layout.bend.N1-N2.0");
+    drag(&mut h, (x, y), (x + 40.0, y - 50.0), json!({}));
+    let bend = inspected(&mut h)["segments"][0]["waypoints"].clone();
+    assert_eq!(bend.as_array().map(Vec::len), Some(1), "{bend}");
+    show_variant(&mut h, None);
+    show_variant(&mut h, Some("Variant 1"));
+    let shown =
+        command(&mut h, "harness.inspect", json!({"harness":"Cable A","variant":"Variant 1"})).unwrap()["harness"]["segments"][0]["waypoints"]
+            .clone();
+    assert_eq!(shown, bend, "the bend point is still in Variant 1");
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert!(inspected(&mut h)["segments"][0].get("waypoints").is_none(), "one undo step per bend edit");
+}
+
 #[test]
 fn release_dialog_blocked_by_errors() {
     let mut h = x1_t1();

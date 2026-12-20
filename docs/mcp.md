@@ -841,7 +841,9 @@ changes in one undo step and never deletes a wired cavity.
 `harness.add_variant` and `harness.set_variant` add, rename, change or delete a
 variant that omits items or swaps their parts; `harness.bom`, `harness.export`,
 `harness.check` and `harness.inspect` take `variant` and read the filtered
-harness. `harness.release` freezes the revision with a date, note and SHA-256
+harness. `harness.set_item` (only `from` or `to` of a wire) and
+`harness.move_connections` take `variant` and move the wire end in that variant
+only; bend points are the same in every variant. `harness.release` freezes the revision with a date, note and SHA-256
 digest, moves the harness to the next revision and returns the full output set
 stamped with the released revision in `files`. It is refused with
 `harness.release_blocked` while the check finds an error. Each is one undo step.

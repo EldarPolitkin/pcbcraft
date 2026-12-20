@@ -13,7 +13,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.inspect` | no | `harness`, `variant?` | `harness` (the stored document, or the variant's filtered harness) |
 | `harness.add_plug` | yes | `harness`, `kind` (`connector` or `terminal`), `cavities?` (count or names), `designator?`, `labels?`, `part?`, `option?`, `config?`, `allow_obsolete?`, `position?`, `description?`, `manufacturer?`, `mpn?` | `plug` (`id`, `designator`) |
 | `harness.add_wire` | yes | `harness`, `from`, `to`, `spec?`, `gauge?`, `color?`, `net?`, `designator?`, `spare?`, `description?`, `manufacturer?`, `mpn?`, `length_um?` | `wire` (`id`, `designator`) |
-| `harness.set_item` | yes | `harness`, `item`, `fields` | `revision` |
+| `harness.set_item` | yes | `harness`, `item`, `fields`, `variant?` (only with `from` or `to` of a wire) | `revision` |
 | `harness.delete_items` | yes | `harness`, `items` | `revision` |
 | `harness.add_accessory` | yes | `harness`, `plug`, `description`, `manufacturer?`, `mpn?`, `qty`, `unit` | `revision` |
 | `harness.import_wireviz` | yes | `name`, `yaml` (the file text) | `harness` (UUID), `warnings` |
@@ -30,7 +30,7 @@ A refusal message starts with a stable reason, such as `harness.unknown_cavity:`
 | `harness.add_node` | yes | `harness`, `position` (`[x, y]` µm), `at?` (plug or splice), `name?` | `node` (`id`, `designator`) |
 | `harness.add_segment` | yes | `harness`, `from`, `to` (nodes), `length_um`, `plus_um?`, `minus_um?`, `route?` | `segment` (`id`, `designator` such as `N1-N2`) |
 | `harness.split_segment` | yes | `harness`, `segment`, `at_um`, `position?`, `name?` | `node` (`id`, `designator`) |
-| `harness.move_connections` | yes | `harness`, `from` (a cavity such as `X1:6`), `to` (a cavity or a splice such as `S1`) | `revision` |
+| `harness.move_connections` | yes | `harness`, `from` (a cavity such as `X1:6`), `to` (a cavity or a splice such as `S1`), `variant?` | `revision` |
 | `harness.set_waypoints` | yes | `harness`, `item` (wire or segment), `points` (`[[x, y], ...]` µm) | `revision` |
 | `harness.fit_segment` | yes | `harness`, `segment` | `revision` |
 | `harness.auto_layout` | yes | `harness` | `revision` |
@@ -601,7 +601,15 @@ item to another part (`{"X1":{"library":"harness-basics","id":"housing-sealed-4"
 name) and work on the filtered harness; export file names carry the variant (`Lead-Short-bom.tsv`).
 An unknown item is refused with `harness.unknown_item`, an unknown variant with
 `harness.unknown_variant`, a used name with `harness.duplicate_variant`. Deleting an item drops
-it from every variant. In the Harness workspace, **View > Variant > New variant** adds a variant
+it from every variant. A variant may also end a wire elsewhere than the full harness does:
+`harness.set_item` with `variant` and only `from` or `to` in `fields`, or `harness.move_connections`
+with `variant`, moves the wire end in that variant only. The cavity must be free in that variant,
+so a cavity whose wire the variant omits can take the end. The variant stores the moved ends in
+`ends` (wire UUID to `from` and `to`); an end moved back to where the full harness has it is
+dropped. The full harness and the other variants keep their ends, and an edit that would put two
+wires on one cavity of a variant is refused with `harness.cavity_in_use`, naming the variant.
+Bend points and positions are the one drawing of the harness, the same in every variant.
+In the Harness workspace a wire end dragged while a variant is shown is that variant's move. In the Harness workspace, **View > Variant > New variant** adds a variant
 that omits the selected items, and the **Variant** list beside it in the ribbon (`harness.variant`) picks the build shown.
 
 ## Release

@@ -525,6 +525,14 @@ const VARIANT: Param = param(
     Parameter::Variant,
 );
 
+/// The optional harness variant of a wire-end edit.
+const IN_VARIANT: Param = param(
+    "variant",
+    false,
+    "Harness variant name: the wire ends move in this variant only, and a cavity is free when that variant has no wire on it. Absent or null edits the full harness",
+    Parameter::Variant,
+);
+
 const OMIT: Param =
     param("omit", false, "Items the variant omits: plug, wire, group, splice, clip, label or covering UUIDs or designators", Parameter::Omit);
 const REPLACE: Param =
@@ -631,12 +639,13 @@ pub(crate) const COMMANDS: [Command; 44] = [
     Command {
         id: SET_ITEM,
         title: "Set Harness Item",
-        summary: "Change fields of one plug, wire, cable (or pair or shield), splice, clip, label, inline part, segment or node in one undo step. A wire also takes from and to (one end moved to a cavity such as X1:6, a splice such as S1, or open; a cavity that holds another wire is refused with harness.cavity_in_use, and a route that no longer joins the ends is dropped). Cable, splice, clip and label fields: designator, description, manufacturer, mpn. A splice also takes position (where it stands on the wiring canvas, [x, y] in canvas micrometres; null hands it back to the canvas), a clip at_um (its point on its segment), a label text and, on a segment, at_um; a point past the segment is refused with harness.range_outside_segment. A shield also takes drain (its drain wire; null for none) and termination (a cavity such as X1:8, a splice, or open). A cable, pair or shield also takes members (the full list of its wires, and for a shield its groups too, with the rules of harness.group: harness.unknown_item, harness.pair_needs_two, harness.already_grouped). An inline part (diode or resistor) takes designator, value, description, manufacturer, mpn. Plug fields: designator, description, manufacturer, mpn, photo (static PNG as base64, up to 512 KiB encoded and 768 pixels per side; empty text removes the photo), part, option (the MPN of a manufacturer part of the plug's catalog part: copies its manufacturer, MPN and PPN), adopt_cavities (true with a catalog part: the plug takes the part's cavities; cavities of the same name keep their wires and labels, and a wired cavity the part lacks is refused with harness.cavity_in_use), allow_obsolete, labels, mates (only null: it unmates the plug; harness.mate makes a mate), position (as for a splice), terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind), config (a configuration of the plug's housing part, null clears; one the part does not offer is refused with harness.unknown_config). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). A covering UUID takes start_um, end_um, a catalog part and its optional manufacturer option (MPN), or manufacturer, description and mpn text. Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
+        summary: "Change fields of one plug, wire, cable (or pair or shield), splice, clip, label, inline part, segment or node in one undo step. A wire also takes from and to (one end moved to a cavity such as X1:6, a splice such as S1, or open; a cavity that holds another wire is refused with harness.cavity_in_use, and a route that no longer joins the ends is dropped; with `variant` the end moves in that variant only, checked against the wires that variant has, and nothing else may be in fields). Cable, splice, clip and label fields: designator, description, manufacturer, mpn. A splice also takes position (where it stands on the wiring canvas, [x, y] in canvas micrometres; null hands it back to the canvas), a clip at_um (its point on its segment), a label text and, on a segment, at_um; a point past the segment is refused with harness.range_outside_segment. A shield also takes drain (its drain wire; null for none) and termination (a cavity such as X1:8, a splice, or open). A cable, pair or shield also takes members (the full list of its wires, and for a shield its groups too, with the rules of harness.group: harness.unknown_item, harness.pair_needs_two, harness.already_grouped). An inline part (diode or resistor) takes designator, value, description, manufacturer, mpn. Plug fields: designator, description, manufacturer, mpn, photo (static PNG as base64, up to 512 KiB encoded and 768 pixels per side; empty text removes the photo), part, option (the MPN of a manufacturer part of the plug's catalog part: copies its manufacturer, MPN and PPN), adopt_cavities (true with a catalog part: the plug takes the part's cavities; cavities of the same name keep their wires and labels, and a wired cavity the part lacks is refused with harness.cavity_in_use), allow_obsolete, labels, mates (only null: it unmates the plug; harness.mate makes a mate), position (as for a splice), terminal_kind (ring, spade, ferrule, quick_connect or loose; null clears; another is refused with harness.unknown_kind), config (a configuration of the plug's housing part, null clears; one the part does not offer is refused with harness.unknown_config). Wire fields: designator, color, stripe (a colour code, empty for none), net, gauge, spec, spare, description, manufacturer, mpn, od_um (outer diameter for the bundle, null clears), strip_um and slack_um ([from end, to end]), and for a wire not routed length_um (null clears), plus_um, minus_um (a routed wire is refused with harness.length_from_path). A covering UUID takes start_um, end_um, a catalog part and its optional manufacturer option (MPN), or manufacturer, description and mpn text. Segment (N1-N2) fields: length_um, plus_um, minus_um; the routed wires over it follow in the same step. Node fields: name, position. Lengths are micrometres; a bad one is refused with harness.invalid_length. Any other field is refused with harness.unknown_field.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
             param("item", true, "Plug, wire, cable, splice, clip, label or node UUID or designator, or a segment as N1-N2", Parameter::Item),
             param("fields", true, "Fields to change; null clears net, part or spec", Parameter::Fields),
+            IN_VARIANT,
         ],
     },
     Command {
@@ -968,12 +977,13 @@ pub(crate) const COMMANDS: [Command; 44] = [
     Command {
         id: MOVE_CONNECTIONS,
         title: "Move Harness Connections",
-        summary: "Move every wire end on one cavity to another cavity or to a splice (such as S1), in one undo step. A routed wire whose path no longer joins its ends is unrouted and keeps its length as typed. A target cavity with a wire on it is refused with harness.cavity_in_use; an unknown cavity with harness.unknown_cavity. A source with no wire changes nothing.",
+        summary: "Move every wire end on one cavity to another cavity or to a splice (such as S1), in one undo step. A routed wire whose path no longer joins its ends is unrouted and keeps its length as typed. A target cavity with a wire on it is refused with harness.cavity_in_use; an unknown cavity with harness.unknown_cavity. A source with no wire changes nothing. With `variant` only the wire ends that variant has there move, in that variant only.",
         params: &[
             EXPECTED_REVISION,
             HARNESS,
             param("from", true, "Cavity the wires leave, such as X1:6", Parameter::Endpoint),
             param("to", true, "Cavity the wires move to, such as X1:3, or a splice such as S1", Parameter::Endpoint),
+            IN_VARIANT,
         ],
     },
     Command {

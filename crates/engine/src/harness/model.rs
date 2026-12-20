@@ -568,6 +568,19 @@ pub struct HarnessVariant {
     pub omit: BTreeSet<Uuid>,
     #[serde(default)]
     pub replace: BTreeMap<Uuid, ItemPart>,
+    /// Wire ID to the ends this build gives that wire where it differs from the full harness.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ends: BTreeMap<Uuid, VariantEnds>,
+}
+
+/// The ends of one wire in a variant; `None` is the end the full harness gives it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariantEnds {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<End>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<End>,
 }
 
 /// A frozen revision: its letter, the SHA-256 of the harness document without its releases,

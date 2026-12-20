@@ -1571,7 +1571,13 @@ impl Session {
                         next.wires.push(new_wire(harness, &self.libraries, params)?);
                         next
                     }
-                    SET_ITEM => set_item(harness, &self.libraries, params)?,
+                    SET_ITEM => match params["variant"].as_str() {
+                        Some(variant) => {
+                            super::variant::only_ends(harness, params)?;
+                            super::variant::reconnect(harness, variant, |built| set_item(built, &self.libraries, params))?
+                        }
+                        None => set_item(harness, &self.libraries, params)?,
+                    },
                     ADD_ACCESSORY => add_accessory(harness, params)?,
                     PLUG_FROM_BOARD => plug_from_board(harness, original, &self.libraries, params)?,
                     MATE => mate(harness, original, &self.libraries, params)?,
@@ -1586,7 +1592,10 @@ impl Session {
                     ADD_SEGMENT => add_segment(harness, params)?,
                     ROUTE_WIRE => route_wire(harness, params)?,
                     SPLIT_SEGMENT => super::drawing::split_segment(harness, params)?,
-                    MOVE_CONNECTIONS => super::drawing::move_connections(harness, params)?,
+                    MOVE_CONNECTIONS => match params["variant"].as_str() {
+                        Some(variant) => super::variant::reconnect(harness, variant, |built| super::drawing::move_connections(built, params))?,
+                        None => super::drawing::move_connections(harness, params)?,
+                    },
                     SET_WAYPOINTS => super::drawing::set_waypoints(harness, params)?,
                     FIT_SEGMENT => super::drawing::fit_segment(harness, params)?,
                     AUTO_LAYOUT => super::drawing::auto_layout(harness)?,
@@ -1607,6 +1616,7 @@ impl Session {
                 if next == *harness {
                     return Ok(());
                 }
+                super::variant::settle(&mut next)?;
                 original.with_harness(next)
             }
             _ => return Err(CommandError::Unavailable(format!("{command} is not a harness edit."))),

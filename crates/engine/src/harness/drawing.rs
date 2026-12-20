@@ -150,7 +150,7 @@ pub(super) fn split_segment(harness: &Harness, params: &Value) -> Result<Harness
 }
 
 /// Clear a wire's route and keep its last length as a typed one.
-fn unroute(wire: &mut Wire) {
+pub(super) fn unroute(wire: &mut Wire) {
     wire.path.clear();
     if let Some(length) = wire.length.as_mut() {
         length.source = LengthSource::Typed;
