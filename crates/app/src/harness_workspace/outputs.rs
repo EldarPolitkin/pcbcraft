@@ -1,8 +1,7 @@
-//! The outputs of the Outputs tab. **Drawings** (wiring, layout, formboard, labels) show as
-//! pictures: a strip of thumbnails (`harness.outputs.thumb.<kind>`) and, for the chosen one, its
-//! pages at full width with a format choice and Export. The pictures are the strokes of the same
-//! pages `harness.export` writes as a PDF (`Session::harness_preview`), so a preview and its file
-//! cannot differ. **Data** (BOM, wire list, loading tables, test netlist, cut list, formboard
+//! The outputs of the Outputs tab. **Drawings** (wiring, layout, formboard, labels) show as a
+//! picture: one page at a time, whole and fitted to the preview area, with page buttons and
+//! Export. The picture is the strokes of the same pages `harness.export` writes as a PDF
+//! (`Session::harness_preview`), so a preview and its file cannot differ. **Data** (BOM, wire list, loading tables, test netlist, cut list, formboard
 //! data) open in the BOM window (`assembly_export::Table::for_harness_output`); [`tables`] reads
 //! their rows from the `harness.export` file.
 use egui::{Rect, RichText, Stroke, Ui, pos2, vec2};
@@ -25,10 +24,6 @@ pub(super) const OUTPUTS: [(&str, &str, &str, &[&str]); 10] = [
 ];
 /// How many of [`OUTPUTS`] are drawings; the rest are data.
 pub(super) const DRAWINGS: usize = 4;
-/// The size of one thumbnail picture in the strip, in points (A3 landscape).
-const THUMB: egui::Vec2 = vec2(150.0, 106.0);
-/// The height the thumbnail strip takes at the top of the Outputs page.
-pub(super) const STRIP: f32 = THUMB.y + 40.0;
 
 /// The formats `kind` takes, default first.
 pub(crate) fn formats(kind: &str) -> &'static [&'static str] {
@@ -105,8 +100,8 @@ pub(super) fn pages(ctx: &egui::Context, session: &pcbcraft_engine::Session, key
 }
 
 /// Paint `sheet` as white paper filling `rect` (which has the paper's proportions). Strokes
-/// smaller than `skip` points on screen are left out, so a thumbnail stays cheap.
-fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &Sheet, skip: f32) {
+/// smaller than 0.4 points on screen are left out.
+fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &Sheet) {
     let t = pcbcraft_chrome::Tokens::get();
     // The file's own colours: a printed sheet, not the theme.
     let ink = |rgb: [u8; 3]| egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
@@ -117,7 +112,7 @@ fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &Sheet, skip: f32) {
     for stroke in &sheet.strokes {
         let points: Vec<egui::Pos2> = stroke.points.iter().map(place).collect();
         let bounds = Rect::from_points(&points);
-        if bounds.width().max(bounds.height()) < skip {
+        if bounds.width().max(bounds.height()) < 0.4 {
             continue;
         }
         let clip = stroke.clip.map_or(rect, |[l, b, r, top]| Rect::from_min_max(place(&[l, top]), place(&[r, b])).intersect(rect));
@@ -137,86 +132,62 @@ fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &Sheet, skip: f32) {
     }
 }
 
-/// The largest rect of the paper's proportions inside `area`, from its top left.
+/// The largest rect of the paper's proportions inside `area`, centred in it.
 fn paper(area: Rect, sheet: &Sheet) -> Rect {
     let ratio = sheet.size[1].max(1.0) / sheet.size[0].max(1.0);
     let width = area.width().min(area.height() / ratio);
-    Rect::from_min_size(area.min, vec2(width, width * ratio))
+    Rect::from_center_size(area.center(), vec2(width, width * ratio))
 }
 
-/// Paint the thumbnail strip in `strip`: one card per drawing with the first page of its
-/// preview, the chosen one lit. Returns the drawing clicked.
-pub(super) fn show_strip(ui: &mut Ui, strip: Rect, previews: &[(&'static str, Pages)], chosen: Option<&str>) -> Option<&'static str> {
-    let t = pcbcraft_chrome::Tokens::get();
-    let mut clicked = None;
-    ui.painter().rect(strip, 6.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-    for (index, (kind, pages)) in previews.iter().enumerate() {
-        let card = Rect::from_min_size(strip.min + vec2(8.0 + index as f32 * (THUMB.x + 12.0), 6.0), THUMB + vec2(0.0, 26.0));
-        if card.right() > strip.right() {
-            break;
-        }
-        let response = ui.interact(card, ui.scope_id().with(("harness_output_thumb", kind)), egui::Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} preview", title(kind))));
-        pcbcraft_chrome::automation::publish(ui, &response, format!("harness.outputs.thumb.{kind}"));
-        let lit = chosen == Some(*kind);
-        if lit || response.hovered() {
-            ui.painter().rect_filled(card.expand(3.0), 4.0, if lit { t.accent_soft } else { t.hover });
-        }
-        let picture = Rect::from_min_size(card.min, THUMB);
-        match pages.as_ref() {
-            Ok(sheets) if !sheets.is_empty() => paint_sheet(&ui.painter().with_clip_rect(picture), paper(picture, &sheets[0]), &sheets[0], 0.8),
-            _ => {
-                ui.painter().rect(picture, 0.0, t.canvas, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-                ui.painter().text(picture.center(), egui::Align2::CENTER_CENTER, "No drawing", super::style::small(), t.text_dim);
-            }
-        }
-        let count = pages.as_ref().as_ref().map_or(0, Vec::len);
-        let caption = if count > 1 { format!("{} · {count} pages", title(kind)) } else { title(kind).to_owned() };
-        ui.painter().text(pos2(card.left(), picture.bottom() + 5.0), egui::Align2::LEFT_TOP, caption, super::style::small(), t.text);
-        if response.on_hover_text(format!("Show the {} drawing", title(kind).to_lowercase())).clicked() {
-            clicked = Some(*kind);
-        }
-    }
-    clicked
-}
-
-/// Paint the large preview of drawing `kind`: its title and Export, then every page at the
-/// width of the pane (`harness.<kind>.preview.page.<n>`). Returns whether Export was clicked.
-pub(super) fn show(ui: &mut Ui, kind: &'static str, pages: &Pages) -> bool {
+/// Paint the preview of drawing `kind`: its title, Export and the page buttons
+/// (`harness.<kind>.preview.previous|next`), then page `page` alone, whole and centred in the
+/// rest of the pane (`harness.<kind>.preview.area`, `harness.<kind>.preview.page.<n>`), so it
+/// fits again whenever the pane changes size. Returns whether Export was clicked.
+pub(super) fn show(ui: &mut Ui, kind: &'static str, pages: &Pages, page: &mut usize) -> bool {
     let mut export = false;
-    ui.horizontal(|ui| {
+    let count = pages.as_ref().as_ref().map_or(0, Vec::len);
+    *page = (*page).min(count.saturating_sub(1));
+    // A header wider than a narrow pane wraps; it must not widen the area the page fits in.
+    let pane = ui.max_rect();
+    ui.horizontal_wrapped(|ui| {
         let heading = ui.label(RichText::new(format!("Harness {}", title(kind))).strong());
         pcbcraft_chrome::automation::publish(ui, &heading, format!("harness.{kind}.preview"));
         let button = pcbcraft_chrome::controls::enabled_button(ui, pages.is_ok(), "Export PDF...");
         pcbcraft_chrome::automation::publish(ui, &button, format!("harness.{kind}.export"));
         export = button.clicked();
+        if count > 0 {
+            if pcbcraft_chrome::controls::named_button(ui, *page > 0, "Previous page", format!("harness.{kind}.preview.previous")).clicked() {
+                *page -= 1;
+            }
+            ui.label(format!("Page {} of {count}", *page + 1));
+            if pcbcraft_chrome::controls::named_button(ui, *page + 1 < count, "Next page", format!("harness.{kind}.preview.next")).clicked() {
+                *page += 1;
+            }
+        }
         if kind == "formboard" {
             ui.label(pcbcraft_chrome::shell::dim("1:1 on A3 panels. Print at 100 % (actual size)."));
         }
     });
-    let sheets = match pages.as_ref() {
-        Ok(sheets) => sheets,
+    let sheet = match pages.as_ref() {
+        Ok(sheets) => sheets.get(*page),
         Err(error) => {
             ui.label(RichText::new(error).color(pcbcraft_chrome::Tokens::get().error));
             return export;
         }
     };
-    if sheets.is_empty() {
+    let Some(sheet) = sheet else {
         ui.label(pcbcraft_chrome::shell::dim("This drawing has no pages yet."));
-    }
-    egui::ScrollArea::vertical().id_salt(("harness_output", kind)).auto_shrink([false, false]).show(ui, |ui| {
-        let width = (ui.available_width() - 8.0).max(120.0);
-        for (number, sheet) in sheets.iter().enumerate() {
-            let size = vec2(width, width * sheet.size[1].max(1.0) / sheet.size[0].max(1.0));
-            let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("{} page {}", title(kind), number + 1)));
-            pcbcraft_chrome::automation::publish(ui, &response, format!("harness.{kind}.preview.page.{number}"));
-            if ui.is_rect_visible(rect) {
-                paint_sheet(ui.painter(), rect, sheet, 0.4);
-            }
-            ui.add_space(8.0);
-        }
-    });
+        return export;
+    };
+    ui.add_space(4.0);
+    let area = Rect::from_min_max(pos2(pane.left(), ui.cursor().top().min(pane.bottom())), pane.max);
+    let shown = ui.interact(area, ui.scope_id().with(("harness_output_area", kind)), egui::Sense::hover());
+    pcbcraft_chrome::automation::publish(ui, &shown, format!("harness.{kind}.preview.area"));
+    let rect = paper(area, sheet);
+    let response = ui.interact(rect, ui.scope_id().with(("harness_output_page", kind)), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("{} page {}", title(kind), *page + 1)));
+    pcbcraft_chrome::automation::publish(ui, &response, format!("harness.{kind}.preview.page.{}", *page));
+    paint_sheet(ui.painter(), rect, sheet);
     export
 }
 

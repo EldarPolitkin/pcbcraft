@@ -957,7 +957,7 @@ fn output_preview_shows_only_on_outputs_tab() {
     live_click(&mut h, "tab:Capture");
     h.run();
     assert!(handles(&mut h, "harness.wiring_pdf.preview").is_empty(), "Capture hides the preview");
-    assert!(handles(&mut h, "harness.outputs.thumb.").is_empty(), "Capture hides the thumbnails");
+    assert!(handles(&mut h, "harness.outputs.thumb.").is_empty(), "no small previews");
     assert!(!handles(&mut h, "harness.canvas.cavity.X1.").is_empty(), "Capture shows the canvas");
     live_click(&mut h, "tab:Outputs");
     h.run();

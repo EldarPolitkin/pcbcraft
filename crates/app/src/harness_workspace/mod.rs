@@ -177,6 +177,8 @@ pub(super) struct State {
     marked: Vec<Uuid>,
     /// The `harness.export` kind whose preview the pane shows instead of the canvas and the table.
     output: Option<&'static str>,
+    /// The page of that preview the pane shows, from 0.
+    output_page: usize,
     /// Whether the pane lists the board's connectors for Plug from board.
     board_pick: bool,
     /// The plug the pane lists the board's connectors for, to mate it with one.
@@ -281,7 +283,7 @@ impl State {
             Tool::Note => "note",
         };
         let trace: Vec<_> = self.trace.iter().map(|hop| hop["designator"].clone()).collect();
-        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "page": if self.layout { "layout" } else { "capture" }, "bom": self.output == Some("bom"), "output": self.output, "output_format": self.output.map(|_| "pdf"), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant, "view": self.view.inspect(), "section": self.section, "pinned": self.pinned, "table_collapsed": self.table_collapsed, "camera": self.camera[usize::from(self.laying_out())].inspect()})
+        json!({"harness": self.harness, "tool": tool, "pending": self.pending, "selection": self.selection, "marked": self.marked, "page": if self.layout { "layout" } else { "capture" }, "bom": self.output == Some("bom"), "output": self.output, "output_page": self.output.map(|_| self.output_page), "output_format": self.output.map(|_| "pdf"), "board_pick": self.board_pick, "fit": self.fit, "check": self.check.as_ref().map(|report| report["counts"].clone()), "finding": self.finding, "focus": self.focus, "trace": trace, "variant": self.variant, "view": self.view.inspect(), "section": self.section, "pinned": self.pinned, "table_collapsed": self.table_collapsed, "camera": self.camera[usize::from(self.laying_out())].inspect()})
     }
 
     /// Whether the pane shows the layout canvas (the Layout page) and not the wiring canvas.
@@ -717,6 +719,7 @@ impl PcbApp {
                 data_window = state.harness.map(|harness| (harness, state.variant.clone(), kind));
             } else {
                 state.output = if state.output == Some(kind) { None } else { Some(kind) };
+                state.output_page = 0;
             }
         }
         if fit_action == Some(0) {
@@ -1372,8 +1375,8 @@ impl PcbApp {
         let chosen = state.chosen();
         // The preview belongs to the Outputs tab; the other tabs keep the canvas.
         let output = state.output.filter(|_| state.tab == OUTPUTS_TAB);
+        let mut output_page = state.output_page;
         let board_pick = state.board_pick;
-        let on_outputs_tab = state.tab == OUTPUTS_TAB;
         // The plug being mated, while it is still in the harness.
         let mate_pick = state.mate_pick;
         let fitting = state.tab == ANALYZE_TAB && state.fit;
@@ -1473,19 +1476,12 @@ impl PcbApp {
         };
         let mut picked = None;
         let mut mate_picked = None;
-        // The Outputs tab shows every drawing as a thumbnail, and the chosen one large.
-        let previews: Vec<(&'static str, outputs::Pages)> = selected
-            .filter(|_| on_outputs_tab && shown.is_some())
-            .map(|harness| {
-                let key = (self.session.revision(), harness, variant.clone());
-                outputs::OUTPUTS[..outputs::DRAWINGS]
-                    .iter()
-                    .map(|output| (output.0, outputs::pages(ui.ctx(), &self.session, &key, output.0)))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let preview = output.and_then(|kind| previews.iter().find(|(shown, _)| *shown == kind).cloned());
-        let (mut output_export, mut output_pick) = (false, None);
+        // The Outputs tab shows the chosen drawing in place of the canvas.
+        let preview = selected.filter(|_| shown.is_some()).zip(output).map(|(harness, kind)| {
+            let key = (self.session.revision(), harness, variant.clone());
+            (kind, outputs::pages(ui.ctx(), &self.session, &key, kind))
+        });
+        let mut output_export = false;
         let mut clicked = None;
         let mut action = pcbcraft_chrome::empty_state::Action::None;
         let mut item_action = None;
@@ -1630,20 +1626,10 @@ impl PcbApp {
             if wires_top.is_some() && wires_rect.center().y > content.center().y && wires_rect.top() - content.top() > 120.0 {
                 content.max.y = content.max.y.min(wires_rect.top());
             }
-            // The thumbnail strip keeps the top of the Outputs page; the canvas, or the chosen
-            // drawing, has the rest.
-            let strip = (!previews.is_empty()).then(|| {
-                let strip = egui::Rect::from_min_size(content.min + egui::vec2(8.0, 8.0), egui::vec2(content.width() - 16.0, outputs::STRIP));
-                content.min.y = strip.bottom() + 8.0;
-                strip
-            });
             if let Some((kind, pages)) = &preview {
                 ui.painter().rect_filled(canvas_rect, 0, t.canvas);
-                if let Some(strip) = strip {
-                    output_pick = outputs::show_strip(ui, strip, &previews, Some(kind));
-                }
                 ui.scope_builder(egui::UiBuilder::new().id_salt("harness_preview").max_rect(content.shrink(12.0)), |ui| {
-                    output_export = outputs::show(ui, kind, pages);
+                    output_export = outputs::show(ui, kind, pages, &mut output_page);
                 });
                 return;
             }
@@ -1657,9 +1643,6 @@ impl PcbApp {
             ui.ctx().set_sublayer(pane_layer, overlay_layer);
             // Each overlay piece is its own child: a child covers the canvas under all of its rect.
             let clip = canvas_rect.intersect(ui.clip_rect());
-            if let Some(strip) = strip {
-                output_pick = outputs::show_strip(&mut over_canvas(ui, overlay_layer, strip, clip, "harness_output_strip"), strip, &previews, None);
-            }
             let navigation_bar = pcbcraft_chrome::canvas_navigation::layout(content, true);
             // A clicked finding zooms the canvas to its items: the layout for segments and nodes,
             // the wiring diagram for plugs and wires.
@@ -2012,10 +1995,8 @@ impl PcbApp {
             }
             self.harness_mate(id, &plug, &header, serde_json::Value::Null);
         }
-        if let Some(kind) = output_pick
-            && let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut())
-        {
-            state.output = if state.output == Some(kind) { None } else { Some(kind) };
+        if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+            state.output_page = output_page;
         }
         if output_export {
             self.export_harness_output(ui.ctx(), id);
