@@ -174,9 +174,7 @@ impl Scope {
             let record = engine::reply(libraries, &json!({"part":row["part"]})).ok();
             if let Some(face) = record.as_ref().map(|record| &record["part"]["face"]).filter(|face| face.is_object()) {
                 ui.label("Mating face");
-                let height = (ui.available_height() - 260.).clamp(96., 220.);
-                let (rect, _) = properties::geometry_preview_sized(ui, "Mating face preview", false, height);
-                paint_face(ui, rect, face);
+                paint_face(ui, (ui.available_height() - 260.).clamp(96., 220.), face);
             }
             egui::ScrollArea::vertical().id_salt("catalog_harness_preview").auto_shrink([false, false]).show(ui, |ui| {
                 let options: Vec<(String, String)> = row["options"]
@@ -266,38 +264,27 @@ fn choice_row<T: Clone + PartialEq + std::fmt::Display>(ui: &mut Ui, label: &str
     });
 }
 
-/// Draw a mating face (`outline_um` and `cavities` of a `harness.catalog` part record) to scale
-/// inside `rect`: the housing outline and a numbered circle per cavity, published as
-/// `catalog:face:{cavity}`.
-fn paint_face(ui: &Ui, rect: Rect, face: &Value) {
+/// Draw a mating face (`outline_um` and `cavities` of a `harness.catalog` part record) in a pane
+/// `height` tall, taller when the face needs it to keep its numbers readable: the same picture
+/// the harness canvas draws, each cavity published as `catalog:face:{cavity}`.
+fn paint_face(ui: &mut Ui, height: f32, face: &Value) {
+    use crate::harness_workspace::face as picture;
+    let Ok(drawing) =
+        serde_json::from_value::<pcbcraft_engine::harness::config::Drawing>(json!({"outline_um":face["outline_um"],"cavities":face["cavities"]}))
+    else {
+        return;
+    };
     let t = pcbcraft_chrome::Tokens::get();
-    let point = |value: &Value| [value[0].as_i64().unwrap_or(0) as f32, value[1].as_i64().unwrap_or(0) as f32];
-    let outline: Vec<[f32; 2]> = face["outline_um"].as_array().into_iter().flatten().map(point).collect();
-    let (Some(low_x), Some(low_y)) = (outline.iter().map(|p| p[0]).reduce(f32::min), outline.iter().map(|p| p[1]).reduce(f32::min)) else { return };
-    let (width, height) = (outline.iter().map(|p| p[0]).fold(low_x, f32::max) - low_x, outline.iter().map(|p| p[1]).fold(low_y, f32::max) - low_y);
-    // The cavity names sit under the circles, so the drawing keeps a text line free below.
-    let room = egui::vec2(rect.width(), (rect.height() - 14.).max(1.));
-    let scale = (room.x / width.max(1.)).min(room.y / height.max(1.));
-    let origin = rect.center_top() + egui::vec2(-width * scale / 2., (room.y - height * scale) / 2.);
-    let at = |p: [f32; 2]| origin + egui::vec2((p[0] - low_x) * scale, (p[1] - low_y) * scale);
+    let side = picture::label_side(ui.painter(), &drawing);
+    let fit = picture::fit(&drawing, side, ui.available_width() - 2. * t.space_12, height - 2. * t.space_12);
+    let (rect, _) = properties::geometry_preview_sized(ui, "Mating face preview", false, height.max(fit.size.y + 2. * t.space_12));
+    // shortcut: a face wider than the pane (about 20 columns) is cut at the pane edge; scroll it sideways if a library needs that.
     let painter = ui.painter_at(rect.expand(2.));
-    painter.add(egui::Shape::closed_line(outline.iter().map(|p| at(*p)).collect(), egui::Stroke::new(1.5, t.text_dim)));
-    let small = egui::FontId::proportional(t.font_small);
-    for cavity in face["cavities"].as_array().into_iter().flatten() {
-        let name = cavity["name"].as_str().unwrap_or_default();
-        let center = at(point(&cavity["at_um"]));
-        let radius = (cavity["d_um"].as_i64().unwrap_or(0) as f32 * scale / 2.).max(3.);
-        painter.circle(center, radius, t.canvas, egui::Stroke::new(1., t.text_dim));
-        let inside = radius >= 8.;
-        let (anchor, place) =
-            if inside { (egui::Align2::CENTER_CENTER, center) } else { (egui::Align2::CENTER_TOP, center + egui::vec2(0., radius + 1.)) };
-        painter.text(place, anchor, name, small.clone(), t.text);
-        let pin = ui.interact(
-            Rect::from_center_size(center, egui::Vec2::splat(radius * 2.)),
-            ui.scope_id().with(("catalog_face", name)),
-            egui::Sense::hover(),
-        );
-        pcbcraft_chrome::automation::publish(ui, &pin, format!("catalog:face:{name}"));
+    let origin = rect.center() - fit.size / 2.;
+    let pins = picture::paint(&painter, origin, &fit, &drawing, |_| (t.canvas, egui::Stroke::new(1., t.text_dim)));
+    for (cavity, pin) in drawing.cavities.iter().zip(pins) {
+        let pin = ui.interact(pin, ui.scope_id().with(("catalog_face", &cavity.name)), egui::Sense::hover());
+        pcbcraft_chrome::automation::publish(ui, &pin, format!("catalog:face:{}", cavity.name));
     }
 }
 

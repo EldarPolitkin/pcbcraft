@@ -26,7 +26,7 @@ mod connector_picture;
 pub(super) use connector_picture::ConnectorPicture;
 
 use super::{
-    Action, menus,
+    Action, face, menus,
     section::{Overlay, WARNING},
 };
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2, vec2};
@@ -140,9 +140,10 @@ fn pinout(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], overlay: 
     let loads = overlay.loads.iter().filter(picked).min_by_key(order)?;
     let drawing = loads.drawing.as_ref()?;
     let t = pcbcraft_chrome::Tokens::get();
-    // A tall face (a single-row header seen end on) is held to the card's most height.
-    let (scale, face) = face_fit(drawing, PINOUT_WIDTH - 24.0, PINOUT_HEIGHT);
-    let size = vec2(PINOUT_WIDTH, face.y + 44.0);
+    // A tall face (a single-row header seen end on) is held to the card's most height; a dense
+    // one widens the card until its numbers are readable.
+    let fit = face::fit(drawing, face::label_side(ui.painter(), drawing), PINOUT_WIDTH - 24.0, PINOUT_HEIGHT);
+    let size = vec2(PINOUT_WIDTH.max(fit.size.x + 24.0), fit.size.y + 44.0);
     // The low corners keep above the summary line and the view toggles, as the section card does.
     let low = area.bottom() - ROW - 12.0 - size.y;
     let (left, right) = (area.left() + 8.0, area.right() - 8.0 - size.x);
@@ -161,33 +162,22 @@ fn pinout(ui: &mut Ui, harness: &Harness, area: Rect, chosen: &[Uuid], overlay: 
         t.text,
     );
     let whole = chosen.contains(&loads.plug);
-    draw_pins(ui, &painter, rect.left_top() + vec2(12.0, 32.0), scale, loads, drawing, &wires, whole, "harness.pinout")
+    draw_pins(ui, &painter, rect.left_top() + vec2(12.0, 32.0), &fit, loads, drawing, &wires, whole, "harness.pinout")
 }
 
 /// Maximum height of the pictures on each capture card.
 const PICTURE: f32 = 70.0;
 
-/// The scale (points per micrometre) of `drawing` in a box `width` wide and at most `height` tall,
-/// and the size it then takes.
-fn face_fit(drawing: &Drawing, width: f32, height: f32) -> (f32, Vec2) {
-    let span = |axis: usize| {
-        let (low, high) = drawing.outline_um.iter().fold((i64::MAX, i64::MIN), |(low, high), point| (low.min(point[axis]), high.max(point[axis])));
-        (high - low).max(1) as f32
-    };
-    let scale = (width / span(0)).min(height / span(1));
-    (scale, vec2(span(0) * scale, span(1) * scale))
-}
-
-/// Paint the mating face `drawing` of the plug of `loads` with its top-left corner at `origin`:
-/// the outline and a circle per cavity, ringed in the wire colour where a wire ends and filled in
-/// it where that wire is one of `wires` or the `whole` plug is chosen. Each cavity publishes
-/// `<handle>.<plug>.<cavity>`.
+/// Paint the mating face `drawing` of the plug of `loads`, fitted as `fit`, with its top-left
+/// corner at `origin`: the outline and a numbered circle per cavity, ringed in the wire colour
+/// where a wire ends and filled in it where that wire is one of `wires` or the `whole` plug is
+/// chosen. Each cavity publishes `<handle>.<plug>.<cavity>`, the picture `<handle>_area.<plug>`.
 #[allow(clippy::too_many_arguments)]
 fn draw_pins(
     ui: &Ui,
     painter: &egui::Painter,
     origin: Pos2,
-    scale: f32,
+    fit: &face::Fit,
     loads: &PlugLoads,
     drawing: &Drawing,
     wires: &[&str],
@@ -196,34 +186,18 @@ fn draw_pins(
 ) -> Option<Action> {
     let mut action = None;
     let t = pcbcraft_chrome::Tokens::get();
-    let low = |axis: usize| drawing.outline_um.iter().map(|point| point[axis]).min().unwrap_or(0);
-    let (low_x, low_y) = (low(0), low(1));
-    let at = |point: [i64; 2]| origin + vec2((point[0] - low_x) as f32 * scale, (point[1] - low_y) as f32 * scale);
-    let outline: Vec<Pos2> = drawing.outline_um.iter().map(|point| at(*point)).collect();
-    painter.add(egui::Shape::closed_line(outline, Stroke::new(1.5, t.text_dim)));
-    // A dense face keeps its circles apart: no circle is wider than the gap to its neighbour.
-    let gap = drawing
-        .cavities
-        .iter()
-        .flat_map(|a| drawing.cavities.iter().filter(move |b| b.name != a.name).map(move |b| at(a.at_um).distance(at(b.at_um))))
-        .fold(f32::MAX, f32::min);
-    for face in &drawing.cavities {
-        let center = at(face.at_um);
-        let room = gap / 2.0 - 1.0;
-        let radius = (face.d_um as f32 * scale / 2.0).max(6.0).min(room).max(2.0);
+    let area = ui.interact(Rect::from_min_size(origin, fit.size), ui.scope_id().with((handle, loads.plug, "area")), Sense::hover());
+    pcbcraft_chrome::automation::publish(ui, &area, format!("{handle}_area.{}", loads.designator));
+    let pins = face::paint(painter, origin, fit, drawing, |face| {
         let cavity = loads.cavities.iter().find(|cavity| cavity.cavity == face.name);
         let color = cavity.and_then(|cavity| cavity.color.as_deref()).map(wire_color);
         let lit = cavity.and_then(|cavity| cavity.wire.as_deref()).is_some_and(|wire| whole || wires.contains(&wire));
         let fill = if lit { color.unwrap_or(t.accent) } else { t.canvas };
-        painter.circle(center, radius, fill, Stroke::new(if color.is_some() { 2.0 } else { 1.0 }, color.unwrap_or(t.text_dim)));
-        // Keep each cavity name centered on its pin, including on a dense connector. The full
-        // name is also available on hover while zoomed out.
-        let mut font = super::style::mono_small();
-        font.size = font.size.min(radius * 1.6).min(radius * 2.4 / face.name.chars().count().max(1) as f32);
-        let text = pcbcraft_chrome::theme::harness::pin_ink(fill);
-        painter.text(center, egui::Align2::CENTER_CENTER, &face.name, font, text);
+        (fill, Stroke::new(if color.is_some() { 2.0 } else { 1.0 }, color.unwrap_or(t.text_dim)))
+    });
+    for (face, rect) in drawing.cavities.iter().zip(pins) {
         let pin = ui
-            .interact(Rect::from_center_size(center, Vec2::splat(radius * 2.0)), ui.scope_id().with((handle, loads.plug, &face.name)), Sense::click())
+            .interact(rect, ui.scope_id().with((handle, loads.plug, &face.name)), Sense::click())
             .on_hover_text(format!("{}:{}", loads.designator, face.name));
         pcbcraft_chrome::automation::publish(ui, &pin, format!("{handle}.{}.{}", loads.designator, face.name));
         if pin.clicked() {
@@ -311,19 +285,25 @@ fn layout(
     for column in [0, 1] {
         let mut y = top;
         let mut shift = 0.0;
+        // The widest card of the column being filled: the next column starts clear of it.
+        let mut wide = BOX_WIDTH;
         let members = harness.plugs.iter().filter(|plug| (plug.kind == PlugKind::Terminal || right.contains(&plug.id)) == (column == 1));
         for plug in members {
             let out = turned(if column == 0 { vec2(1.0, 0.0) } else { vec2(-1.0, 0.0) }, plug.rotation);
             // shortcut: a card turned 90 or 270 degrees shows no pills (its wires leave past where they would sit); give it a side strip if wanted.
             let across = out.y != 0.0;
             let mut size = card_size(plug, across, if across { 0 } else { pills.get(&plug.id).map_or(0, Vec::len) });
-            let picture = pictures.get(&plug.id).map_or(0.0, |p| p.size(vec2(size.x - 16.0, PICTURE)).y + 8.0);
-            size.y += picture;
+            // A picture wider than the card (a dense face kept readable) widens the card.
+            let face = pictures.get(&plug.id).map(|p| p.size(vec2(size.x - 16.0, PICTURE)));
+            let picture = face.map_or(0.0, |face| face.y + 8.0);
+            size = vec2(size.x.max(face.map_or(0.0, |face| face.x + 16.0)), size.y + picture);
             let x = if column == 0 { area.left() + MARGIN } else { (area.right() - MARGIN - size.x).max(area.left() + MARGIN + BOX_WIDTH + 120.0) };
             if y + size.y > area.bottom() - MARGIN && y > top {
                 y = top;
-                shift += if column == 0 { BOX_WIDTH + GAP } else { -(BOX_WIDTH + GAP) };
+                shift += if column == 0 { wide + GAP } else { -(wide + GAP) };
+                wide = BOX_WIDTH;
             }
+            wide = wide.max(size.x);
             let placed = plug.position.map_or(Pos2::new(x + shift, y), |um| from_um(area.min, um));
             let offset = moving.filter(|(item, _)| *item == plug.id).map_or(Vec2::ZERO, |(_, offset)| offset);
             cards.insert(plug.id, Card { rect: Rect::from_min_size(placed + offset, size), out, picture });

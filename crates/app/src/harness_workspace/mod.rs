@@ -7,6 +7,7 @@ pub(crate) mod canvas;
 mod check_pane;
 mod colors;
 pub(crate) mod dialogs;
+pub(crate) mod face;
 pub(crate) mod layout;
 mod menus;
 mod outputs;

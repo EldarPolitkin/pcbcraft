@@ -1,5 +1,5 @@
 //! Connector photographs and mating-face diagrams used by both harness canvases.
-use super::{Action, Overlay, draw_pins, face_fit};
+use super::{Action, Overlay, draw_pins, face};
 use egui::{Color32, Pos2, Rect, Sense, TextureHandle, Ui, Vec2, vec2};
 use pcbcraft_engine::harness::{
     config::PlugLoads,
@@ -64,6 +64,8 @@ pub(in crate::harness_workspace) struct ConnectorPicture<'a> {
     photos: bool,
     texture: Option<TextureHandle>,
     pins: bool,
+    /// The least cavity size that holds the longest cavity name of the face.
+    side: f32,
 }
 
 impl<'a> ConnectorPicture<'a> {
@@ -75,10 +77,12 @@ impl<'a> ConnectorPicture<'a> {
             return None;
         }
         let texture = if photos { plug.photo.as_ref().and_then(|source| texture(ui, source)) } else { None };
-        Some(Self { loads, photos, texture, pins })
+        let side = loads.drawing.as_ref().filter(|_| pins).map_or(0.0, |drawing| face::label_side(ui.painter(), drawing));
+        Some(Self { loads, photos, texture, pins, side })
     }
 
-    /// Place both representations side by side with a gap, preserving the photo and face aspect ratios.
+    /// Place both representations side by side with a gap, preserving the photo and face aspect
+    /// ratios. A face that needs more than its half to stay readable takes it.
     fn sizes(&self, max: Vec2) -> (Vec2, Vec2, f32) {
         let gap = if self.photos && self.pins { 6.0 } else { 0.0 };
         let width = if gap > 0.0 { (max.x - gap) * 0.5 } else { max.x };
@@ -88,7 +92,7 @@ impl<'a> ConnectorPicture<'a> {
         } else {
             Vec2::ZERO
         };
-        let face = self.loads.drawing.as_ref().filter(|_| self.pins).map_or(Vec2::ZERO, |drawing| face_fit(drawing, width, max.y).1);
+        let face = self.loads.drawing.as_ref().filter(|_| self.pins).map_or(Vec2::ZERO, |drawing| face::fit(drawing, self.side, width, max.y).size);
         (photo, face, gap)
     }
 
@@ -128,8 +132,8 @@ impl<'a> ConnectorPicture<'a> {
         if let Some(drawing) = self.loads.drawing.as_ref().filter(|_| self.pins) {
             let center = Pos2::new(rect.right() - column / 2.0, rect.center().y);
             let area = Rect::from_center_size(center, face);
-            let scale = face_fit(drawing, column, rect.height()).0;
-            action = draw_pins(ui, ui.painter(), area.min, scale, self.loads, drawing, wires, whole, handle).or(action);
+            let fit = face::fit(drawing, self.side, column, rect.height());
+            action = draw_pins(ui, ui.painter(), area.min, &fit, self.loads, drawing, wires, whole, handle).or(action);
         }
         action
     }

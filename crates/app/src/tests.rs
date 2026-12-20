@@ -77,6 +77,8 @@ mod harness_components;
 #[cfg(not(target_arch = "wasm32"))]
 mod harness_data_windows;
 #[cfg(not(target_arch = "wasm32"))]
+mod harness_faces;
+#[cfg(not(target_arch = "wasm32"))]
 mod harness_output_previews;
 #[cfg(not(target_arch = "wasm32"))]
 mod harness_wire_specs;
