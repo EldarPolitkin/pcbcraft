@@ -317,6 +317,11 @@ fn wiring_page(harness: &Harness, libraries: &Catalog, count: usize) -> Result<P
             let [near, far] = if card.left { [x + 6., x + w - 6.] } else { [x + w - 6., x + 6.] };
             page.text(fit.point([near, top + ROW / 2.]), 7. * k, 0., name, &cavity.name)?;
             page.text(fit.point([far, top + ROW / 2.]), 6. * k, 0., label, &cavity.label)?;
+            // A cavity that holds several wires says how many.
+            let held = harness.wires_on(plug.id, &cavity.name).count();
+            if held > 1 {
+                page.text(fit.point([x + w / 2., top + ROW / 2.]), 6. * k, 0., TextAlign::Middle, &format!("x{held}"))?;
+            }
         }
         for (index, pill) in card.pills.iter().enumerate() {
             let top = y + HEADER + ROW * plug.cavities.len() as f64 + 3. + PILL * index as f64;

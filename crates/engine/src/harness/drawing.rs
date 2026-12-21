@@ -168,7 +168,7 @@ pub(super) fn move_connections(harness: &Harness, params: &Value) -> Result<Harn
     if from == to {
         return Ok(harness.clone());
     }
-    check_free(harness, &to, None)?;
+    check_free(harness, &to)?;
     let mut next = harness.clone();
     for wire in &mut next.wires {
         for end in [&mut wire.from, &mut wire.to] {

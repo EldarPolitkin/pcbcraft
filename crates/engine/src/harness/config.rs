@@ -229,7 +229,9 @@ pub fn plug_loads(harness: &Harness, libraries: &Catalog, plug: &Plug) -> PlugLo
                 .and_then(|drawing| drawing.cavities.iter().find(|face| face.name == cavity.name))
                 .map(|face| face.size.as_str());
             let fits = |when: &When| {
-                let area = wire.map(|wire| super::check::cross_section_milli(wire.gauge));
+                // The wires of one cavity share its contact: their cross-sections add up.
+                let area =
+                    wire.map(|_| harness.wires_on(plug.id, &cavity.name).map(|wire| super::check::cross_section_milli(wire.gauge)).sum::<i64>());
                 let od = wire.map(|wire| wire.od_um.unwrap_or_else(|| estimate_od_um(wire.gauge)));
                 when.connected.is_none_or(|connected| connected == wire.is_some())
                     && when.size.as_deref().is_none_or(|wanted| Some(wanted) == size)

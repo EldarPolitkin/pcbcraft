@@ -145,10 +145,7 @@ fn a_wire_end_moved_in_a_variant_stays_in_that_variant() {
     let mut s = two_variants();
     let checks = |s: &mut Session| [None, Some("Variant 1"), Some("Variant 2")].map(|variant| codes(s, variant));
     let clean = checks(&mut s);
-    // X1:7 holds W2 in the full harness, so the full harness refuses the move.
-    let error = apply(&mut s, SET_ITEM, json!({"item":"W1","fields":{"from":"X1:7"}})).unwrap_err();
-    assert!(error.to_string().contains("harness.cavity_in_use"), "{error:?}");
-    // Variant 1 has no W2: there the cavity is free, and the move is Variant 1's own.
+    // Variant 1 has no W2: there X1:7 is free, and the move is Variant 1's own.
     let before = s.revision();
     apply(&mut s, SET_ITEM, json!({"item":"W1","fields":{"from":"X1:7"},"variant":"Variant 1"})).unwrap();
     assert_eq!(s.revision(), before + 1, "one move is one revision");
@@ -176,31 +173,32 @@ fn a_wire_end_moved_in_a_variant_stays_in_that_variant() {
 #[test]
 fn move_connections_in_a_variant_moves_only_that_variants_wires() {
     let mut s = two_variants();
-    let error = apply(&mut s, MOVE_CONNECTIONS, json!({"from":"X1:6","to":"X1:7"})).unwrap_err();
-    assert!(error.to_string().contains("harness.cavity_in_use"), "{error:?}");
     apply(&mut s, MOVE_CONNECTIONS, json!({"from":"X1:6","to":"X1:7","variant":"Variant 1"})).unwrap();
     assert_eq!(starts_on(&mut s, "W1", Some("Variant 1")).as_deref(), Some("7"));
     assert_eq!((starts_on(&mut s, "W1", None).as_deref(), starts_on(&mut s, "W2", None).as_deref()), (Some("6"), Some("7")));
-    // In Variant 1 the cavity now holds W1, so a second move onto it is refused there.
+    // In Variant 1 the cavity now holds W1; a second move onto it joins it there.
     apply(&mut s, ADD_WIRE, json!({"from":"X1:1","to":"open","gauge":20})).unwrap();
-    let error = apply(&mut s, MOVE_CONNECTIONS, json!({"from":"X1:1","to":"X1:7","variant":"Variant 1"})).unwrap_err();
-    assert!(error.to_string().contains("harness.cavity_in_use"), "{error:?}");
-    apply(&mut s, "edit.undo", json!({})).unwrap();
-    apply(&mut s, "edit.undo", json!({})).unwrap();
+    apply(&mut s, MOVE_CONNECTIONS, json!({"from":"X1:1","to":"X1:7","variant":"Variant 1"})).unwrap();
+    assert_eq!(starts_on(&mut s, "W3", Some("Variant 1")).as_deref(), Some("7"));
+    for _ in 0..3 {
+        apply(&mut s, "edit.undo", json!({})).unwrap();
+    }
     assert_eq!(starts_on(&mut s, "W1", Some("Variant 1")).as_deref(), Some("6"), "one move is one undo step");
 }
 
 #[test]
-fn an_edit_that_would_put_two_wires_on_a_variants_cavity_is_refused() {
+fn an_edit_may_put_two_wires_on_a_variants_cavity() {
     let mut s = two_variants();
     // X1:3 is free in every build; Variant 1 moves W1 there.
     apply(&mut s, SET_ITEM, json!({"item":"W1","fields":{"from":"X1:3"},"variant":"Variant 1"})).unwrap();
-    let error = apply(&mut s, ADD_WIRE, json!({"from":"X1:3","to":"open","gauge":20})).unwrap_err();
-    assert!(error.to_string().contains("harness.cavity_in_use") && error.to_string().contains("Variant 1"), "{error:?}");
-    // Variant 1 may not take W2 back while its W1 sits on W2's cavity.
+    apply(&mut s, ADD_WIRE, json!({"from":"X1:3","to":"open","gauge":20})).unwrap();
+    // Variant 1 may take W2 back while its W1 sits on W2's cavity: the two share it there.
     apply(&mut s, SET_ITEM, json!({"item":"W1","fields":{"from":"X1:7"},"variant":"Variant 1"})).unwrap();
-    let error = apply(&mut s, SET_VARIANT, json!({"variant":"Variant 1","omit":[]})).unwrap_err();
-    assert!(error.to_string().contains("harness.cavity_in_use"), "{error:?}");
+    apply(&mut s, SET_VARIANT, json!({"variant":"Variant 1","omit":[]})).unwrap();
+    assert_eq!(
+        (starts_on(&mut s, "W1", Some("Variant 1")).as_deref(), starts_on(&mut s, "W2", Some("Variant 1")).as_deref()),
+        (Some("7"), Some("7"))
+    );
     // A deleted wire leaves no end behind in a variant.
     apply(&mut s, crate::harness::commands::DELETE_ITEMS, json!({"items":["W1"]})).unwrap();
     assert!(s.snapshot().unwrap().harnesses().next().unwrap().variants.iter().all(|variant| variant.ends.is_empty()));

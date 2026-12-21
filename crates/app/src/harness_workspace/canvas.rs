@@ -38,7 +38,7 @@ use pcbcraft_engine::harness::{
     wiring::{Signal, signals},
 };
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 const BOX_WIDTH: f32 = 150.0;
@@ -455,14 +455,15 @@ fn from_um(origin: Pos2, um: [i64; 2]) -> Pos2 {
 
 /// Paint cavity `row` of `card`: the number at the outer side, the signal in the middle (dim and
 /// slanted when it came over the net, a dim `n.c.` when not connected), and at the wire side a
-/// round handle when a wire ends there, or a filled square when the cavity is plugged.
+/// round handle when a wire ends there (with `x2`, `x3` beside it when several do), or a filled
+/// square when the cavity is plugged.
 fn paint_cavity(
     painter: &egui::Painter,
     card: &Card,
     row: Rect,
     cavity: &pcbcraft_engine::harness::model::Cavity,
     signal: Option<&Signal>,
-    wired: bool,
+    wires: usize,
 ) {
     let t = pcbcraft_chrome::Tokens::get();
     let painter = painter.with_clip_rect(row.intersect(painter.clip_rect()));
@@ -497,9 +498,22 @@ fn paint_cavity(
     let pin = card.pin(row);
     if cavity.plugged {
         painter.rect_filled(Rect::from_center_size(pin, vec2(9.0, 9.0)), 1.0, t.text);
-    } else if wired {
+    } else if wires > 0 {
         painter.circle(pin, 3.5, t.canvas, Stroke::new(1.5, t.text));
+        if wires > 1 {
+            painter.text(count_spot(card, row), egui::Align2::CENTER_CENTER, format!("x{wires}"), super::style::small(), t.accent);
+        }
     }
+}
+
+/// Where cavity `row` of `card` shows how many wires it holds: just inside the card from its pin.
+fn count_spot(card: &Card, row: Rect) -> Pos2 {
+    card.pin(row) - card.out * 15.0
+}
+
+/// The id of the status-bar hint of the gesture under the pointer, as the canvas last painted it.
+pub(super) fn hint_id() -> egui::Id {
+    egui::Id::unique("harness_gesture_hint")
 }
 
 /// Paint `frame` in `rect`: a box with a header bar holding its name, designator and kind, and
@@ -657,16 +671,19 @@ pub(super) fn show(
     let background = ui.interact(ui.clip_rect(), ui.scope_id().with("harness_canvas"), Sense::click_and_drag());
     pcbcraft_chrome::automation::publish(ui, &background, "harness.canvas.background");
     // The cavity a drag started on (`X1:6`), kept across frames. A cavity that holds a wire is
-    // the grip of that wire's end: its drag moves the wire. So does Ctrl with any cavity.
+    // the grip of the wire ends there: its drag moves them. So does Ctrl with any cavity. Alt or
+    // Shift with the drag, or the Wire tool, adds a wire instead: a cavity takes several.
     let drag_key = ui.scope_id().with("harness_cavity_drag");
     let dragging = ui.data(|data| data.get_temp::<String>(drag_key));
-    let ctrl = ui.input(|input| input.modifiers.command || input.modifiers.ctrl);
+    let (ctrl, adding) = ui.input(|input| (input.modifiers.command || input.modifiers.ctrl, input.modifiers.alt || input.modifiers.shift));
+    let adding = adding || overlay.wiring;
+    let mut hint: Option<String> = None;
     let moving = dragging.as_ref().and_then(|source| {
         let (plug, cavity) = source.split_once(':')?;
         let end = End::Cavity { plug: harness.plug(plug)?.id, cavity: cavity.to_owned() };
         let held = harness.wires.iter().any(|wire| wire.from == end || wire.to == end);
         match end {
-            End::Cavity { plug, cavity } if ctrl || held => Some((plug, cavity)),
+            End::Cavity { plug, cavity } if !adding && (ctrl || held) => Some((plug, cavity)),
             _ => None,
         }
     });
@@ -1110,15 +1127,17 @@ pub(super) fn show(
         if let Some(picked) = menus::on(&title, overlay, "plug", &plug.designator, |ui| menus::plug(ui, plug, BOX_WIDTH as u32)) {
             action = Some(picked);
         }
-        let wired: BTreeSet<&str> = harness
-            .wires
-            .iter()
-            .flat_map(|wire| [&wire.from, &wire.to])
-            .filter_map(|end| match end {
-                End::Cavity { plug: on, cavity } if *on == plug.id => Some(cavity.as_str()),
-                _ => None,
-            })
-            .collect();
+        // The wires each cavity holds: a cavity takes several.
+        let mut wired: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for wire in &harness.wires {
+            for end in [&wire.from, &wire.to] {
+                if let End::Cavity { plug: on, cavity } = end
+                    && *on == plug.id
+                {
+                    wired.entry(cavity.as_str()).or_default().push(wire.designator.as_str());
+                }
+            }
+        }
         for (index, cavity) in plug.cavities.iter().enumerate() {
             let row = card.row(index);
             let endpoint = format!("{}:{}", plug.designator, cavity.name);
@@ -1129,8 +1148,27 @@ pub(super) fn show(
             } else if response.hovered() || pending == Some(endpoint.as_str()) {
                 painter.rect_filled(row.shrink(1.0), 2.0, t.hover);
             }
-            paint_cavity(&painter, &card, row, cavity, signals.get(&(plug.id, cavity.name.clone())), wired.contains(cavity.name.as_str()));
+            let on_cavity: &[&str] = wired.get(cavity.name.as_str()).map_or(&[], Vec::as_slice);
+            paint_cavity(&painter, &card, row, cavity, signals.get(&(plug.id, cavity.name.clone())), on_cavity.len());
             let named = format!("{}.{}", plug.designator, cavity.name);
+            if on_cavity.len() > 1 {
+                let spot = Rect::from_center_size(count_spot(&card, row), vec2(16.0, 12.0));
+                let count = ui.interact(spot, ui.scope_id().with(("harness_cavity_count", plug.id, index)), Sense::hover());
+                pcbcraft_chrome::automation::publish(ui, &count, format!("harness.canvas.count.{named}"));
+            }
+            // The status bar says what a drag from this cavity does.
+            if !on_cavity.is_empty() && (response.hovered() || response.dragged()) {
+                let held = on_cavity.join(", ");
+                hint = Some(if response.dragged() && adding {
+                    format!("Adding a wire from {endpoint} (holds {held}).")
+                } else if response.dragged() {
+                    format!("Moving {held} off {endpoint}. Hold Alt or Shift to add a wire here instead.")
+                } else if overlay.wiring {
+                    format!("{endpoint} holds {held}. The Wire tool adds another wire here, with no splice.")
+                } else {
+                    format!("{endpoint} holds {held}. Drag moves the wire end; Alt or Shift + drag, or the Wire tool, adds another wire here.")
+                });
+            }
             if let Some(picked) = menus::on(&response, overlay, "cavity", &named, |ui| menus::cavity(ui, cavity, &endpoint)) {
                 action = Some(picked);
             }
@@ -1144,14 +1182,14 @@ pub(super) fn show(
             }
             if response.drag_stopped() {
                 ui.data_mut(|data| data.remove::<String>(drag_key));
-                let (end, ctrl) = ui.input(|input| (input.pointer.latest_pos(), input.modifiers.command || input.modifiers.ctrl));
+                let end = ui.input(|input| input.pointer.latest_pos());
                 // The drop lands on a cavity or on a splice.
                 let target = super::camera::local(ui, end).and_then(&endpoint_at);
                 if let Some(target) = target.filter(|target| *target != endpoint) {
                     ui.data_mut(|data| data.remove::<String>(paste_key));
-                    // A cavity holds one wire, so a drag from a wired cavity can only mean: move that wire.
-                    let held = wired.contains(cavity.name.as_str());
-                    action = Some(if ctrl || held {
+                    // A drag from a wired cavity moves the wire ends there; Alt, Shift or the Wire tool adds a wire.
+                    let held = !on_cavity.is_empty();
+                    action = Some(if !adding && (ctrl || held) {
                         Action::MoveConnections(endpoint.clone(), target)
                     } else {
                         Action::Connect(endpoint.clone(), target)
@@ -1387,6 +1425,12 @@ pub(super) fn show(
             None => Action::Canvas(to_um(area.min, pointer)),
         });
     }
+    ui.data_mut(|data| match hint {
+        Some(hint) => {
+            data.insert_temp(hint_id(), hint);
+        }
+        None => data.remove::<String>(hint_id()),
+    });
     action
 }
 

@@ -405,7 +405,10 @@ impl PcbApp {
                             ui.set_max_width(ui.available_width() * 0.4);
                             ui.label(pcbcraft_chrome::shell::dim(name));
                         });
-                        pcbcraft_chrome::shell::status_message(ui, self.message.as_deref(), self.file_notice.as_deref());
+                        // What a drag from the cavity under the pointer does, while nothing else is said.
+                        let hint = ui.data(|data| data.get_temp::<String>(canvas::hint_id()));
+                        let notice = if self.message.is_none() { hint.or_else(|| self.file_notice.clone()) } else { self.file_notice.clone() };
+                        pcbcraft_chrome::shell::status_message(ui, self.message.as_deref(), notice.as_deref());
                     },
                     |ui| {
                         // Right to left, as on the Schematic: unit, grid, zoom, pointer.
@@ -855,6 +858,15 @@ impl PcbApp {
                 ),
                 None => format!("{} is back where the full harness has it.", wire.designator),
             });
+        } else if matches!(command, ADD_WIRE | SET_ITEM | MOVE_CONNECTIONS)
+            && let Some(full) = self.session.project().and_then(|project| project.harness(harness))
+        {
+            // A wire that joined a cavity which holds another: say how many it holds now.
+            let named = |name: &str| params[name].as_str().or_else(|| params["fields"][name].as_str());
+            let joined = full.shared_cavities().into_iter().find(|(endpoint, _)| [named("from"), named("to")].contains(&Some(endpoint.as_str())));
+            if let Some((endpoint, wires)) = joined {
+                self.file_notice = Some(format!("{endpoint} holds {} wires ({}), with no splice.", wires.len(), wires.join(", ")));
+            }
         }
     }
 
@@ -1157,9 +1169,10 @@ impl PcbApp {
                     && let Some((designator, name)) = endpoint.rsplit_once(':')
                     && let Some(plug) = harness.plug(designator)
                 {
-                    let end = End::Cavity { plug: plug.id, cavity: name.to_owned() };
-                    let wire = harness.wires.iter().find(|w| w.from == end || w.to == end);
-                    state.selection = Some(wire.map_or(plug.id, |w| w.id));
+                    // A cavity with several wires: each click picks the next one.
+                    let on: Vec<Uuid> = harness.wires_on(plug.id, name).map(|wire| wire.id).collect();
+                    let at = on.iter().position(|id| state.selection == Some(*id)).map_or(0, |at| (at + 1) % on.len().max(1));
+                    state.selection = Some(on.get(at).copied().unwrap_or(plug.id));
                     state.marked.clear();
                 }
             }

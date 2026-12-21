@@ -1016,6 +1016,60 @@ fn a_wire_grabbed_at_its_cavity_or_by_its_body_moves_in_a_variant() {
     assert_eq!(handles(&mut h, "harness.table.own."), ["harness.table.own.W1.from"]);
 }
 
+/// Several wires on one cavity (odoo#6325): the Wire tool and an Alt drag add a wire to a cavity
+/// that holds one, a plain drag still moves the wire ends there, Properties offers a held cavity,
+/// and the cavity says how many wires it holds.
+#[test]
+fn a_cavity_takes_a_second_wire_by_the_wire_tool_an_alt_drag_and_properties() {
+    let mut h = x1_t1();
+    harness_edit(&mut h, "harness.add_plug", json!({"kind":"connector","cavities":3}));
+    h.set_size(egui::vec2(1400.0, 1100.0));
+    h.run();
+    let on = |h: &mut Harness<'_, PcbApp>, cavity: &str| -> Vec<String> {
+        let held = |wire: &Value| [&wire["from"], &wire["to"]].iter().any(|end| end["cavity"]["cavity"] == cavity);
+        wires(h).iter().filter(|wire| held(wire)).map(|wire| wire["designator"].as_str().unwrap().to_owned()).collect()
+    };
+    // The Wire tool: the second wire from X1:6 is added, not refused.
+    live_click(&mut h, "toolbar:Connect:Wire");
+    for target in ["X1.6", "T1.1", "X1.6", "X2.1"] {
+        click_fresh(&mut h, &format!("harness.canvas.cavity.{target}"));
+    }
+    assert_eq!(on(&mut h, "6"), ["W1", "W2"], "{:?}", h.state().message);
+    let said = format!("{:?}", h.state().file_notice);
+    assert!(said.contains("X1:6 holds 2 wires (W1, W2)"), "{said}");
+    h.run();
+    assert_eq!(handles(&mut h, "harness.canvas.count."), ["harness.canvas.count.X1.6"], "the cavity shows x2");
+    // Select tool, Alt held: a drag from the held cavity adds a third wire.
+    click_fresh(&mut h, "toolbar:Connect:Select");
+    let revision = h.state().session.revision();
+    let (from, to) = (center(&mut h, "harness.canvas.cavity.X1.6"), center(&mut h, "harness.canvas.cavity.X2.2"));
+    drag(&mut h, from, to, json!({"alt":true}));
+    assert_eq!(on(&mut h, "6"), ["W1", "W2", "W3"], "{:?}", h.state().message);
+    assert_eq!(h.state().session.revision(), revision + 1, "one wire is one revision");
+    // No key: the drag moves every wire end of the cavity, and adds nothing.
+    let (from, to) = (center(&mut h, "harness.canvas.cavity.X1.6"), center(&mut h, "harness.canvas.cavity.X1.3"));
+    drag(&mut h, from, to, json!({}));
+    assert_eq!((on(&mut h, "3"), on(&mut h, "6").len(), wires(&mut h).len()), (vec!["W1".to_owned(), "W2".to_owned(), "W3".to_owned()], 0, 3));
+    // A drag may drop on a cavity that holds a wire: the ends join it.
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:8","to":"T1","gauge":20}));
+    h.run();
+    let (from, to) = (center(&mut h, "harness.canvas.cavity.X1.8"), center(&mut h, "harness.canvas.cavity.X1.3"));
+    drag(&mut h, from, to, json!({}));
+    assert_eq!(on(&mut h, "3").len(), 4, "{:?}", h.state().message);
+    command(&mut h, "edit.undo", json!({})).unwrap();
+    assert_eq!((on(&mut h, "3").len(), on(&mut h, "8")), (3, vec!["W4".to_owned()]), "one drop is one undo step");
+    // Properties: From offers the cavity that holds three wires; the pick adds W4 there.
+    click_fresh(&mut h, "tab:View");
+    click_fresh(&mut h, "toolbar:Panels:Properties");
+    click_fresh(&mut h, "tab:Capture");
+    click_fresh(&mut h, "harness.table.row.W4");
+    click_fresh(&mut h, "harness.properties.from");
+    live_click(&mut h, "harness.properties.from:X1:3");
+    assert_eq!(on(&mut h, "3"), ["W1", "W2", "W3", "W4"], "{:?}", h.state().message);
+    h.run();
+    assert_eq!(handles(&mut h, "harness.canvas.count."), ["harness.canvas.count.X1.3"]);
+}
+
 #[test]
 fn release_dialog_blocked_by_errors() {
     let mut h = x1_t1();

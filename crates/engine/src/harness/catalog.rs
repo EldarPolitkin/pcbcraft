@@ -48,6 +48,8 @@ pub const STUD_SIZE: &str = "harness-basics:stud-size";
 /// The wire cross-section range of a contact, in thousandths of a square millimetre.
 pub const CROSS_SECTION_MIN: &str = "harness-basics:cross-section-min";
 pub const CROSS_SECTION_MAX: &str = "harness-basics:cross-section-max";
+/// The most wires one contact takes in its crimp: 1, 2 for a double crimp, or more.
+pub const MAX_WIRES: &str = "harness-basics:max-wires";
 /// What a plug accessory is: `seal`, `backshell`, `boot`, `strain-relief` or `other`.
 pub const ACCESSORY_KIND: &str = "harness-basics:accessory-kind";
 /// The most characters a label takes.
@@ -351,6 +353,7 @@ fn row(libraries: &Catalog, part: &ResolvedPart, kind: PartKind) -> Json {
             row["stud_size"] = json!(text(part, STUD_SIZE));
             row["cross_section_min_milli"] = json!(integer(part, CROSS_SECTION_MIN));
             row["cross_section_max_milli"] = json!(integer(part, CROSS_SECTION_MAX));
+            row["max_wires"] = json!(integer(part, MAX_WIRES));
         }
         PartKind::Covering => {
             row["covering_kind"] = json!(text(part, super::library::COVERING_KIND));

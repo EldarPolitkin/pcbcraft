@@ -189,7 +189,7 @@ fn option_document(
 /// `name`, and optionally `description`, `price`, `manufacturer` with `mpn`, `ppn` and
 /// `datasheet` (an http or https link). By kind: a housing takes `cavities`, `rows`, `pitch_um`,
 /// `family`, `gender`, `sealing`, `mates` and `contacts` (comma separated MPNs); a contact
-/// `family`, `stud_size`, `cross_section_min_milli` and `cross_section_max_milli`; a covering
+/// `family`, `stud_size`, `cross_section_min_milli`, `cross_section_max_milli` and `max_wires`; a covering
 /// `covering_kind`, `inner_d_max_um` and `wall_um`; a clip `bundle_min_um` and `bundle_max_um`;
 /// a label `max_characters` and `bundle_max_um`; an accessory `accessory_kind` (a seal is one).
 /// The part is `parts/<id>.json` of the kind's category; with a maker it also gets the
@@ -261,6 +261,7 @@ pub fn component_documents(library: &str, id: &str, revision: u32, form: &serde_
             let range = "The wire cross-section is from 0.001 to 100 mm2.";
             typed.push((catalog::CROSS_SECTION_MIN, integer(whole("cross_section_min_milli", range, 1..=100_000)?)));
             typed.push((catalog::CROSS_SECTION_MAX, integer(whole("cross_section_max_milli", range, 1..=100_000)?)));
+            typed.push((catalog::MAX_WIRES, integer(whole("max_wires", "A contact takes 1 to 20 wires.", 1..=20)?)));
             &["contact", "terminal", "harness"]
         }
         PartKind::Covering => {
@@ -294,9 +295,10 @@ pub fn component_documents(library: &str, id: &str, revision: u32, form: &serde_
             fields.insert(key.into(), value);
         }
     }
-    // The newest category revision: the one with the price field.
+    // The newest category revision: the one with the price field (a contact: with the wire count).
     let category_revision = match kind {
-        PartKind::Housing | PartKind::Contact => 3,
+        PartKind::Contact => 4,
+        PartKind::Housing => 3,
         _ => 2,
     };
     let source = json!({"kind":"original","reference":"Component library","locator":"PCBCraft Harness, Libraries > Components"});

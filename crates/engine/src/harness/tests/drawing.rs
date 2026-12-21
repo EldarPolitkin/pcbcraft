@@ -193,7 +193,6 @@ fn move_connections_moves_every_wire_end_on_a_cavity() {
     assert!(matches!(wire(&s, "W2").from, End::Cavity { ref cavity, .. } if cavity == "7"));
     undo(&mut s);
     assert_eq!(stored(&s), before, "one undo step");
-    refused(apply(&mut s, MOVE_CONNECTIONS, json!({"from":"X1:6","to":"X1:7"})), "harness.cavity_in_use");
     refused(apply(&mut s, MOVE_CONNECTIONS, json!({"from":"X1:6","to":"X1:9"})), "harness.unknown_cavity");
 }
 

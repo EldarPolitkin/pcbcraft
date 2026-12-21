@@ -686,10 +686,29 @@ impl Harness {
         })
     }
 
-    /// The wire that ends on `plug`'s cavity `cavity`, other than `except`.
+    /// The first wire that ends on `plug`'s cavity `cavity`, other than `except`.
     pub fn wire_on(&self, plug: Uuid, cavity: &str, except: Option<Uuid>) -> Option<&Wire> {
         let on = |end: &End| matches!(end, End::Cavity { plug: p, cavity: c } if *p == plug && c == cavity);
         self.wires.iter().find(|wire| Some(wire.id) != except && (on(&wire.from) || on(&wire.to)))
+    }
+
+    /// Every wire that ends on `plug`'s cavity `cavity`, in stored order: a cavity may hold
+    /// several (a double crimp, a jumper, a daisy chain).
+    pub fn wires_on<'a>(&'a self, plug: Uuid, cavity: &'a str) -> impl Iterator<Item = &'a Wire> + 'a {
+        let on = move |end: &End| matches!(end, End::Cavity { plug: p, cavity: c } if *p == plug && c == cavity);
+        self.wires.iter().filter(move |wire| on(&wire.from) || on(&wire.to))
+    }
+
+    /// The cavities that hold more than one wire, in plug and cavity order: the `X1:1` text and
+    /// the designators of the wires there.
+    pub fn shared_cavities(&self) -> Vec<(String, Vec<String>)> {
+        let cavities = self.plugs.iter().flat_map(|plug| plug.cavities.iter().map(move |cavity| (plug, cavity)));
+        cavities
+            .filter_map(|(plug, cavity)| {
+                let wires: Vec<String> = self.wires_on(plug.id, &cavity.name).map(|wire| wire.designator.clone()).collect();
+                (wires.len() > 1).then(|| (format!("{}:{}", plug.designator, cavity.name), wires))
+            })
+            .collect()
     }
 
     /// The `N1-N2` name of a segment, from its two node names.

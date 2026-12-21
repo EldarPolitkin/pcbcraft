@@ -21,3 +21,5 @@ In covering Properties, choose the Raychem RNF-100 6.4 mm part to carry its TE C
 
 Revision 2 of the housing category adds family, rows, gender, sealing, the mating header MPNs and
 an optional PPN; revision 2 of the contact category adds family and PPN. Revision 1 parts stay valid.
+Revision 4 of the contact category adds `max-wires`, the most wires one crimp takes, for the
+`cavity_wires` rule of `harness.check`; a contact that does not state it is checked against two.

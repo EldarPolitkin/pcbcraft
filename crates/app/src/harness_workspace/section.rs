@@ -181,24 +181,28 @@ pub(crate) struct Overlay {
     pub(crate) wiring: bool,
 }
 
-/// The wires that share a non-empty net or a splice with a chosen wire, the chosen ones included.
+/// The wires that share a non-empty net, a splice or a cavity with a chosen wire, directly or
+/// through other wires, the chosen ones included: wires that end on one cavity are one net.
 pub(super) fn net_lit(harness: &Harness, chosen: &[Uuid]) -> Vec<Uuid> {
-    let splices = |wire: &pcbcraft_engine::harness::model::Wire| {
-        [&wire.from, &wire.to].into_iter().filter_map(|end| if let End::Splice { splice } = end { Some(*splice) } else { None }).collect::<Vec<_>>()
+    let joined = |wire: &pcbcraft_engine::harness::model::Wire, other: &pcbcraft_engine::harness::model::Wire| {
+        wire.net.as_ref().is_some_and(|net| !net.is_empty() && other.net.as_ref() == Some(net))
+            || [&wire.from, &wire.to].into_iter().any(|end| *end != End::Open && (*end == other.from || *end == other.to))
     };
-    let picked: Vec<_> = harness.wires.iter().filter(|wire| chosen.contains(&wire.id)).collect();
-    harness
-        .wires
-        .iter()
-        .filter(|wire| {
-            picked.iter().any(|other| {
-                other.id == wire.id
-                    || wire.net.as_ref().is_some_and(|net| !net.is_empty() && other.net.as_ref() == Some(net))
-                    || splices(wire).iter().any(|splice| splices(other).contains(splice))
-            })
-        })
-        .map(|wire| wire.id)
-        .collect()
+    let mut lit: Vec<Uuid> = harness.wires.iter().filter(|wire| chosen.contains(&wire.id)).map(|wire| wire.id).collect();
+    loop {
+        let picked: Vec<_> = harness.wires.iter().filter(|wire| lit.contains(&wire.id)).collect();
+        let more: Vec<Uuid> = harness
+            .wires
+            .iter()
+            .filter(|wire| !lit.contains(&wire.id) && picked.iter().any(|other| joined(wire, other)))
+            .map(|wire| wire.id)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        lit.extend(more);
+    }
+    harness.wires.iter().filter(|wire| lit.contains(&wire.id)).map(|wire| wire.id).collect()
 }
 
 /// The one-line summary of the selection, `None` when nothing is selected.

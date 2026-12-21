@@ -130,11 +130,9 @@ fn add_wire_refuses_unknown_cavity() {
 }
 
 #[test]
-fn add_wire_refuses_occupied_cavity() {
+fn add_wire_refuses_both_ends_on_one_cavity() {
     let mut s = x1_t1_w1();
     let revision = s.revision();
-    refused(wire(&mut s, json!({"from":"X1:6","to":"X1:1","gauge":20})), "harness.cavity_in_use");
-    refused(wire(&mut s, json!({"from":"X1:1","to":"T1:1","gauge":20})), "harness.cavity_in_use");
     refused(wire(&mut s, json!({"from":"X1:1","to":"X1:1","gauge":20})), "harness.same_cavity");
     assert_eq!(s.revision(), revision);
 }

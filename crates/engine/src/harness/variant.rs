@@ -147,8 +147,8 @@ pub(super) fn only_ends(harness: &Harness, params: &Value) -> Result<(), Command
 }
 
 /// Drop what a variant holds for items the harness no longer has, then refuse the edit when a
-/// wire end a variant moved now lands on a cavity that is gone, sealed or holds another wire in
-/// that build. So an edit of the full harness never breaks a variant.
+/// wire end a variant moved now lands on a cavity that is gone or sealed in that build. So an
+/// edit of the full harness never breaks a variant. Two wires on one cavity are no refusal.
 pub(super) fn settle(harness: &mut Harness) -> Result<(), CommandError> {
     prune_variants(harness);
     for variant in harness.variants.iter().filter(|variant| !variant.ends.is_empty()) {
@@ -157,13 +157,6 @@ pub(super) fn settle(harness: &mut Harness) -> Result<(), CommandError> {
             for end in [&wire.from, &wire.to] {
                 let End::Cavity { plug, cavity } = end else { continue };
                 let (name, at) = (&variant.name, view.end_text(end));
-                if let Some(other) = view.wire_on(*plug, cavity, Some(wire.id)) {
-                    let message = format!(
-                        "In variant {name}, {at} would hold wire {} and wire {}; move one of them in that variant first.",
-                        wire.designator, other.designator
-                    );
-                    return Err(refuse("harness.cavity_in_use", message));
-                }
                 match view.plugs.iter().find(|item| item.id == *plug).and_then(|item| item.cavity(Some(cavity))) {
                     None => {
                         let message =

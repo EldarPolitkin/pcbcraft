@@ -61,6 +61,7 @@ const COMPONENTS: [(&str, &str, &[Field]); 6] = [
             ("stud_size", "Stud size", Unit::Text),
             ("cross_section_min_milli", "Wire from (mm²)", Unit::Thousandths),
             ("cross_section_max_milli", "Wire to (mm²)", Unit::Thousandths),
+            ("max_wires", "Wires in one crimp", Unit::Whole),
         ],
     ),
     ("accessory", "Seals", &[("accessory_kind", "Kind", Unit::Choice(&["seal", "backshell", "boot", "strain-relief", "other"]))]),

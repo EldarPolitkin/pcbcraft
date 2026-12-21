@@ -812,7 +812,7 @@ so it is drawn at its set length on the layout, one undo step.
 splice, a segment per wired pair, wires routed) and `harness.split_wire` puts a
 new splice on one wire; each is one undo step.
 
-`harness.check` runs the 17 harness rules (errors, warnings, info) and returns
+`harness.check` runs the 18 harness rules (errors, warnings, info) and returns
 `findings` with `code`, `severity`, `message`, `items`, `designators` and
 `location`, sorted the same way each run. It only reads.
 

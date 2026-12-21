@@ -71,11 +71,11 @@ fn set_item_moves_one_wire_end_to_a_splice_in_one_undo_step() {
     assert_eq!(wire(&mut s, "W3")["from"]["cavity"]["cavity"], "3", "the other end stays");
     apply(&mut s, "edit.undo", json!({})).unwrap();
     assert!(wire(&mut s, "W3")["to"].get("cavity").is_some(), "one move is one undo step");
-    // An end moves to a free cavity too, and never to a cavity that holds a wire.
+    // An end moves to a free cavity too, and joins the wire of a cavity that holds one.
     apply(&mut s, SET_ITEM, json!({"item":"W3","fields":{"from":"X1:8"}})).unwrap();
     assert_eq!(wire(&mut s, "W3")["from"]["cavity"]["cavity"], "8");
-    let taken = apply(&mut s, SET_ITEM, json!({"item":"W3","fields":{"from":"X1:1"}})).unwrap_err();
-    assert!(taken.to_string().contains("harness.cavity_in_use"), "{taken:?}");
+    apply(&mut s, SET_ITEM, json!({"item":"W3","fields":{"from":"X1:1"}})).unwrap();
+    assert_eq!(wire(&mut s, "W3")["from"]["cavity"]["cavity"], "1");
     let same = apply(&mut s, SET_ITEM, json!({"item":"W1","fields":{"from":"S1"}})).unwrap_err();
     assert!(same.to_string().contains("harness.same_cavity"), "{same:?}");
 }

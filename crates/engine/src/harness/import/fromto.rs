@@ -124,17 +124,6 @@ pub fn apply(harness: &Harness, text: &str, separator: u8) -> Result<Harness, Im
         if first == second {
             return Err(ImportError::at("harness.same_cavity", line, "A wire needs two different ends."));
         }
-        for end in [&first, &second] {
-            if let End::Cavity { plug, cavity } = end
-                && let Some(wire) = next.wire_on(*plug, cavity, None)
-            {
-                return Err(ImportError::at(
-                    "harness.cavity_in_use",
-                    line,
-                    format!("{} already holds wire {}.", next.end_text(end), wire.designator),
-                ));
-            }
-        }
         let gauge = gauge(cell(Some(size)), true).ok_or_else(|| {
             ImportError::at("harness.import_invalid_value", line, format!("Gauge {:?} is not such as 20 AWG or 0.5 mm2.", cell(Some(size))))
         })?;

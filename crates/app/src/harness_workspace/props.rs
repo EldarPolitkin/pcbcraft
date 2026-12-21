@@ -390,20 +390,27 @@ fn rows(
             if let Some(text) = edit(ui, draft, "designator", "Designator", &wire.designator) {
                 commit = Some(Commit::Set(reference.clone(), json!({"designator": text})));
             }
-            // From and To: the free cavities and the splices of the build shown. A pick moves that end.
-            let free = |plug: &pcbcraft_engine::harness::model::Plug, cavity: &pcbcraft_engine::harness::model::Cavity| {
-                !cavity.plugged && harness.wire_on(plug.id, &cavity.name, Some(wire.id)).is_none()
-            };
-            let places: Vec<String> = harness
+            // From and To: the unplugged cavities and the splices of the build shown. A pick moves
+            // that end; a cavity that holds other wires takes this one too, and names them.
+            let places: Vec<(String, String)> = harness
                 .plugs
                 .iter()
                 .flat_map(|plug| {
-                    plug.cavities.iter().filter(move |cavity| free(plug, cavity)).map(move |cavity| format!("{}:{}", plug.designator, cavity.name))
+                    plug.cavities.iter().filter(|cavity| !cavity.plugged).map(move |cavity| {
+                        let place = format!("{}:{}", plug.designator, cavity.name);
+                        let others: Vec<&str> = harness
+                            .wires_on(plug.id, &cavity.name)
+                            .filter(|other| other.id != wire.id)
+                            .map(|other| other.designator.as_str())
+                            .collect();
+                        let label = if others.is_empty() { place.clone() } else { format!("{place} (with {})", others.join(", ")) };
+                        (place, label)
+                    })
                 })
-                .chain(harness.splices.iter().map(|splice| splice.designator.clone()))
+                .chain(harness.splices.iter().map(|splice| (splice.designator.clone(), splice.designator.clone())))
                 .collect();
             let mut options = vec![("open", "Not connected".to_owned())];
-            options.extend(places.iter().map(|place| (place.as_str(), place.clone())));
+            options.extend(places.iter().map(|(place, label)| (place.as_str(), label.clone())));
             let own = variant.and_then(|name| harness.variant(name)).and_then(|found| Some((&found.name, found.ends.get(&wire.id)?)));
             for (field, label, end, mine) in [
                 ("from", "From", &wire.from, own.is_some_and(|(_, e)| e.from.is_some())),

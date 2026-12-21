@@ -71,30 +71,35 @@ pub(crate) fn contact(harness: &Harness, end: &End) -> String {
 }
 
 /// The rows of one plug, without the Plug column: cavity, label, wire, gauge, colour, contact,
-/// seal (the housing's cavity plug on a plugged cavity) and the wire's far end.
+/// seal (the housing's cavity plug on a plugged cavity) and the wire's far end. A cavity that
+/// holds several wires has one row per wire.
 pub(super) fn plug_rows(harness: &Harness, libraries: &Catalog, plug: &Plug) -> Vec<Vec<String>> {
     plug.cavities
         .iter()
-        .map(|cavity| {
+        .flat_map(|cavity| {
             let seal =
                 if cavity.plugged { super::super::bom::cavity_plug(libraries, plug).unwrap_or_else(|| "cavity plug".into()) } else { String::new() };
-            let mut row = vec![cavity.name.clone(), cavity.label.clone()];
-            match harness.wire_on(plug.id, &cavity.name, None) {
-                Some(wire) => {
-                    let here = End::Cavity { plug: plug.id, cavity: cavity.name.clone() };
+            let start = vec![cavity.name.clone(), cavity.label.clone()];
+            let here = End::Cavity { plug: plug.id, cavity: cavity.name.clone() };
+            let mut rows: Vec<Vec<String>> = harness
+                .wires_on(plug.id, &cavity.name)
+                .map(|wire| {
                     let far = if wire.from == here { &wire.to } else { &wire.from };
-                    row.extend([
+                    let cells = [
                         wire.designator.clone(),
                         wire.gauge.to_string(),
                         wire.color.clone(),
                         contact(harness, &here),
-                        seal,
+                        seal.clone(),
                         harness.end_text(far),
-                    ]);
-                }
-                None => row.extend([String::new(), String::new(), String::new(), String::new(), seal, String::new()]),
+                    ];
+                    start.iter().cloned().chain(cells).collect()
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push(start.into_iter().chain([String::new(), String::new(), String::new(), String::new(), seal, String::new()]).collect());
             }
-            row
+            rows
         })
         .collect()
 }

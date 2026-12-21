@@ -37384,6 +37384,12 @@
             "multipleOf": 1,
             "type": "integer"
           },
+          "max_wires": {
+            "maximum": 20,
+            "minimum": 1,
+            "multipleOf": 1,
+            "type": "integer"
+          },
           "mpn": {
             "maxLength": 128,
             "minLength": 1,

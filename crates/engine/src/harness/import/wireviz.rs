@@ -331,7 +331,7 @@ impl Reader {
     }
 
     /// Apply one `connections:` set: alternate connectors and cables, one column per wire.
-    fn connection(&mut self, set: &Node, used: &mut BTreeMap<(Uuid, String), String>) -> Result<(), ImportError> {
+    fn connection(&mut self, set: &Node) -> Result<(), ImportError> {
         let refuse = |node: &Node, message: String| ImportError::at("harness.import_invalid_connection", line(node), message);
         let list = items(set).ok_or_else(|| refuse(set, "A connection must be a list such as [X1: [6], W1: [1], T1].".into()))?;
         // Each item: designator, pins as written (empty for a bare designator), and the node.
@@ -406,13 +406,6 @@ impl Reader {
                     .ok_or_else(|| ImportError::at("harness.unknown_cavity", line(item), format!("{} has no pin {pin}.", plug.designator)))?;
                 let end = End::Cavity { plug: plug.id, cavity: cavity.name.clone() };
                 let wire = &mut self.wires[wire];
-                if let Some(other) = used.insert((plug.id, cavity.name.clone()), wire.designator.clone()) {
-                    return Err(ImportError::at(
-                        "harness.cavity_in_use",
-                        line(item),
-                        format!("{}:{} already holds wire {other}; join two wires with a splice.", plug.designator, cavity.name),
-                    ));
-                }
                 let slot = if side_from { &mut wire.from } else { &mut wire.to };
                 if *slot != End::Open {
                     return Err(refuse(item, format!("Wire {} has two ends on one side.", wire.designator)));
@@ -480,11 +473,10 @@ pub fn parse(text: &str, name: &str) -> Result<(Harness, Vec<Warning>), ImportEr
     if reader.plugs.len() > MAX_ITEMS {
         return Err(ImportError { reason: "harness.import_too_large", line: None, message: format!("A harness keeps at most {MAX_ITEMS} plugs.") });
     }
-    let mut used = BTreeMap::new();
     if let Some(connections) = connections {
         let sets = items(connections).ok_or_else(|| invalid(connections, "connections must be a list.".into()))?;
         for set in sets {
-            reader.connection(set, &mut used)?;
+            reader.connection(set)?;
         }
     }
     let mut harness = Harness::new(fresh()?, name.to_owned());

@@ -149,7 +149,9 @@ fn branches(harness: &Harness, search: &str) -> Vec<Branch> {
     let nets = names
         .into_iter()
         .map(|net| {
-            let on_net: Vec<Uuid> = harness.wires.iter().filter(|wire| wire.net.as_deref() == Some(net)).map(|wire| wire.id).collect();
+            // With the wires joined to them at a splice or on a shared cavity: they are the same net.
+            let by_name: Vec<Uuid> = harness.wires.iter().filter(|wire| wire.net.as_deref() == Some(net)).map(|wire| wire.id).collect();
+            let on_net = super::section::net_lit(harness, &by_name);
             (format!("net:{net}"), named(net, &wire_count(on_net.len())), format!("Net {net}"), String::new(), on_net)
         })
         .collect();

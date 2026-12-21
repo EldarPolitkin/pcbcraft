@@ -902,6 +902,12 @@ mod live {
                     kind: Kind::Integer { min: 1, max: 100_000, step: 1 },
                 },
                 Param {
+                    name: "max_wires",
+                    summary: "Contact: the most wires one crimp takes (1, 2 for a double crimp); harness.check reads it for cavity_wires",
+                    required: false,
+                    kind: Kind::Integer { min: 1, max: 20, step: 1 },
+                },
+                Param {
                     name: "accessory_kind",
                     summary: "Accessory: what it is; defaults to seal",
                     required: false,

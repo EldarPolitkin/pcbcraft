@@ -21,12 +21,14 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// How many rules the check runs.
-pub const RULES: usize = 17;
+pub const RULES: usize = 18;
 /// Contact part fields: the wire cross-section range in 0.001 mm² and the seal's wire OD range.
 const CROSS_SECTION_MIN: &str = "harness-basics:cross-section-min";
 const CROSS_SECTION_MAX: &str = "harness-basics:cross-section-max";
 const SEAL_OD_MIN: &str = "harness-basics:seal-od-min";
 const SEAL_OD_MAX: &str = "harness-basics:seal-od-max";
+/// The most wires a cavity takes when its terminal states no limit: a double crimp.
+const MAX_WIRES: i64 = 2;
 /// Covering fill limits: over 1 does not fit, under 0.3 is too loose.
 pub(crate) const FILL_MAX: f64 = 1.0;
 pub(crate) const FILL_MIN: f64 = 0.3;
@@ -150,6 +152,7 @@ pub fn run(project: &Project, harness: &Harness, libraries: &Catalog) -> Vec<Fin
     empty_cavities(harness, libraries, &mut report);
     pairs(harness, &mut report);
     nc_cavities(harness, &mut report);
+    cavity_wires(harness, libraries, &mut report);
     colors(harness, &mut report);
     catalog_parts(project, harness, libraries, &mut report);
     let mut findings = report.0;
@@ -317,7 +320,8 @@ fn duplicates(harness: &Harness, report: &mut Report) {
 
 /// `contact_range` (the wire's cross-section outside its contact's range) and `seal_range` (its
 /// outer diameter outside the seal's range), at every wire end on a cavity whose contact part
-/// states them.
+/// states them. The wires of one cavity are crimped together, so their cross-sections add up
+/// and the cavity gets one `contact_range` finding.
 fn contacts(harness: &Harness, libraries: &Catalog, report: &mut Report) {
     for wire in &harness.wires {
         for end in [&wire.from, &wire.to] {
@@ -328,19 +332,34 @@ fn contacts(harness: &Harness, libraries: &Catalog, report: &mut Report) {
             let location = harness.end_text(end);
             let items = vec![wire.id, item.id];
             let designators = vec![wire.designator.clone(), item.designator.clone()];
-            let area = cross_section_milli(wire.gauge);
+            let together: Vec<&Wire> = harness.wires_on(*plug, cavity).collect();
+            let area: i64 = together.iter().map(|wire| cross_section_milli(wire.gauge)).sum();
             if let (Some(low), Some(high)) = (integer(&fields, CROSS_SECTION_MIN), integer(&fields, CROSS_SECTION_MAX))
                 && !(low..=high).contains(&area)
             {
-                let message = format!(
-                    "{} is {} ({}); the {location} contact takes {} to {}.{by_hand}",
-                    wire.designator,
-                    wire.gauge,
-                    mm2(area),
-                    mm2(low),
-                    mm2(high)
-                );
-                report.add("contact_range", Severity::Warning, message, items.clone(), designators.clone(), location.clone());
+                if together.len() == 1 {
+                    let message = format!(
+                        "{} is {} ({}); the {location} contact takes {} to {}.{by_hand}",
+                        wire.designator,
+                        wire.gauge,
+                        mm2(area),
+                        mm2(low),
+                        mm2(high)
+                    );
+                    report.add("contact_range", Severity::Warning, message, items.clone(), designators.clone(), location.clone());
+                } else if together[0].id == wire.id {
+                    let names: Vec<String> = together.iter().map(|wire| wire.designator.clone()).collect();
+                    let message = format!(
+                        "{location} holds {}: {} together; its contact takes {} to {}.{by_hand}",
+                        names.join(", "),
+                        mm2(area),
+                        mm2(low),
+                        mm2(high)
+                    );
+                    let ids = together.iter().map(|wire| wire.id).chain([item.id]).collect();
+                    let all = names.into_iter().chain([item.designator.clone()]).collect();
+                    report.add("contact_range", Severity::Warning, message, ids, all, location.clone());
+                }
             }
             if let (Some(od), Some(low), Some(high)) = (wire.od_um, length(&fields, SEAL_OD_MIN), length(&fields, SEAL_OD_MAX))
                 && !(low..=high).contains(&od)
@@ -349,6 +368,32 @@ fn contacts(harness: &Harness, libraries: &Catalog, report: &mut Report) {
                     format!("{} is {} over the insulation; the {location} seal takes {} to {}.", wire.designator, mm(od), mm(low), mm(high));
                 report.add("seal_range", Severity::Warning, message, items, designators, location);
             }
+        }
+    }
+}
+
+/// `cavity_wires`: a cavity holds more wires than its terminal takes (the `max-wires` field of
+/// its contact part), or more than two when no terminal states a limit.
+fn cavity_wires(harness: &Harness, libraries: &Catalog, report: &mut Report) {
+    for plug in &harness.plugs {
+        for cavity in &plug.cavities {
+            let wires: Vec<&Wire> = harness.wires_on(plug.id, &cavity.name).collect();
+            if wires.len() < 2 {
+                continue;
+            }
+            let stated = contact_fields(harness, libraries, plug, &cavity.name).and_then(|(fields, _)| integer(&fields, super::catalog::MAX_WIRES));
+            if wires.len() as i64 <= stated.unwrap_or(MAX_WIRES) {
+                continue;
+            }
+            let location = format!("{}:{}", plug.designator, cavity.name);
+            let names: Vec<String> = wires.iter().map(|wire| wire.designator.clone()).collect();
+            let limit = match stated {
+                Some(most) => format!("its terminal takes {most}."),
+                None => format!("with no terminal limit known, more than {MAX_WIRES} is unusual."),
+            };
+            let message = format!("{location} holds {} wires ({}); {limit}", wires.len(), names.join(", "));
+            let ids = wires.iter().map(|wire| wire.id).chain([plug.id]).collect();
+            report.add("cavity_wires", Severity::Warning, message, ids, names.into_iter().chain([plug.designator.clone()]).collect(), location);
         }
     }
 }
@@ -505,15 +550,19 @@ fn pairs(harness: &Harness, report: &mut Report) {
 fn nc_cavities(harness: &Harness, report: &mut Report) {
     for plug in &harness.plugs {
         for cavity in plug.cavities.iter().filter(|cavity| cavity.nc) {
-            let Some(wire) = harness.wire_on(plug.id, &cavity.name, None) else { continue };
+            let wires: Vec<&Wire> = harness.wires_on(plug.id, &cavity.name).collect();
+            if wires.is_empty() {
+                continue;
+            }
+            let names: Vec<String> = wires.iter().map(|wire| wire.designator.clone()).collect();
             let location = format!("{}:{}", plug.designator, cavity.name);
-            let message = format!("{location} is marked not connected but holds wire {}.", wire.designator);
+            let message = format!("{location} is marked not connected but holds wire {}.", names.join(", "));
             report.add(
                 "nc_cavity_wired",
                 Severity::Warning,
                 message,
-                vec![plug.id, wire.id],
-                vec![plug.designator.clone(), wire.designator.clone()],
+                std::iter::once(plug.id).chain(wires.iter().map(|wire| wire.id)).collect(),
+                std::iter::once(plug.designator.clone()).chain(names).collect(),
                 location,
             );
         }

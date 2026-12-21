@@ -67,8 +67,16 @@ space. The next free number is used. A designator is 1-32 characters with no spa
 
 ## Wires
 
-A cavity holds one wire: a second wire on it is refused with `harness.cavity_in_use` (join two
-wires with a splice). A wire needs a `spec` part or a `gauge`:
+A cavity takes several wires: a double crimp, a jumper or a daisy chain, so one plug pin goes to
+several plugs with no splice. A wire that starts or ends on a cavity that holds a wire is added
+there, by `harness.add_wire`, `harness.set_item` (`from`, `to`) and `harness.move_connections`;
+the wires of one cavity are one net. `harness.inspect` lists such cavities in `shared_cavities`
+(`endpoint`, `wires`), the loading table has one row per wire of a cavity, and `harness.check`
+warns with `cavity_wires` when a cavity holds more wires than its terminal's `max_wires` (more
+than 2 when no terminal states it) and with `contact_range` when their cross-sections together
+are outside the contact's range. Only a plugged cavity is refused (`harness.cavity_in_use`). In
+the app, a drag from a cavity that holds a wire moves the wire ends there; Alt or Shift with the
+drag, or the Wire tool, adds a wire; the cavity shows `x2` when it holds two. A wire needs a `spec` part or a `gauge`:
 
 - `spec` is a native part reference, such as
   `{"library":"harness-basics","id":"wire-txl-20","revision":1}`. Its `harness-basics:gauge-awg`
@@ -416,7 +424,7 @@ reads: **Duplicate** makes your own copy in `harness-parts`.
 | Kind | Fields |
 |---|---|
 | `housing` | `family`, `cavities`, `rows`, `pitch_um`, `gender`, `sealing`, `mates`, `contacts` (terminal MPNs) |
-| `contact` | `family`, `stud_size`, `cross_section_min_milli`, `cross_section_max_milli` |
+| `contact` | `family`, `stud_size`, `cross_section_min_milli`, `cross_section_max_milli`, `max_wires` |
 | `accessory` | `accessory_kind` (default `seal`) |
 | `covering` | `covering_kind`, `inner_d_max_um`, `wall_um` |
 | `clip` | `bundle_min_um`, `bundle_max_um` |
@@ -585,7 +593,7 @@ sorted by severity, then location, so the report is the same each run.
 | Severity | Rules |
 | --- | --- |
 | error | `obsolete_part` (a plug's catalog part is obsolete), `open_end` (a non-spare wire end is open), `missing_mate` (the mated footprint is gone), `pin_map` (a cavity maps to a pad the footprint lacks), `duplicate_id` (two items share a designator), `net_mismatch` (a wire joins two different board nets) |
-| warning | `unresolved_part` (a plug's part is in no loaded library), `not_a_mate` (a housing that names its mates is mated with another header), `obsolete_part` (a deprecated part), `contact_range` (wire cross-section outside its contact's range), `seal_range` (wire OD outside its contact's seal range), `covering_fill` (fill above 1.0 or below 0.3), `clip_size` (bundle outside the clip range), `empty_cavity` (an empty, unplugged cavity on a sealed housing), `nc_cavity_wired` (a wire ends on a cavity marked not connected), `unknown_color` (a wire colour or stripe that is not a colour code such as `BK` or `GN/YE`, or a colour name) |
+| warning | `unresolved_part` (a plug's part is in no loaded library), `not_a_mate` (a housing that names its mates is mated with another header), `obsolete_part` (a deprecated part), `contact_range` (wire cross-section outside its contact's range; the wires of one cavity add up), `cavity_wires` (a cavity holds more wires than its terminal's `max_wires`, or more than 2 when none is stated), `seal_range` (wire OD outside its contact's seal range), `covering_fill` (fill above 1.0 or below 0.3), `clip_size` (bundle outside the clip range), `empty_cavity` (an empty, unplugged cavity on a sealed housing), `nc_cavity_wired` (a wire ends on a cavity marked not connected), `unknown_color` (a wire colour or stripe that is not a colour code such as `BK` or `GN/YE`, or a colour name) |
 | info | `pair_split` (a pair's wires take different segments), `bend_radius` (a node turn is tighter than the covering's minimum bend radius) |
 
 A contact set with `harness.set_cavity` `contact.part` (such as `contact-sealed-20`) gives the
@@ -603,11 +611,10 @@ An unknown item is refused with `harness.unknown_item`, an unknown variant with
 `harness.unknown_variant`, a used name with `harness.duplicate_variant`. Deleting an item drops
 it from every variant. A variant may also end a wire elsewhere than the full harness does:
 `harness.set_item` with `variant` and only `from` or `to` in `fields`, or `harness.move_connections`
-with `variant`, moves the wire end in that variant only. The cavity must be free in that variant,
-so a cavity whose wire the variant omits can take the end. The variant stores the moved ends in
+with `variant`, moves the wire end in that variant only. The cavity must not be plugged. The variant stores the moved ends in
 `ends` (wire UUID to `from` and `to`); an end moved back to where the full harness has it is
-dropped. The full harness and the other variants keep their ends, and an edit that would put two
-wires on one cavity of a variant is refused with `harness.cavity_in_use`, naming the variant.
+dropped. The full harness and the other variants keep their ends. Two wires on one cavity of a
+variant are allowed, as in the full harness; the check of that variant warns past the terminal.
 Bend points and positions are the one drawing of the harness, the same in every variant.
 In the Harness workspace a wire end dragged while a variant is shown is that variant's move. The status bar then
 says so (`W3 moved in Variant 1 only. The full harness keeps it on X3:1 - X2:2.`), the Wires card

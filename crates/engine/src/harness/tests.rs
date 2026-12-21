@@ -13,6 +13,7 @@ mod moves;
 mod outputs;
 mod release;
 mod section;
+mod shared_cavity;
 mod sheets;
 mod splice_ends;
 mod storage;

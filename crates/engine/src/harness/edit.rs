@@ -105,15 +105,10 @@ pub(super) fn endpoint(harness: &Harness, text: &str) -> Result<End, CommandErro
     Ok(End::Cavity { plug: plug.id, cavity: found.name.clone() })
 }
 
-/// Refuse when another wire already ends on the cavity `end`, or a cavity plug seals it.
-pub(super) fn check_free(harness: &Harness, end: &End, except: Option<Uuid>) -> Result<(), CommandError> {
+/// Refuse when a cavity plug seals the cavity `end`. A cavity that holds a wire takes another
+/// one (a double crimp, a jumper, a daisy chain); `harness.check` warns past what its terminal takes.
+pub(super) fn check_free(harness: &Harness, end: &End) -> Result<(), CommandError> {
     let End::Cavity { plug, cavity } = end else { return Ok(()) };
-    if let Some(wire) = harness.wire_on(*plug, cavity, except) {
-        return Err(refuse(
-            "harness.cavity_in_use",
-            format!("{} already holds wire {}; join two wires with a splice.", harness.end_text(end), wire.designator),
-        ));
-    }
     let plugged = harness.plugs.iter().find(|item| item.id == *plug).and_then(|item| item.cavity(Some(cavity))).is_some_and(|found| found.plugged);
     if plugged {
         return Err(refuse("harness.cavity_in_use", format!("{} is sealed by a cavity plug; unplug it first.", harness.end_text(end))));
@@ -222,8 +217,8 @@ fn new_wire(harness: &Harness, libraries: &Catalog, params: &Value) -> Result<Wi
     if from == to {
         return Err(refuse("harness.same_cavity", "A wire needs two different ends; at most one may be open.".into()));
     }
-    check_free(harness, &from, None)?;
-    check_free(harness, &to, None)?;
+    check_free(harness, &from)?;
+    check_free(harness, &to)?;
     let (spec, gauge, od_um) = if params["spec"].is_null() {
         let gauge = gauge(&params["gauge"]).ok_or_else(|| refuse("harness.missing_gauge", "Give a wire `spec` part or a `gauge`.".into()))?;
         (ItemPart::default(), gauge, None)
@@ -430,7 +425,7 @@ fn set_wire(harness: &Harness, libraries: &Catalog, mut wire: Wire, fields: &Map
             "from" | "to" => {
                 let end =
                     endpoint(harness, value.as_str().ok_or_else(|| CommandError::InvalidParams(format!("Field {name} must be an endpoint.")))?)?;
-                check_free(harness, &end, Some(wire.id))?;
+                check_free(harness, &end)?;
                 if name == "from" {
                     wire.from = end
                 } else {
@@ -1718,7 +1713,12 @@ impl Session {
             let lengths = harness.as_ref().map(super::geometry::lengths);
             let segments = harness.as_ref().map(super::geometry::fit);
             let signals = harness.as_ref().map(super::wiring::signal_rows);
-            return Ok(json!({"revision":self.revision(),"harness":harness,"lengths":lengths,"segments":segments,"signals":signals}));
+            let shared: Option<Vec<Value>> = harness
+                .as_ref()
+                .map(|harness| harness.shared_cavities().into_iter().map(|(endpoint, wires)| json!({"endpoint":endpoint,"wires":wires})).collect());
+            return Ok(
+                json!({"revision":self.revision(),"harness":harness,"lengths":lengths,"segments":segments,"signals":signals,"shared_cavities":shared}),
+            );
         }
         let harnesses: Vec<_> = project
             .harnesses()

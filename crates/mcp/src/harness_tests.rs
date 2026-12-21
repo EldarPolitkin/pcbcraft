@@ -118,9 +118,9 @@ fn harness_add_plug_and_wire_share_live_and_headless_behavior() {
     let inspected = live(&mut editor, INSPECT, json!({"harness":"Cable A"}));
     assert_eq!(match_items(inspected.clone()), match_items(headless(&mut backend, INSPECT, json!({"harness":"Cable A"}))));
     assert_eq!(inspected["harness"]["wires"][0]["gauge"], json!({"awg":20}));
-    let busy = json!({"command":ADD_WIRE,"inspect":false,"params":{"harness":"Cable A","from":"X1:6","to":"X1:1","gauge":20,"expected_revision":editor.session.revision()}});
+    let busy = json!({"command":ADD_WIRE,"inspect":false,"params":{"harness":"Cable A","from":"X1:6","to":"X1:6","gauge":20,"expected_revision":editor.session.revision()}});
     let refusal = call_editor(&mut editor, &json!({"method":"engine.execute","params":busy})).unwrap_err().to_string();
-    assert!(refusal.contains("harness.cavity_in_use"), "{refusal}");
+    assert!(refusal.contains("harness.same_cavity"), "{refusal}");
     call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
     assert!(live(&mut editor, INSPECT, json!({"harness":"Cable A"}))["harness"]["wires"][0].get("net").is_none(), "one set_item is one undo step");
 }
@@ -267,7 +267,7 @@ fn harness_check_share_live_and_headless_behavior() {
     let report = live(&mut editor, CHECK, json!({"harness":"Lead"}));
     let other = headless(&mut backend, CHECK, json!({"harness":"Lead"}));
     assert_eq!((&report["findings"], &report["counts"]), (&other["findings"], &other["counts"]));
-    assert_eq!(report["rules"], 17);
+    assert_eq!(report["rules"], 18);
     assert_eq!(report["counts"]["error"], 1, "{report}");
     assert_eq!(report["findings"][0]["code"], "open_end");
     assert_eq!(report["findings"][0]["location"], "X1:1");
