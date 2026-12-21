@@ -1524,7 +1524,7 @@ impl PcbApp {
             let canvas_rect = egui::Rect::from_min_max(pane.min, egui::pos2(pane.right(), (pane.bottom() - strip_height).max(pane.top())));
             // The cards float over the canvas, as on the Schematic canvas.
             let browser_rect = if browser_open {
-                let (rect, pick) = browser::show(ui, id, canvas_rect, &mut browser, &rows, Some(harness), &chosen);
+                let (rect, pick) = browser::show(ui, id, canvas_rect, &mut browser, &rows, Some(harness), variant.as_deref(), &chosen);
                 browser_pick = pick;
                 rect
             } else {
@@ -1891,6 +1891,12 @@ impl PcbApp {
         let mut edit_harness = None;
         match browser_pick {
             Some(browser::Pick::Harness(harness)) => clicked = Some(harness),
+            // The same path as the ribbon's variant list.
+            Some(browser::Pick::Variant(variant)) => {
+                if let Some(state) = self.views.view_mut(id).and_then(|view| view.harness.as_mut()) {
+                    state.show_variant(variant);
+                }
+            }
             Some(browser::Pick::Items(items, frame)) => selected_rows = Some((items, frame)),
             Some(browser::Pick::Edit(harness, rename)) => {
                 clicked = (selected != Some(harness)).then_some(harness);

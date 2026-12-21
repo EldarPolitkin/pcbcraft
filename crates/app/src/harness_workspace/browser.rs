@@ -1,7 +1,8 @@
 //! The Harness Browser: the Schematic Browser's card and rows, listing the project's harnesses
-//! and, under the shown one, its plugs and terminals, wires, inline parts (the diodes and
-//! resistors on its wires, with their value), cables, splices and nets. A row click selects the
-//! item; the selected item's row is lit. A right click on an inline part opens its canvas menu. The search field keeps the rows that
+//! and, under the shown one, its variants (while it has one), plugs and terminals, wires, inline
+//! parts (the diodes and resistors on its wires, with their value), cables, splices and nets. A
+//! row click selects the item; the selected item's row is lit. A variant's row shows that build,
+//! as the ribbon's variant list does, and the row of the build shown is lit. A right click on an inline part opens its canvas menu. The search field keeps the rows that
 //! match. Rows publish `browser:<view>:<kind>:<name>`, as the project Browser's rows do.
 use egui::{Rect, Ui};
 use pcbcraft_chrome::workspace::{self, ToolIcon, TreeIcon, TreeRow};
@@ -25,6 +26,8 @@ pub(super) struct State {
 pub(super) enum Pick {
     /// Show this harness.
     Harness(Uuid),
+    /// Show this variant of the shown harness, `None` for the full harness.
+    Variant(Option<String>),
     /// Select these items, the first as the selection; `true` for a double click, which frames it.
     Items(Vec<Uuid>, bool),
     /// A row of a harness's right-click menu: rename it or show its Properties (true puts the
@@ -150,7 +153,15 @@ fn branches(harness: &Harness, search: &str) -> Vec<Branch> {
             (format!("net:{net}"), named(net, &wire_count(on_net.len())), format!("Net {net}"), String::new(), on_net)
         })
         .collect();
+    // The builds, while the harness has a variant: the full harness, then each variant.
+    let full = ("variant-full".to_owned(), "Full harness".to_owned(), "Full harness variant".to_owned(), String::new(), Vec::new());
+    let variants = harness
+        .variants
+        .iter()
+        .map(|variant| (format!("variant:{}", variant.name), variant.name.clone(), format!("Variant {}", variant.name), String::new(), Vec::new()));
+    let variants = std::iter::once(full).chain(variants).filter(|_| !harness.variants.is_empty()).collect();
     let mut found = vec![
+        Branch { key: "variants", title: "Variants", icon: ToolIcon::Harness("variant"), rows: variants },
         Branch { key: "plugs", title: "Plugs and terminals", icon: ToolIcon::Harness("plug"), rows: plugs },
         Branch { key: "wires", title: "Wires", icon: ToolIcon::Harness("wire"), rows: wires },
         Branch { key: "inlines", title: "Inline parts", icon: ToolIcon::Harness("resistor"), rows: inlines },
@@ -167,8 +178,10 @@ fn branches(harness: &Harness, search: &str) -> Vec<Branch> {
 }
 
 /// Float the Browser card at the top left of `area` and return its rect and the row clicked.
-/// `harnesses` are the project's harnesses by name, `shown` the one the pane shows, and `chosen`
-/// the selected items, whose rows are lit.
+/// `harnesses` are the project's harnesses by name, `shown` the one the pane shows, `variant` the
+/// build of it shown (`None` for the full harness), and `chosen` the selected items, whose rows
+/// are lit.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     ui: &Ui,
     view: crate::ViewId,
@@ -176,6 +189,7 @@ pub(super) fn show(
     state: &mut State,
     harnesses: &[(Uuid, String)],
     shown: Option<&Harness>,
+    variant: Option<&str>,
     chosen: &[Uuid],
 ) -> (Rect, Option<Pick>) {
     let mut pick = None;
@@ -224,7 +238,9 @@ pub(super) fn show(
                 for branch in branches(harness, &state.search) {
                     let folded = state.search.trim().is_empty() && state.folded.contains(branch.key);
                     let key = handle(branch.key);
-                    let title = format!("{} ({})", branch.title, branch.rows.len());
+                    // The full harness is no variant: it is not in the Variants count.
+                    let count = branch.rows.iter().filter(|row| row.0 != "variant-full").count();
+                    let title = format!("{} ({count})", branch.title);
                     let row = TreeRow {
                         depth: 1,
                         fold: Some(!folded),
@@ -242,6 +258,18 @@ pub(super) fn show(
                         continue;
                     }
                     for (key, label, access, tip, items) in &branch.rows {
+                        if branch.key == "variants" {
+                            // A build's row: lit while it is the build shown, and a click shows it.
+                            let build = key.strip_prefix("variant:");
+                            let key = handle(key);
+                            let icon = Some(TreeIcon::Tool(branch.icon));
+                            let row =
+                                TreeRow { depth: 2, fold: None, icon, label, accessibility_label: Some(access), tip, selected: build == variant };
+                            if workspace::browser_row(ui, ui.make_persistent_id(&key), &row, Some(key.clone())).clicked && build != variant {
+                                pick = Some(Pick::Variant(build.map(str::to_owned)));
+                            }
+                            continue;
+                        }
                         let key = handle(key);
                         let row = TreeRow {
                             depth: 2,

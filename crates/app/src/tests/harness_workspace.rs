@@ -896,6 +896,50 @@ fn a_wire_moved_in_a_variant_is_there_after_a_variant_switch() {
 }
 
 #[test]
+fn browser_lists_the_variants_and_a_row_click_shows_the_build() {
+    let mut plain = x1_t1();
+    let view = plain.state().views.active.id().0;
+    assert!(handles(&mut plain, &format!("browser:{view}:variant")).is_empty(), "no Variants branch without a variant");
+    let mut h = two_variants();
+    let view = h.state().views.active.id().0;
+    let row = |name: &str| format!("browser:{view}:{name}");
+    let lit = |h: &Harness<'_, PcbApp>| ["Full harness variant", "Variant Variant 1", "Variant Variant 2"].map(|name| row_selected(h, name));
+    let rows = handles(&mut h, &row("variant"));
+    for name in ["variants", "variant-full", "variant:Variant 1", "variant:Variant 2"] {
+        assert!(rows.contains(&row(name)), "{name} missing from {rows:?}");
+    }
+    assert_eq!(lit(&h), [Some(true), Some(false), Some(false)], "the full harness is the build shown");
+    // A row click shows that build: no edit, the canvas and the table drop the omitted wire.
+    let revision = h.state().session.revision();
+    live_click(&mut h, &row("variant:Variant 2"));
+    h.run();
+    assert_eq!(pane(&h)["variant"], "Variant 2");
+    assert_eq!(h.state().session.revision(), revision, "showing a build is no edit");
+    assert_eq!(handles(&mut h, "harness.table.row."), ["harness.table.row.W2"]);
+    assert_eq!(handles(&mut h, "harness.canvas.wire."), ["harness.canvas.wire.W2"]);
+    assert_eq!(lit(&h), [Some(false), Some(false), Some(true)]);
+    // The ribbon list follows the Browser, and the Browser follows the ribbon list.
+    live_click(&mut h, "tab:View");
+    click_fresh(&mut h, "harness.variant");
+    assert_eq!(row_selected(&h, "Variant 2"), Some(true), "the ribbon list shows the Browser's choice");
+    click_fresh(&mut h, "harness.variant.Variant 1");
+    h.run();
+    assert_eq!(lit(&h), [Some(false), Some(true), Some(false)]);
+    live_click(&mut h, &row("variant-full"));
+    h.run();
+    assert_eq!(pane(&h)["variant"], Value::Null);
+    assert_eq!(handles(&mut h, "harness.table.row."), ["harness.table.row.W1", "harness.table.row.W2"]);
+    assert_eq!(lit(&h), [Some(true), Some(false), Some(false)]);
+    // The search field keeps the variants that match.
+    type_into(&mut h, "Search harness", "variant 1");
+    assert_eq!(handles(&mut h, &row("variant:")), [row("variant:Variant 1")]);
+    assert!(handles(&mut h, &row("variant-full")).is_empty());
+    type_into(&mut h, "Search harness", "full");
+    assert!(handles(&mut h, &row("variant:")).is_empty());
+    assert_eq!(handles(&mut h, &row("variant-full")), [row("variant-full")]);
+}
+
+#[test]
 fn a_layout_bend_point_added_in_a_variant_is_there_in_every_build() {
     let mut h = two_wire_segment();
     harness_edit(&mut h, "harness.add_variant", json!({"name":"Variant 1","omit":["W2"]}));
