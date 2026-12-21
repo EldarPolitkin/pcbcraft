@@ -610,7 +610,7 @@ dropped. The full harness and the other variants keep their ends, and an edit th
 wires on one cavity of a variant is refused with `harness.cavity_in_use`, naming the variant.
 Bend points and positions are the one drawing of the harness, the same in every variant.
 In the Harness workspace a wire end dragged while a variant is shown is that variant's move. In the Harness workspace, **View > Variant > New variant** adds a variant
-that omits the selected items, and the **Variant** list beside it in the ribbon (`harness.variant`) picks the build shown.
+that omits the selected items, and the **Variant** list beside it in the ribbon (`harness.variant`) picks the build shown. The Browser lists the same builds in its **Variants** branch (`browser:<view>:variant-full`, `browser:<view>:variant:<name>`): a row click shows that build and the row of the build shown is lit.
 
 ## Release
 
@@ -661,7 +661,7 @@ The Harness pane is laid out as the Schematic pane is. The canvas fills the pane
 
 | Part | What it does | Handles |
 |---|---|---|
-| Browser (left card) | Lists the harnesses and, under the shown one, plugs and terminals, wires, inline parts (each diode and resistor with its value and its wire, `browser:<view>:inline:<designator>`; a right click opens its canvas menu), cables, splices and nets. A row click selects the item and, on a zoomed canvas, brings it to the middle; a double click fills the view with it. The selected item's row is lit. The search field keeps the rows that match. | `browser:<view>:harness:<name>`, `:plugs`, `:plug:<X1>`, `:wires`, `:wire:<W1>`, `:cables`, `:cable:<C1>`, `:splices`, `:splice:<S1>`, `:nets`, `:net:<name>`, `:collapse`, `field:Search harness` |
+| Browser (left card) | Lists the harnesses and, under the shown one, its variants (while it has one), plugs and terminals, wires, inline parts (each diode and resistor with its value and its wire, `browser:<view>:inline:<designator>`; a right click opens its canvas menu), cables, splices and nets. A row click selects the item and, on a zoomed canvas, brings it to the middle; a double click fills the view with it. The selected item's row is lit. The search field keeps the rows that match. | `browser:<view>:harness:<name>`, `:plugs`, `:plug:<X1>`, `:wires`, `:wire:<W1>`, `:cables`, `:cable:<C1>`, `:splices`, `:splice:<S1>`, `:nets`, `:net:<name>`, `:collapse`, `field:Search harness` |
 | Properties (right card) | Shows the selected item's fields. A field commits when it loses focus, as one `harness.set_item` with that field: one undo step. A refusal shows in the status bar. | `harness.properties.<field>` |
 | Navigation bar (bottom of the canvas) | The Schematic bar: zoom out, zoom in, Fit, zoom to selection. | `canvas_navigation:<view>:zoom_out`, `:zoom_in`, `:fit`, `:zoom_selection` |
 | Status bar (right end) | The grid spacing and snap menu, the zoom in percent of Fit, and the pointer position, in millimetres. | |
