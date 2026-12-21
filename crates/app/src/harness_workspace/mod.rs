@@ -830,10 +830,31 @@ impl PcbApp {
         {
             params["variant"] = json!(variant);
         }
+        let moved_in = params["variant"].as_str().map(str::to_owned);
+        let own = |app: &Self| {
+            let found = app.session.project().and_then(|project| project.harness(harness));
+            found.zip(moved_in.as_deref()).and_then(|(found, name)| found.variant(name)).map(|variant| variant.ends.clone()).unwrap_or_default()
+        };
+        let before = own(self);
         params["harness"] = json!(harness);
         params["expected_revision"] = json!(self.session.revision());
         if let Some(error) = self.run_project_command(command, &params, None) {
             self.message = Some(plain(&error.to_string()));
+        } else if let Some(name) = &moved_in
+            && let Some(full) = self.session.project().and_then(|project| project.harness(harness))
+        {
+            // Say whose move it was: the full harness and the other variants keep their ends.
+            let after = own(self);
+            let wire = full.wires.iter().find(|wire| before.get(&wire.id) != after.get(&wire.id));
+            self.file_notice = wire.map(|wire| match after.get(&wire.id) {
+                Some(_) => format!(
+                    "{} moved in {name} only. The full harness keeps it on {} - {}.",
+                    wire.designator,
+                    full.end_text(&wire.from),
+                    full.end_text(&wire.to)
+                ),
+                None => format!("{} is back where the full harness has it.", wire.designator),
+            });
         }
     }
 
@@ -1556,7 +1577,7 @@ impl PcbApp {
                         pcbcraft_chrome::automation::publish(ui, &section.response, "harness.properties.tool");
                         ui.separator();
                     }
-                    commit = props::body(ui, harness, selection, marked, &mut props_draft, &connectors, &wire_types);
+                    commit = props::body(ui, harness, selection, marked, &mut props_draft, &connectors, &wire_types, variant.as_deref());
                 });
                 props_toggle = toggle;
                 rect
@@ -1608,7 +1629,7 @@ impl PcbApp {
                 let key = egui::Id::unique(("harness_wires", id.0));
                 let mut picked = None;
                 let (rect, toggle) = panels[ROUTER].show_in_slot(ui, key, "Wires", canvas_rect, dock, table_collapsed, |ui| {
-                    picked = tables::show(ui, harness, self.session.libraries(), &chosen);
+                    picked = tables::show(ui, harness, variant.as_deref(), self.session.libraries(), &chosen);
                 });
                 (table_action, fold_table) = (picked, toggle);
                 rect
@@ -2053,7 +2074,7 @@ fn plain(error: &str) -> String {
         Some(("harness.pin_map_mismatch", text)) => {
             format!("{} Pick the pad of each cavity in Properties, then press Mate.", text.replace("; give a pin_map.", "."))
         }
-        Some(("harness.unknown_cavity" | "harness.unknown_pad", text)) => text.to_owned(),
+        Some(("harness.unknown_cavity" | "harness.unknown_pad" | "harness.cavity_in_use", text)) => text.to_owned(),
         _ => error.to_owned(),
     }
 }

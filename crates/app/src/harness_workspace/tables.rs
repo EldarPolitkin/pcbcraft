@@ -114,7 +114,9 @@ fn color_cell(ui: &mut Ui, wire: &Wire) -> Option<Action> {
 }
 
 /// Paint the from-to table of `harness` and return the person's action, if any.
-pub(super) fn show(ui: &mut Ui, harness: &Harness, libraries: &Catalog, chosen: &[Uuid]) -> Option<Action> {
+pub(super) fn show(ui: &mut Ui, harness: &Harness, variant: Option<&str>, libraries: &Catalog, chosen: &[Uuid]) -> Option<Action> {
+    // The wire ends that are the shown variant's own: marked, so a move made in a variant reads as such.
+    let own = variant.and_then(|name| harness.variant(name)).map(|found| (&found.name, &found.ends));
     let mut action = None;
     // The Wires card scrolls the rows; a narrow card scrolls the columns here.
     egui::ScrollArea::horizontal().id_salt("harness_from_to").auto_shrink([false, true]).show(ui, |ui| {
@@ -135,8 +137,20 @@ pub(super) fn show(ui: &mut Ui, harness: &Harness, libraries: &Catalog, chosen: 
                     let adding = ui.input(|input| input.modifiers.command || input.modifiers.ctrl || input.modifiers.shift);
                     action = Some(if adding { Action::Toggle(wire.id) } else { Action::Select(Some(wire.id)) });
                 }
-                ui.label(harness.end_text(&wire.from));
-                ui.label(harness.end_text(&wire.to));
+                let ends = own.and_then(|(name, ends)| Some((name, ends.get(&wire.id)?)));
+                for (side, end, mine) in
+                    [("from", &wire.from, ends.map(|(_, e)| e.from.is_some())), ("to", &wire.to, ends.map(|(_, e)| e.to.is_some()))]
+                {
+                    match ends.filter(|_| mine == Some(true)) {
+                        Some((name, _)) => {
+                            let color = pcbcraft_chrome::Tokens::get().accent;
+                            let cell = ui.label(RichText::new(format!("{} •", harness.end_text(end))).color(color));
+                            pcbcraft_chrome::automation::publish(ui, &cell, format!("harness.table.own.{}.{side}", wire.designator));
+                            cell.on_hover_text(format!("Only in {name}. The full harness and the other variants end this wire elsewhere."));
+                        }
+                        None => _ = ui.label(harness.end_text(end)),
+                    }
+                }
                 ui.label(wire.gauge.to_string());
                 if let Some(picked) = color_cell(ui, wire) {
                     action = Some(picked);

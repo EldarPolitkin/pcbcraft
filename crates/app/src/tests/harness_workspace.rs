@@ -967,6 +967,55 @@ fn a_layout_bend_point_added_in_a_variant_is_there_in_every_build() {
     assert!(inspected(&mut h)["segments"][0].get("waypoints").is_none(), "one undo step per bend edit");
 }
 
+/// What a hand does to move a wire (odoo#6163): it grabs the wire where it meets the cavity, or by
+/// its body, or picks another end in Properties. `Variant 1` omits nothing, as a first variant does.
+#[test]
+fn a_wire_grabbed_at_its_cavity_or_by_its_body_moves_in_a_variant() {
+    let mut h = x1_t1();
+    harness_edit(&mut h, "harness.add_wire", json!({"from":"X1:6","to":"T1","gauge":20}));
+    harness_edit(&mut h, "harness.add_variant", json!({"name":"Variant 1"}));
+    // Tall enough for every field of a wire to show without scrolling the card.
+    h.set_size(egui::vec2(1400.0, 1100.0));
+    h.run();
+    show_variant(&mut h, Some("Variant 1"));
+    live_click(&mut h, "tab:Capture");
+    let revision = h.state().session.revision();
+    // The wire end grabbed at its cavity and dropped on a free cavity: the wire moves, no new wire.
+    let (from, to) = (center(&mut h, "harness.canvas.cavity.X1.6"), center(&mut h, "harness.canvas.cavity.X1.3"));
+    drag(&mut h, from, to, json!({}));
+    assert_eq!(wire_in(&mut h, "W1", Some("Variant 1"))["from"]["cavity"]["cavity"], "3", "{:?}", h.state().message);
+    assert_eq!((wires(&mut h).len(), h.state().session.revision()), (1, revision + 1), "one move, one revision, no second wire");
+    assert_eq!(wire_in(&mut h, "W1", None)["from"]["cavity"]["cavity"], "6", "the full harness keeps W1 on X1:6");
+    // The pane says whose move it was, and marks the end as the variant's own.
+    let said = format!("{:?}", h.state().file_notice);
+    assert!(said.contains("Variant 1") && said.contains("X1:6"), "{said}");
+    h.run();
+    assert_eq!(handles(&mut h, "harness.table.own."), ["harness.table.own.W1.from"]);
+    // The wire grabbed by its body and dragged: a bend point there, the drawing of every build.
+    click_fresh(&mut h, "harness.canvas.wire.W1");
+    let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.canvas.end.W1.from"), center(&mut h, "harness.canvas.end.W1.to"));
+    let grab = (x1 + (x2 - x1) * 0.35, y1 + (y2 - y1) * 0.35);
+    drag(&mut h, grab, (grab.0, grab.1 + 60.0), json!({}));
+    assert_eq!(wire_in(&mut h, "W1", None)["waypoints"].as_array().map(Vec::len), Some(1), "{:?}", h.state().message);
+    assert_eq!(h.state().session.revision(), revision + 2, "one body drag is one revision");
+    // Properties: From lists the free cavities; a pick moves the end in this build.
+    live_click(&mut h, "tab:View");
+    live_click(&mut h, "toolbar:Panels:Properties");
+    live_click(&mut h, "tab:Capture");
+    click_fresh(&mut h, "harness.table.row.W1");
+    click_fresh(&mut h, "harness.properties.from");
+    live_click(&mut h, "harness.properties.from:X1:8");
+    assert_eq!(wire_in(&mut h, "W1", Some("Variant 1"))["from"]["cavity"]["cavity"], "8", "{:?}", h.state().message);
+    assert_eq!(wire_in(&mut h, "W1", None)["from"]["cavity"]["cavity"], "6");
+    // Full harness and back: the end and the bend are still there; the full harness has no mark.
+    show_variant(&mut h, None);
+    assert!(handles(&mut h, "harness.table.own.").is_empty());
+    show_variant(&mut h, Some("Variant 1"));
+    let w1 = wire_in(&mut h, "W1", Some("Variant 1"));
+    assert_eq!((&w1["from"]["cavity"]["cavity"], w1["waypoints"].as_array().map(Vec::len)), (&json!("8"), Some(1)));
+    assert_eq!(handles(&mut h, "harness.table.own."), ["harness.table.own.W1.from"]);
+}
+
 #[test]
 fn release_dialog_blocked_by_errors() {
     let mut h = x1_t1();
@@ -1335,6 +1384,31 @@ fn right_click_splits_a_segment_and_delete_merges_it_back() {
     assert_eq!(shown["segments"][0]["length"]["nominal_um"], 1_000_000);
     command(&mut h, "edit.undo", json!({})).unwrap();
     assert_eq!(inspected(&mut h)["segments"].as_array().map(Vec::len), Some(2), "one merge is one undo step");
+}
+
+/// A double click by hand is two clicks in two frames: the first selects the segment (odoo#6163).
+/// In the shipped app its cross-section card then moves the drawing under the pointer; this test
+/// window does not move it, so the test only guards the two-frame path.
+#[test]
+fn a_double_click_made_of_two_clicks_bends_a_layout_segment() {
+    let mut h = two_wire_segment();
+    harness_edit(&mut h, "harness.set_item", json!({"item":"N2","fields":{"position":[1_000_000,300_000]}}));
+    h.set_size(egui::vec2(1280.0, 800.0));
+    h.run();
+    live_click(&mut h, "tab:Layout");
+    let ((x1, y1), (x2, y2)) = (center(&mut h, "harness.layout.node.N1"), center(&mut h, "harness.layout.node.N2"));
+    let pos = egui::pos2((x1 + (x2 - x1) * 0.3) as f32, (y1 + (y2 - y1) * 0.3) as f32);
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    // A test frame is 0.25 s and a double click allows 0.3 s: press, then release and press, then release.
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for events in [vec![button(true)], vec![button(false), button(true)], vec![button(false)]] {
+        h.input_mut().events.extend(events);
+        h.step();
+    }
+    pump(&mut h);
+    let bends = inspected(&mut h)["segments"][0]["waypoints"].clone();
+    assert_eq!(bends.as_array().map(Vec::len), Some(1), "{bends}: {:?}", h.state().message);
 }
 
 #[test]

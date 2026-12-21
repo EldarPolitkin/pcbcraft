@@ -654,14 +654,21 @@ pub(super) fn show(
     let view = overlay.view;
     let t = pcbcraft_chrome::Tokens::get();
     // The whole visible canvas takes the background clicks, at any zoom and pan.
-    let background = ui.interact(ui.clip_rect(), ui.scope_id().with("harness_canvas"), Sense::click());
+    let background = ui.interact(ui.clip_rect(), ui.scope_id().with("harness_canvas"), Sense::click_and_drag());
     pcbcraft_chrome::automation::publish(ui, &background, "harness.canvas.background");
-    // The cavity a drag started on (`X1:6`), kept across frames; Ctrl moves its wires instead.
+    // The cavity a drag started on (`X1:6`), kept across frames. A cavity that holds a wire is
+    // the grip of that wire's end: its drag moves the wire. So does Ctrl with any cavity.
     let drag_key = ui.scope_id().with("harness_cavity_drag");
     let dragging = ui.data(|data| data.get_temp::<String>(drag_key));
-    let moving = dragging.as_ref().filter(|_| ui.input(|input| input.modifiers.command || input.modifiers.ctrl)).and_then(|source| {
+    let ctrl = ui.input(|input| input.modifiers.command || input.modifiers.ctrl);
+    let moving = dragging.as_ref().and_then(|source| {
         let (plug, cavity) = source.split_once(':')?;
-        Some((harness.plug(plug)?.id, cavity.to_owned()))
+        let end = End::Cavity { plug: harness.plug(plug)?.id, cavity: cavity.to_owned() };
+        let held = harness.wires.iter().any(|wire| wire.from == end || wire.to == end);
+        match end {
+            End::Cavity { plug, cavity } if ctrl || held => Some((plug, cavity)),
+            _ => None,
+        }
     });
     let time = ui.input(|input| input.time) as f32;
     let painter = ui.painter().clone();
@@ -764,7 +771,7 @@ pub(super) fn show(
     for (wire, line, open) in runs {
         let selected = chosen.contains(&wire.id) || traced.contains(&wire.designator) || overlay.lit.contains(&wire.id);
         let width = if selected { 6.0 } else { 3.5 };
-        // While a Ctrl-drag moves a cavity's wires, those run with dots and the rest dim.
+        // While a drag moves a cavity's wires, those run with dots and the rest dim.
         let moved = moving.as_ref().map(|(plug, cavity)| {
             [&wire.from, &wire.to].into_iter().any(|end| matches!(end, End::Cavity { plug: p, cavity: c } if p == plug && c == cavity))
         });
@@ -1142,7 +1149,13 @@ pub(super) fn show(
                 let target = super::camera::local(ui, end).and_then(&endpoint_at);
                 if let Some(target) = target.filter(|target| *target != endpoint) {
                     ui.data_mut(|data| data.remove::<String>(paste_key));
-                    action = Some(if ctrl { Action::MoveConnections(endpoint.clone(), target) } else { Action::Connect(endpoint.clone(), target) });
+                    // A cavity holds one wire, so a drag from a wired cavity can only mean: move that wire.
+                    let held = wired.contains(cavity.name.as_str());
+                    action = Some(if ctrl || held {
+                        Action::MoveConnections(endpoint.clone(), target)
+                    } else {
+                        Action::Connect(endpoint.clone(), target)
+                    });
                 }
             }
             if response.clicked() {
@@ -1329,6 +1342,39 @@ pub(super) fn show(
         let mut points = wire.waypoints.clone();
         points.insert(if points.is_empty() { 0 } else { piece.min(points.len()) }, to_um(area.min, pointer));
         action = Some(Action::Waypoints(wire.id, points));
+    }
+    // A wire dragged by its body gets a bend point where it was grabbed, dropped where the drag ends.
+    let body_key = ui.scope_id().with("harness_wire_body_drag");
+    if background.drag_started()
+        && let Some(press) = super::camera::local(ui, ui.input(|input| input.pointer.press_origin()))
+        && let Some((id, piece)) = curves
+            .iter()
+            .map(|(id, line)| (*id, closest_piece(press, line)))
+            .filter(|(_, (_, d))| *d <= WIRE_PICK)
+            .min_by(|a, b| a.1.1.total_cmp(&b.1.1))
+            .map(|(id, (piece, _))| (id, piece))
+    {
+        ui.data_mut(|data| data.insert_temp(body_key, (id, piece, press)));
+    }
+    if let Some((id, piece, press)) = ui.data(|data| data.get_temp::<(Uuid, usize, Pos2)>(body_key)) {
+        if background.dragged()
+            && let Some(pointer) = background.interact_pointer_pos()
+        {
+            painter.add(egui::Shape::dashed_line(&[press, pointer], Stroke::new(1.5, t.accent), 6.0, 4.0));
+            painter.rect_filled(Rect::from_center_size(pointer, vec2(8.0, 8.0)), 1.0, t.accent);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if background.drag_stopped() {
+            ui.data_mut(|data| data.remove::<(Uuid, usize, Pos2)>(body_key));
+            if action.is_none()
+                && let Some(end) = super::camera::local(ui, ui.input(|input| input.pointer.latest_pos()))
+                && let Some(wire) = harness.wires.iter().find(|wire| wire.id == id)
+            {
+                let mut points = wire.waypoints.clone();
+                points.insert(if points.is_empty() { 0 } else { piece.min(points.len()) }, to_um(area.min, end));
+                action = Some(Action::Waypoints(wire.id, points));
+            }
+        }
     }
     if action.is_none()
         && background.clicked()

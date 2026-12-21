@@ -609,7 +609,10 @@ so a cavity whose wire the variant omits can take the end. The variant stores th
 dropped. The full harness and the other variants keep their ends, and an edit that would put two
 wires on one cavity of a variant is refused with `harness.cavity_in_use`, naming the variant.
 Bend points and positions are the one drawing of the harness, the same in every variant.
-In the Harness workspace a wire end dragged while a variant is shown is that variant's move. In the Harness workspace, **View > Variant > New variant** adds a variant
+In the Harness workspace a wire end dragged while a variant is shown is that variant's move. The status bar then
+says so (`W3 moved in Variant 1 only. The full harness keeps it on X3:1 - X2:2.`), the Wires card
+shows that end in the accent colour with a dot (`harness.table.own.<wire>.<from|to>`), and the
+Properties card writes **Only in Variant 1** under it. In the Harness workspace, **View > Variant > New variant** adds a variant
 that omits the selected items, and the **Variant** list beside it in the ribbon (`harness.variant`) picks the build shown. The Browser lists the same builds in its **Variants** branch (`browser:<view>:variant-full`, `browser:<view>:variant:<name>`): a row click shows that build and the row of the build shown is lit.
 
 ## Release
@@ -765,6 +768,15 @@ The view toggles are icon buttons in the bottom bar, beside the zoom buttons
 (`harness.view.<name>`); the tooltip names the view, its state and its key. Dashes mean a spare
 wire only. With **Unrouted** on, a wire not yet routed on the layout keeps its solid line and gets
 a hollow diamond after its name (`harness.canvas.unrouted.<wire>`).
+
+A wire moves in three ways, each one undo step. A drag of the cavity it ends on, dropped on a free
+cavity or a splice, moves that end there (`harness.move_connections`; a cavity with no wire starts a
+new wire instead, and Ctrl moves in both cases). A drag of the blue handle of a selected wire does
+the same for one end (`harness.set_item`). The **From** and **To** rows of the Properties card
+(`harness.properties.from`, `harness.properties.to`) list the free cavities and the splices of the
+build shown. A drag of the wire's body adds a bend point where it was grabbed and drops it where
+the drag ends (`harness.set_waypoints`); a double click adds one in place. On the layout a drag
+along a segment marks a range, so a segment bends by a double click or by its menu.
 
 A plug card drags by its title and a splice by its dot; the drop is one `harness.set_item`
 (`position`). **Auto place** in the plug menu clears it. On the layout, a node dragged to an empty

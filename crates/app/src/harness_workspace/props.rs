@@ -276,11 +276,12 @@ pub(super) fn body(
     draft: &mut Draft,
     headers: &[Header],
     types: &[super::wire_specs::Spec],
+    variant: Option<&str>,
 ) -> Option<Commit> {
     properties::inspector_body(ui);
     // One label column as wide as the widest label, up to half the card, so every label reads in full.
     let widest = ui.available_width() / 2.0;
-    properties::label_column(ui, widest, |ui| rows(ui, harness, selection, marked, draft, headers, types))
+    properties::label_column(ui, widest, |ui| rows(ui, harness, selection, marked, draft, headers, types, variant))
 }
 
 /// The rows of [`body`].
@@ -292,6 +293,7 @@ fn rows(
     draft: &mut Draft,
     headers: &[Header],
     types: &[super::wire_specs::Spec],
+    variant: Option<&str>,
 ) -> Option<Commit> {
     if draft.item != selection {
         let mate = draft.mate.take().filter(|mate| Some(mate.plug) == selection);
@@ -389,6 +391,32 @@ fn rows(
         properties::group(ui, "Wire", |ui| {
             if let Some(text) = edit(ui, draft, "designator", "Designator", &wire.designator) {
                 commit = Some(Commit::Set(reference.clone(), json!({"designator": text})));
+            }
+            // From and To: the free cavities and the splices of the build shown. A pick moves that end.
+            let free = |plug: &pcbcraft_engine::harness::model::Plug, cavity: &pcbcraft_engine::harness::model::Cavity| {
+                !cavity.plugged && harness.wire_on(plug.id, &cavity.name, Some(wire.id)).is_none()
+            };
+            let places: Vec<String> = harness
+                .plugs
+                .iter()
+                .flat_map(|plug| {
+                    plug.cavities.iter().filter(move |cavity| free(plug, cavity)).map(move |cavity| format!("{}:{}", plug.designator, cavity.name))
+                })
+                .chain(harness.splices.iter().map(|splice| splice.designator.clone()))
+                .collect();
+            let mut options = vec![("open", "Not connected".to_owned())];
+            options.extend(places.iter().map(|place| (place.as_str(), place.clone())));
+            let own = variant.and_then(|name| harness.variant(name)).and_then(|found| Some((&found.name, found.ends.get(&wire.id)?)));
+            for (field, label, end, mine) in [
+                ("from", "From", &wire.from, own.is_some_and(|(_, e)| e.from.is_some())),
+                ("to", "To", &wire.to, own.is_some_and(|(_, e)| e.to.is_some())),
+            ] {
+                if let Some(place) = choose(ui, field, label, &harness.end_text(end), &options) {
+                    commit = Some(Commit::Set(reference.clone(), json!({ field: place })));
+                }
+                if let Some((name, _)) = own.filter(|_| mine) {
+                    shown(ui, "", format!("Only in {name}"));
+                }
             }
             if let Some(code) = choose(ui, "color", "Color", &wire.color, &color_options()) {
                 commit = Some(Commit::Set(reference.clone(), json!({"color": code})));

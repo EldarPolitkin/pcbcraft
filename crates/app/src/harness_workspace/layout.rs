@@ -1154,15 +1154,30 @@ pub(super) fn show(
     }
     let pointer = background.interact_pointer_pos();
     // A double click on a segment adds a bend point there; a right click splits it with a node.
+    // The first click of a double click selects the segment, and its cross-section card moves the
+    // drawing: the second click then lands beside the segment. So the bend goes where the first hit.
+    let first_key = background.id.with("first_click");
+    let now = ui.input(|input| input.time);
+    let first = ui.data(|data| data.get_temp::<(String, usize, [i64; 2], f64)>(first_key)).filter(|(.., at)| now - at < 0.5);
+    let hit = |pointer: Pos2| nearest(harness, &view, pointer).map(|(name, _, piece)| (name, piece, view.drawing(pointer), now));
+    // That second click can also land on the card itself, so with a first hit any double click counts.
+    let twice = background.double_clicked() || first.is_some() && ui.input(|input| input.pointer.button_double_clicked(egui::PointerButton::Primary));
     if action.is_none()
-        && background.double_clicked()
-        && let Some(pointer) = pointer
-        && let Some((name, _, piece)) = nearest(harness, &view, pointer)
+        && twice
+        && let Some((name, piece, at, _)) = first.clone().or_else(|| pointer.and_then(hit))
         && let Some(segment) = harness.segment(&name)
     {
         let mut points = segment.waypoints.clone();
-        points.insert(piece.min(points.len()), view.drawing(pointer));
+        points.insert(piece.min(points.len()), at);
         action = Some(Action::Waypoints(segment.id, points));
+    }
+    if twice {
+        ui.data_mut(|data| data.remove::<(String, usize, [i64; 2], f64)>(first_key));
+    } else if background.clicked() {
+        match pointer.and_then(hit) {
+            Some(found) => _ = ui.data_mut(|data| data.insert_temp(first_key, found)),
+            None => ui.data_mut(|data| data.remove::<(String, usize, [i64; 2], f64)>(first_key)),
+        }
     }
     // A right click on a segment opens its menu: split it there, add a bend point, fit, delete.
     let on_segment = |pointer: Pos2| {
