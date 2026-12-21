@@ -265,35 +265,33 @@ fn mate_rows(ui: &mut Ui, draft: &mut Draft, plug: &Plug, headers: &[Header]) ->
     commit
 }
 
-/// Paint the card body for `selection` in `harness` (`marked` more items are selected with it)
+/// Paint the card body for `selection` in the harness `shown` (with the variant shown, if any) (`marked` more items are selected with it)
 /// and return the edit a field finished this frame. `headers` are the board's connectors, for
 /// the Mate section of a plug. `types` are the wire specs of the catalog, for the Type row of a wire.
 pub(super) fn body(
     ui: &mut Ui,
-    harness: &Harness,
+    shown: (&Harness, Option<&str>),
     selection: Option<Uuid>,
     marked: usize,
     draft: &mut Draft,
     headers: &[Header],
     types: &[super::wire_specs::Spec],
-    variant: Option<&str>,
 ) -> Option<Commit> {
     properties::inspector_body(ui);
     // One label column as wide as the widest label, up to half the card, so every label reads in full.
     let widest = ui.available_width() / 2.0;
-    properties::label_column(ui, widest, |ui| rows(ui, harness, selection, marked, draft, headers, types, variant))
+    properties::label_column(ui, widest, |ui| rows(ui, shown, selection, marked, draft, headers, types))
 }
 
 /// The rows of [`body`].
 fn rows(
     ui: &mut Ui,
-    harness: &Harness,
+    (harness, variant): (&Harness, Option<&str>),
     selection: Option<Uuid>,
     marked: usize,
     draft: &mut Draft,
     headers: &[Header],
     types: &[super::wire_specs::Spec],
-    variant: Option<&str>,
 ) -> Option<Commit> {
     if draft.item != selection {
         let mate = draft.mate.take().filter(|mate| Some(mate.plug) == selection);

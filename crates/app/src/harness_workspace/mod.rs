@@ -1577,7 +1577,7 @@ impl PcbApp {
                         pcbcraft_chrome::automation::publish(ui, &section.response, "harness.properties.tool");
                         ui.separator();
                     }
-                    commit = props::body(ui, harness, selection, marked, &mut props_draft, &connectors, &wire_types, variant.as_deref());
+                    commit = props::body(ui, (harness, variant.as_deref()), selection, marked, &mut props_draft, &connectors, &wire_types);
                 });
                 props_toggle = toggle;
                 rect
